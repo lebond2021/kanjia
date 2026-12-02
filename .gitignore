@@ -23,3 +23,5 @@ deploy/*.tar.gz
 
 __pycache__/
 *.pyc
+scripts/_tok.txt
+scripts/_seg.txt
