@@ -1,0 +1,668 @@
+﻿package httpapi
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"kanjia/internal/ai"
+	"kanjia/internal/config"
+	"kanjia/internal/hub"
+	"kanjia/internal/recorder"
+	"kanjia/internal/runtime"
+	"kanjia/internal/store"
+	"kanjia/internal/xiaomi/login"
+)
+
+// lensPipeline resolves whether a lens should be decoding at all. The lens
+// master switch (detect) and its enabled flag come first; only then do the
+// three detection layers (lens 鈫?camera 鈫?global) decide motion and AI.
+func lensPipeline(cfg config.Config, lens store.Lens, camSettings string) (motion, ai bool) {
+	st := runtime.ResolveDetection(cfg.Motion.Enabled, cfg.AI.Enabled,
+		runtime.ParseCameraDetection(camSettings), runtime.ParseLensOverrides(lens.Settings))
+	on := lens.Detect && lens.Enabled
+	return on && st.Motion, on && st.AI
+}
+
+// Live is the running side of the daemon (implemented by internal/runtime).
+type Live interface {
+	Reload(ctx context.Context) error
+	RestartCamera(ctx context.Context, cameraID string)
+	SetLensDetection(ctx context.Context, lensID string, motion, ai bool, settings string)
+	SetLensRecording(lensID string, on bool)
+	SetToken(ctx context.Context, token string) error
+	SetTokenInfo(ctx context.Context, token, refresh string, expires time.Time) error
+	SetRefreshToken(ctx context.Context, refresh string) error
+	SetPassToken(ctx context.Context, pass string, userID int64) error
+	SendTestNotification(ctx context.Context, target string) error
+	ForceRefresh(ctx context.Context) (runtime.TokenStatus, error)
+	StartLogin(ctx context.Context) (login.Snapshot, error)
+	LoginStatus(ctx context.Context) (login.Snapshot, error)
+	LoginQR() []byte
+	CancelLogin()
+	TokenStatus() runtime.TokenStatus
+	Stats() []hub.Stats
+	RecorderStats() []recorder.RecorderStats
+	MotionStats() []runtime.MotionStat
+	PreviewJPEG(lens string) ([]byte, error)
+	AIStatus() runtime.AIStatus
+	DetectPreview(ctx context.Context, lens string) ([]ai.Detection, []byte, int64, error)
+	LiveMP4(ctx context.Context, lens string, w io.Writer, opt runtime.LiveOptions) error
+	SetLensZones(lensID string, rects [][4]float64)
+	SetLensOverrides(lensID, settings string)
+	EffectiveLens(settings string) (threshold float64, cooldownSec int, source string)
+	HLSFile(lens, name string) (string, error)
+	PTZCapabilities(ctx context.Context, lensID string) (runtime.PTZCapabilities, error)
+	PTZ(ctx context.Context, lensID string, req runtime.PTZRequest) error
+	StreamPlayback(ctx context.Context, segID int64, w io.Writer, opt runtime.PlayOptions) error
+	CacheUsage() (runtime.CacheUsage, error)
+	PurgeCache(ctx context.Context, dryRun bool) (runtime.CachePurge, error)
+	PlanExport(ctx context.Context, lens string, from, to int64) (runtime.ExportPlan, error)
+	ExportMP4(ctx context.Context, lens string, from, to int64, w io.Writer) (runtime.ExportPlan, error)
+	Encoder() runtime.EncoderInfo
+	ApplyConfig(ctx context.Context, cfg config.Config) error
+	// Face library: enrollment, a dry-run probe and the status shown in the UI.
+	EnrollFace(ctx context.Context, personID int64, img []byte, source string) (store.FaceRecord, error)
+	TestFace(ctx context.Context, img []byte) ([]runtime.FaceProbe, error)
+	ScanEventFaces(ctx context.Context, eventID int64) (int, error)
+	ScanRecentFaces(ctx context.Context, max int) (stored, scanned int, err error)
+	ReconcileRecordings(ctx context.Context, dryRun bool) (runtime.ReconcileReport, error)
+	LastReconcile() *runtime.ReconcileReport
+	BackfillClips(ctx context.Context, limit int, dryRun bool) (runtime.BackfillReport, error)
+	PatrolStorage(ctx context.Context, days int) (runtime.PatrolReport, error)
+	FaceStatus(ctx context.Context) runtime.FaceStatus
+	ResetFaceEngine()
+	// RefreshPlans re-evaluates the weekly schedules after a CRUD so the new
+	// window takes effect immediately instead of on the next 30s tick.
+	RefreshPlans()
+	// RestartService asks systemd to bring the daemon back up. It is used after
+	// a restore, where the process must reopen a database it just replaced.
+	RestartService(reason string)
+}
+
+// ---------- cameras ----------
+
+type cameraPayload struct {
+	Name      string                   `json:"name"`
+	Model     string                   `json:"model"`
+	DID       string                   `json:"did"`
+	Host      string                   `json:"host"`
+	Source    string                   `json:"source"`
+	Channels  int                      `json:"channels"`
+	Enabled   *bool                    `json:"enabled"`
+	Quality   int                      `json:"quality"`
+	Detection *cameraDetectionPayload  `json:"detection"`
+}
+
+// cameraDetectionPayload is the camera-level detection switch block. Each
+// field tracks whether it was present so an explicit JSON null can clear the
+// override back to "inherit" while an absent key leaves the stored value alone.
+type cameraDetectionPayload struct {
+	Motion detectionValue `json:"motion"`
+	AI     detectionValue `json:"ai"`
+}
+
+type detectionValue struct {
+	Set   bool
+	Value *bool
+}
+
+func (d *detectionValue) UnmarshalJSON(b []byte) error {
+	d.Set = true
+	if string(b) == "null" {
+		d.Value = nil
+		return nil
+	}
+	var v bool
+	if err := json.Unmarshal(b, &v); err != nil {
+		return err
+	}
+	d.Value = &v
+	return nil
+}
+
+// mergeCameraDetection rewrites only the detect.motion/detect.ai keys of a
+// camera settings blob, keeping every other key intact. A null value deletes
+// the key so the lens inherits the global setting again.
+func mergeCameraDetection(settings string, d *cameraDetectionPayload) string {
+	if d == nil {
+		return settings
+	}
+	root := map[string]json.RawMessage{}
+	if strings.TrimSpace(settings) != "" {
+		_ = json.Unmarshal([]byte(settings), &root)
+	}
+	if root == nil {
+		root = map[string]json.RawMessage{}
+	}
+	detect := map[string]json.RawMessage{}
+	if v, ok := root["detect"]; ok {
+		_ = json.Unmarshal(v, &detect)
+	}
+	if detect == nil {
+		detect = map[string]json.RawMessage{}
+	}
+	apply := func(key string, dv detectionValue) {
+		if !dv.Set {
+			return
+		}
+		if dv.Value == nil {
+			delete(detect, key)
+			return
+		}
+		b, _ := json.Marshal(*dv.Value)
+		detect[key] = b
+	}
+	apply("motion", d.Motion)
+	apply("ai", d.AI)
+	if len(detect) == 0 {
+		delete(root, "detect")
+	} else {
+		b, _ := json.Marshal(detect)
+		root["detect"] = b
+	}
+	out, _ := json.Marshal(root)
+	return string(out)
+}
+
+func newID() string {
+	var b [8]byte
+	_, _ = rand.Read(b[:])
+	return hex.EncodeToString(b[:])
+}
+
+func (s *Server) handleListCameras(w http.ResponseWriter, r *http.Request) {
+	cams, err := s.d.Store.ListCameras(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	lenses, err := s.d.Store.ListLenses(r.Context(), "")
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	byCam := make(map[string][]store.Lens, len(cams))
+	for _, l := range lenses {
+		byCam[l.CameraID] = append(byCam[l.CameraID], l)
+	}
+	type item struct {
+		store.Camera
+		Lenses []store.Lens `json:"lenses"`
+	}
+	out := make([]item, 0, len(cams))
+	for _, c := range cams {
+		out = append(out, item{Camera: c, Lenses: byCam[c.ID]})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"cameras": out, "live": s.liveStats()})
+}
+
+func (s *Server) liveStats() []hub.Stats {
+	if s.d.Live == nil {
+		return nil
+	}
+	return s.d.Live.Stats()
+}
+
+func (s *Server) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
+	var p cameraPayload
+	if err := decodeJSON(w, r, &p); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if strings.TrimSpace(p.Name) == "" || strings.TrimSpace(p.DID) == "" {
+		writeErr(w, errBadRequest("name and did are required"))
+		return
+	}
+	if p.Channels <= 0 {
+		p.Channels = 1
+	}
+	if p.Channels > 4 {
+		writeErr(w, errBadRequest("channels must be 1..4"))
+		return
+	}
+	enabled := true
+	if p.Enabled != nil {
+		enabled = *p.Enabled
+	}
+	quality := p.Quality
+	if quality <= 0 || quality > 3 {
+		quality = 3
+	}
+
+	cam := store.Camera{
+		ID:       newID(),
+		Name:     p.Name,
+		Model:    p.Model,
+		DID:      p.DID,
+		Host:     p.Host,
+		Source:   p.Source,
+		Channels: p.Channels,
+		Enabled:  enabled,
+	}
+	if p.Detection != nil {
+		cam.Settings = mergeCameraDetection("", p.Detection)
+	}
+	if err := s.d.Store.PutCamera(r.Context(), cam); err != nil {
+		writeErr(w, err)
+		return
+	}
+	for ch := 1; ch <= p.Channels; ch++ {
+		lens := store.Lens{
+			ID:       fmt.Sprintf("%s#%d", cam.ID, ch),
+			CameraID: cam.ID,
+			Channel:  ch,
+			Role:     roleFor(ch),
+			Name:     fmt.Sprintf("%s 闀滃ご%d", p.Name, ch),
+			Quality:  quality,
+			Record:   true,
+			Detect:   true,
+			Enabled:  true,
+		}
+		if err := s.d.Store.PutLens(r.Context(), lens); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "camera.create", cam.ID+" "+cam.Name, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	s.reload(r.Context())
+	writeJSON(w, http.StatusCreated, cam)
+}
+
+func roleFor(ch int) string {
+	if ch <= 1 {
+		return "main"
+	}
+	return "sub"
+}
+
+func (s *Server) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	cam, err := s.d.Store.GetCamera(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var p cameraPayload
+	if err := decodeJSON(w, r, &p); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if p.Name != "" {
+		cam.Name = p.Name
+	}
+	if p.Model != "" {
+		cam.Model = p.Model
+	}
+	if p.DID != "" {
+		cam.DID = p.DID
+	}
+	if p.Host != "" {
+		cam.Host = p.Host
+	}
+	if p.Source != "" {
+		cam.Source = p.Source
+	}
+	if p.Enabled != nil {
+		cam.Enabled = *p.Enabled
+	}
+	if p.Detection != nil {
+		cam.Settings = mergeCameraDetection(cam.Settings, p.Detection)
+	}
+	if err := s.d.Store.PutCamera(r.Context(), cam); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if p.Detection != nil && s.d.Live != nil {
+		// Camera-level detect switches resolve per lens (lens 鈫?camera 鈫?global)
+		// and are applied by swapping each lens pipeline, not by restarting the
+		// camera session.
+		if lenses, err := s.d.Store.ListLenses(r.Context(), cam.ID); err == nil {
+			for _, l := range lenses {
+				motion, ai := lensPipeline(s.d.Cfg, l, cam.Settings)
+				s.d.Live.SetLensDetection(r.Context(), l.ID, motion, ai, l.Settings)
+			}
+		}
+	}
+	// Quality is a per-lens streaming tier: apply it to every lens and restart
+	// the camera so the upstream session picks the new tier up.
+	if p.Quality >= 1 && p.Quality <= 3 {
+		lenses, err := s.d.Store.ListLenses(r.Context(), cam.ID)
+		if err != nil {
+			writeErr(w, err)
+			return
+		}
+		for _, l := range lenses {
+			if err := s.d.Store.UpdateLensQuality(r.Context(), l.ID, p.Quality); err != nil {
+				writeErr(w, err)
+				return
+			}
+		}
+		if s.d.Live != nil && cam.Enabled {
+			s.d.Live.RestartCamera(r.Context(), cam.ID)
+		}
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "camera.update", cam.ID, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	s.reload(r.Context())
+	writeJSON(w, http.StatusOK, cam)
+}
+
+func (s *Server) handleDeleteCamera(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if _, err := s.d.Store.GetCamera(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.d.Store.DeleteCamera(r.Context(), id); err != nil {
+		writeErr(w, err)
+		return
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "camera.delete", id, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	s.reload(r.Context())
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {
+	if err := s.reloadErr(r.Context()); err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "live": s.liveStats()})
+}
+
+func (s *Server) reload(ctx context.Context) {
+	_ = s.reloadErr(ctx)
+}
+
+func (s *Server) reloadErr(ctx context.Context) error {
+	if s.d.Live == nil {
+		return nil
+	}
+	return s.d.Live.Reload(ctx)
+}
+
+// ---------- lenses ----------
+
+type lensPatch struct {
+	Record  *bool  `json:"record"`
+	Detect  *bool  `json:"detect"`
+	Enabled *bool  `json:"enabled"`
+	Name    string `json:"name"`
+	Quality *int   `json:"quality"`
+}
+
+func (s *Server) handlePatchLens(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	lens, err := s.d.Store.GetLens(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var p lensPatch
+	if err := decodeJSON(w, r, &p); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if p.Name != "" {
+		lens.Name = p.Name
+	}
+	if p.Quality != nil && *p.Quality > 0 && *p.Quality <= 3 {
+		lens.Quality = *p.Quality
+	}
+	if err := s.d.Store.SetLensFlags(r.Context(), id, p.Record, p.Detect); err != nil {
+		writeErr(w, err)
+		return
+	}
+	// SetLensFlags writes straight to the row, so mirror the change onto the
+	// struct we loaded; otherwise the detection block below resolves the old
+	// flag and the toggle lands one request late.
+	if p.Record != nil {
+		lens.Record = *p.Record
+	}
+	if p.Detect != nil {
+		lens.Detect = *p.Detect
+	}
+	if p.Enabled != nil {
+		lens.Enabled = *p.Enabled
+	}
+	if p.Name != "" || p.Quality != nil || p.Enabled != nil {
+		if err := s.d.Store.PutLens(r.Context(), lens); err != nil {
+			writeErr(w, err)
+			return
+		}
+	}
+	if p.Record != nil && s.d.Live != nil {
+		s.d.Live.SetLensRecording(id, *p.Record)
+	}
+	if s.d.Live != nil {
+		if p.Detect != nil {
+			// Detection only rebuilds the lens pipeline; the camera session keeps
+			// running, because closing and reopening a MIoT session in-process
+			// crashes the library.
+			cam, err := s.d.Store.GetCamera(r.Context(), lens.CameraID)
+			if err == nil {
+				motion, ai := lensPipeline(s.d.Cfg, lens, cam.Settings)
+				s.d.Live.SetLensDetection(r.Context(), lens.ID, motion, ai, lens.Settings)
+			}
+		}
+		if p.Enabled != nil || p.Quality != nil {
+			// The stream tier and the enabled flag live inside the camera session.
+			if camID, _, ok := strings.Cut(id, "#"); ok {
+				s.d.Live.RestartCamera(r.Context(), camID)
+			}
+		}
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "lens.update", id, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	updated, err := s.d.Store.GetLens(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, updated)
+}
+
+// ---------- xiaomi credentials ----------
+
+type tokenPayload struct {
+	Token        string `json:"token"`
+	RefreshToken string `json:"refresh_token"`
+	PassToken    string `json:"pass_token"`
+	UserID       int64  `json:"user_id"`
+	ExpiresIn    int    `json:"expires_in"`
+}
+
+func (s *Server) handleSetToken(w http.ResponseWriter, r *http.Request) {
+	var p tokenPayload
+	if err := decodeJSON(w, r, &p); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(p.PassToken) >= 20 {
+		// Account-level login: mint our own chain without asking the operator to
+		// scan anything. The passToken is the cookie micam already uses.
+		if s.d.Live == nil {
+			writeErr(w, errBadRequest("runtime is not available"))
+			return
+		}
+		if err := s.d.Live.SetPassToken(r.Context(), p.PassToken, p.UserID); err != nil {
+			writeErr(w, errBadRequest(err.Error()))
+			return
+		}
+		_ = s.d.Store.Audit(r.Context(), "admin", "xiaomi.pass_token", "minted", clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "minted": true})
+		return
+	}
+	if len(p.Token) < 20 && len(p.RefreshToken) < 20 {
+		writeErr(w, errBadRequest("token looks too short"))
+		return
+	}
+	if len(p.Token) < 20 && s.d.Live != nil {
+		// Refresh-token-only update: exchange it right away so the operator gets
+		// immediate feedback instead of waiting for the 30-minute check.
+		if err := s.d.Live.SetRefreshToken(r.Context(), p.RefreshToken); err != nil {
+			writeErr(w, errBadRequest(err.Error()))
+			return
+		}
+		_ = s.d.Store.Audit(r.Context(), "admin", "xiaomi.refresh_token", "updated", clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "refreshed": true})
+		return
+	}
+	expires := time.Time{}
+	if p.ExpiresIn > 0 {
+		expires = time.Now().Add(time.Duration(p.ExpiresIn) * time.Second)
+	}
+	if s.d.Live != nil {
+		if err := s.d.Live.SetTokenInfo(r.Context(), p.Token, p.RefreshToken, expires); err != nil {
+			writeErr(w, err)
+			return
+		}
+	} else if err := s.d.Store.SetSetting(r.Context(), "xiaomi.token", p.Token); err != nil {
+		writeErr(w, err)
+		return
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "xiaomi.token", "updated", clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+// handleTokenStatus reports credential health (expiry, refresh availability).
+func (s *Server) handleTokenStatus(w http.ResponseWriter, r *http.Request) {
+	if s.d.Live == nil {
+		writeJSON(w, http.StatusOK, runtime.TokenStatus{})
+		return
+	}
+	writeJSON(w, http.StatusOK, s.d.Live.TokenStatus())
+}
+
+// handleTokenRefresh forces one renewal round-trip so an operator can prove the
+// stored refresh token is still alive.
+func (s *Server) handleTokenRefresh(w http.ResponseWriter, r *http.Request) {
+	if s.d.Live == nil {
+		writeErr(w, errBadRequest("runtime is not available"))
+		return
+	}
+	st, err := s.d.Live.ForceRefresh(r.Context())
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "xiaomi.refresh", "ok", clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "status": st})
+}
+
+// ---------- recordings ----------
+
+func (s *Server) handleListRecordings(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	from, _ := strconv.ParseInt(q.Get("from"), 10, 64)
+	to, _ := strconv.ParseInt(q.Get("to"), 10, 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	segs, err := s.d.Store.ListSegments(r.Context(), store.SegmentRange{
+		LensID: q.Get("lens"), FromMS: from, ToMS: to, Limit: limit,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"segments": segs})
+}
+
+type span struct {
+	StartMS int64 `json:"start_ms"`
+	EndMS   int64 `json:"end_ms"`
+}
+
+func (s *Server) handleTimeline(w http.ResponseWriter, r *http.Request) {
+	q := r.URL.Query()
+	from, _ := strconv.ParseInt(q.Get("from"), 10, 64)
+	to, _ := strconv.ParseInt(q.Get("to"), 10, 64)
+	limit, _ := strconv.Atoi(q.Get("limit"))
+	segs, err := s.d.Store.ListSegments(r.Context(), store.SegmentRange{
+		LensID: q.Get("lens"), FromMS: from, ToMS: to, Limit: limit,
+	})
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	// segments come newest first; merge gaps smaller than five minutes
+	const mergeGap = 5 * 60 * 1000
+	spans := make([]span, 0, len(segs))
+	for i := len(segs) - 1; i >= 0; i-- {
+		seg := segs[i]
+		if n := len(spans); n > 0 && seg.StartMS-spans[n-1].EndMS <= mergeGap {
+			if seg.EndMS > spans[n-1].EndMS {
+				spans[n-1].EndMS = seg.EndMS
+			}
+			continue
+		}
+		spans = append(spans, span{StartMS: seg.StartMS, EndMS: seg.EndMS})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"spans": spans, "segments": len(segs)})
+}
+
+func (s *Server) handleDeleteRecording(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+	if err != nil {
+		writeErr(w, errBadRequest("bad segment id"))
+		return
+	}
+	path, err := s.d.Store.DeleteSegment(r.Context(), id)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := removeFile(path); err != nil {
+		s.d.Log.Warn("segment file removal failed", "path", path, "err", err)
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "segment.delete", path, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+func (s *Server) handleBulkDeleteRecordings(w http.ResponseWriter, r *http.Request) {
+	var p struct {
+		IDs []int64 `json:"ids"`
+	}
+	if err := decodeJSON(w, r, &p); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(p.IDs) == 0 {
+		writeErr(w, errBadRequest("ids is required"))
+		return
+	}
+	if len(p.IDs) > 200 {
+		writeErr(w, errBadRequest("at most 200 ids per request"))
+		return
+	}
+	deleted := 0
+	failed := 0
+	for _, id := range p.IDs {
+		path, err := s.d.Store.DeleteSegment(r.Context(), id)
+		if err != nil {
+			failed++
+			continue
+		}
+		if err := removeFile(path); err != nil {
+			s.d.Log.Warn("segment file removal failed", "path", path, "err", err)
+		}
+		deleted++
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "segment.delete", fmt.Sprintf("bulk %d", deleted), clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	writeJSON(w, http.StatusOK, map[string]any{"deleted": deleted, "failed": failed})
+}
+
+func (s *Server) handleSegmentStats(w http.ResponseWriter, r *http.Request) {
+	st, err := s.d.Store.SegmentUsage(r.Context(), r.URL.Query().Get("lens"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, st)
+}
+

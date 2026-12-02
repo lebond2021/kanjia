@@ -1,0 +1,642 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"image"
+	"image/color"
+	"image/jpeg"
+	"math"
+	"os"
+	"sync/atomic"
+	"time"
+
+	"kanjia/internal/ai"
+	"kanjia/internal/decode"
+	"kanjia/internal/face"
+	"kanjia/internal/store"
+)
+
+// aiInputSize is the detector's fixed input edge. The decoder can hand us larger
+// frames (960 when face recognition is on), so every frame is trimmed and
+// rescaled into this square before inference.
+const aiInputSize = 640
+
+// aiTransform records how a frame was fitted into the model square, so boxes
+// can be mapped back afterwards.
+type aiTransform struct {
+	x0, y0 int     // content origin in the frame
+	scale  float64 // content → model scale
+	padX   int     // left padding inside the model square
+	padY   int
+}
+
+// aiSquare trims the letterbox bars off a decoded frame and fits the content
+// into a 640×640 grey square.
+func aiSquare(rgb []byte, w, h int) ([]byte, aiTransform, error) {
+	if w <= 0 || h <= 0 || len(rgb) < w*h*3 {
+		return nil, aiTransform{}, errors.New("ai: bad frame")
+	}
+	x0, y0, cw, ch := contentRect(rgb, w, h)
+	content, ccw, cch := face.CropRGB(rgb, w, h, face.Box{
+		X: float64(x0), Y: float64(y0), W: float64(cw), H: float64(ch),
+	})
+	if len(content) == 0 || ccw < 1 || cch < 1 {
+		return nil, aiTransform{}, errors.New("ai: empty content")
+	}
+
+	scale := math.Min(float64(aiInputSize)/float64(ccw), float64(aiInputSize)/float64(cch))
+	dw := int(math.Round(float64(ccw) * scale))
+	dh := int(math.Round(float64(cch) * scale))
+	if dw < 1 || dh < 1 {
+		return nil, aiTransform{}, errors.New("ai: degenerate content")
+	}
+	scaled := face.ResizeRGB(content, ccw, cch, dw, dh)
+	if len(scaled) < dw*dh*3 {
+		return nil, aiTransform{}, errors.New("ai: resize failed")
+	}
+
+	square := make([]byte, aiInputSize*aiInputSize*3)
+	for i := range square {
+		square[i] = 114 // grey, same as the 640 letterbox the decoder used to emit
+	}
+	tf := aiTransform{x0: x0, y0: y0, scale: scale, padX: (aiInputSize - dw) / 2, padY: (aiInputSize - dh) / 2}
+	for y := 0; y < dh; y++ {
+		src := scaled[y*dw*3 : (y+1)*dw*3]
+		off := ((y+tf.padY)*aiInputSize + tf.padX) * 3
+		copy(square[off:off+dw*3], src)
+	}
+	return square, tf, nil
+}
+
+// mapBox converts a model-space box back into frame-normalized coordinates.
+func (tf aiTransform) mapBox(b ai.Box, w, h int) ai.Box {
+	fx := (b.X*float64(aiInputSize) - float64(tf.padX)) / tf.scale
+	fy := (b.Y*float64(aiInputSize) - float64(tf.padY)) / tf.scale
+	fw := b.W * float64(aiInputSize) / tf.scale
+	fh := b.H * float64(aiInputSize) / tf.scale
+	return ai.Box{
+		X: clamp01f((fx + float64(tf.x0)) / float64(w)),
+		Y: clamp01f((fy + float64(tf.y0)) / float64(h)),
+		W: clamp01f(fw / float64(w)),
+		H: clamp01f(fh / float64(h)),
+	}
+}
+
+// detectFrame runs the detector on one decoded frame of any square size.
+//
+// The detector reads exactly 640×640×3 bytes out of the buffer it is given, so
+// handing it a 960×960 frame used to feed it only the top-left corner — with
+// letterbox bars at the top that meant mostly black pixels, and object detection
+// quietly stopped finding people. Here the letterbox bars are trimmed, the
+// content is scaled to fit 640×640 and centred on grey (what YOLO's own
+// letterbox does at training time), and the boxes are mapped back into frame
+// coordinates so every caller keeps working in 0..1 of the full frame.
+func detectFrame(det *ai.Detector, rgb []byte, w, h int) ([]ai.Detection, error) {
+	if det == nil {
+		return nil, errors.New("ai: no detector")
+	}
+	square, tf, err := aiSquare(rgb, w, h)
+	if err != nil {
+		return nil, err
+	}
+	dets, err := det.Detect(square)
+	if err != nil {
+		return nil, err
+	}
+	for i := range dets {
+		dets[i].Box = tf.mapBox(dets[i].Box, w, h)
+	}
+	return dets, nil
+}
+
+func clamp01f(v float64) float64 {
+	if v < 0 {
+		return 0
+	}
+	if v > 1 {
+		return 1
+	}
+	return v
+}
+
+// lensAI runs the object detector on the newest decoded frame of one lens. The
+// detector itself is shared across lenses and serialised by its own mutex, so
+// this type only owns the sampling loop and the open event row.
+type lensAI struct {
+	lens string
+	det  *ai.Detector
+	r    *Runtime
+
+	// static drops detections that keep reappearing in the same place.
+	static *staticFilter
+
+	latest    atomic.Pointer[aiFrame]
+	frames    atomic.Int64
+	events    atomic.Int64
+	lastScore atomic.Uint64
+	lastMS    atomic.Int64
+	latMS     atomic.Int64
+	eventID   atomic.Int64
+	lastFire  atomic.Int64
+	// eventStart and eventKind describe the open row, so a burst is only merged
+	// into an event of the same kind and never for longer than aiEventMaxSpan.
+	eventStart atomic.Int64
+	eventKind  atomic.Value
+	closed     atomic.Bool
+	// dropped counts frames whose detections were swallowed by the two gates, so
+	// "no events" can be told apart from "no detection".
+	droppedStatic atomic.Int64
+	droppedStill  atomic.Int64
+	wake          chan struct{}
+}
+
+// aiEventMaxSpan caps how long one row may be extended. Continuous presence is
+// real, but it should read as "someone was here 20:31–20:33", not as a single
+// event covering the whole evening.
+const aiEventMaxSpan = 120 * time.Second
+
+// shouldMergeAI decides whether the current burst extends the open event.
+// Merging needs all three: the previous detection was recent, it was the same
+// kind of object, and the open row has not been stretched past aiEventMaxSpan.
+func shouldMergeAI(now, lastFire, eventStart int64, openKind, kind string, gap int64) bool {
+	if openKind == "" || openKind != kind {
+		return false
+	}
+	if now-lastFire >= gap {
+		return false
+	}
+	return now-eventStart < aiEventMaxSpan.Milliseconds()
+}
+
+// aiFrame is the newest frame plus the motion cells that moved with it, so the
+// detector can insist that a detection sits on something that actually changed.
+type aiFrame struct {
+	f     decode.Frame
+	moved uint64
+}
+
+// gateMoved drops detections that sit entirely on cells where nothing moved.
+// A lantern or a parked car produces a detection every frame but no change;
+// requiring overlap with a moved cell is what separates "detector is sure" from
+// "something is happening". moved == 0 (motion disabled for the lens) disables
+// the gate.
+func gateMoved(dets []ai.Detection, moved uint64) []ai.Detection {
+	if moved == 0 || len(dets) == 0 {
+		return dets
+	}
+	kept := dets[:0:0]
+	for _, d := range dets {
+		x0 := clampIdx(int(d.Box.X * 8))
+		x1 := clampIdx(int((d.Box.X + d.Box.W) * 8))
+		y0 := clampIdx(int(d.Box.Y * 8))
+		y1 := clampIdx(int((d.Box.Y + d.Box.H) * 8))
+		hit := false
+		for y := y0; y <= y1 && !hit; y++ {
+			for x := x0; x <= x1; x++ {
+				if moved&(1<<uint(y*8+x)) != 0 {
+					hit = true
+					break
+				}
+			}
+		}
+		if !hit {
+			continue
+		}
+		kept = append(kept, d)
+	}
+	return kept
+}
+
+func clampIdx(v int) int {
+	if v < 0 {
+		return 0
+	}
+	if v > 7 {
+		return 7
+	}
+	return v
+}
+
+// AIStat is a snapshot of one lens detector.
+type AIStat struct {
+	Lens      string  `json:"lens"`
+	Frames    int64   `json:"frames"`
+	Events    int64   `json:"events"`
+	LastScore float64 `json:"last_score"`
+	LastMS    int64   `json:"last_ms"`
+	LatencyMS int64   `json:"latency_ms"`
+	// DroppedStill counts detections with no motion under them (a parked car, or
+	// anything inside an excluded zone); DroppedStatic counts detections that
+	// keep reappearing in the same place (a lantern, a lamp).
+	DroppedStill  int64 `json:"dropped_still"`
+	DroppedStatic int64 `json:"dropped_static"`
+}
+
+// AIStatus describes the shared detector.
+type AIStatus struct {
+	Enabled     bool     `json:"enabled"`
+	Ready       bool     `json:"ready"`
+	LibReady    bool     `json:"lib_ready"`
+	ModelReady  bool     `json:"model_ready"`
+	Runtime     string   `json:"runtime"`
+	ModelPath   string   `json:"model_path"`
+	MinScore    float64  `json:"min_score"`
+	FPS         float64  `json:"fps"`
+	EventGapSec int      `json:"event_gap_sec"`
+	Classes     []string `json:"classes"`
+	Lenses      []AIStat `json:"lenses"`
+	LastInferMS int64    `json:"last_infer_ms"`
+	Error       string   `json:"error,omitempty"`
+}
+
+func (r *Runtime) aiConfig() ai.Options {
+	classes := r.cfg.AI.Classes
+	if len(classes) == 0 {
+		classes = ai.DefaultClasses()
+	}
+	return ai.Options{
+		LibPath:   r.cfg.AI.RuntimeLib,
+		ModelPath: r.cfg.AI.ModelPath,
+		Size:      640,
+		MinScore:  r.cfg.AI.MinScore,
+		PerKind:   r.cfg.AI.ClassMinScore,
+		MaxItems:  32,
+		Classes:   classes,
+		Logger:    r.log,
+	}
+}
+
+func (r *Runtime) startAI(lens string) *lensAI {
+	if r.aiDet == nil {
+		return nil
+	}
+	a := &lensAI{lens: lens, det: r.aiDet, r: r, static: &staticFilter{}, wake: make(chan struct{}, 1)}
+	fps := r.cfg.AI.FPS
+	if fps <= 0 || fps > 10 {
+		fps = 2
+	}
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		r.seedStatic(lens, a.static)
+		r.aiLoop(a, time.Duration(float64(time.Second)/fps))
+	}()
+	return a
+}
+
+// offer hands the newest frame to the sampling loop together with the cells
+// that moved in it.
+func (a *lensAI) offer(f decode.Frame, moved uint64) {
+	if a.closed.Load() {
+		return
+	}
+	frame := &aiFrame{f: f, moved: moved}
+	a.latest.Store(frame)
+	select {
+	case a.wake <- struct{}{}:
+	default:
+	}
+}
+
+func (a *lensAI) stop() {
+	if !a.closed.CompareAndSwap(false, true) {
+		return
+	}
+	close(a.wake)
+}
+
+func (r *Runtime) aiLoop(a *lensAI, interval time.Duration) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	var last *aiFrame
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-a.wake:
+		case <-ticker.C:
+		}
+		if a.closed.Load() {
+			return
+		}
+		cur := a.latest.Load()
+		if cur == nil || cur == last {
+			continue
+		}
+		last = cur
+		f := cur.f
+		started := time.Now()
+		dets, err := detectFrame(a.det, f.RGB, f.W, f.H)
+		a.latMS.Store(time.Since(started).Milliseconds())
+		if err != nil {
+			r.log.Warn("ai: detect failed", "lens", a.lens, "err", err)
+			continue
+		}
+		// Two cheap gates before anything is stored: the box has to sit on
+		// something that moved, and it must not be the same scenery the lens has
+		// been reporting all day.
+		raw := len(dets)
+		dets = gateMoved(dets, cur.moved)
+		if n := raw - len(dets); n > 0 {
+			a.droppedStill.Add(int64(n))
+		}
+		before := len(dets)
+		dets = a.static.observe(dets, time.Now().UnixMilli())
+		if n := before - len(dets); n > 0 {
+			a.droppedStatic.Add(int64(n))
+		}
+		a.frames.Add(1)
+		if len(dets) == 0 {
+			continue
+		}
+		best := dets[0].Score
+		for _, d := range dets[1:] {
+			if d.Score > best {
+				best = d.Score
+			}
+		}
+		a.lastScore.Store(math.Float64bits(best))
+		a.lastMS.Store(time.Now().UnixMilli())
+		a.events.Add(1)
+		r.recordAIEvent(a, f, dets)
+	}
+}
+
+func (r *Runtime) recordAIEvent(a *lensAI, f decode.Frame, dets []ai.Detection) {
+	now := time.Now().UnixMilli()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	kind := "object"
+	hasPerson := false
+	for _, d := range dets {
+		if ai.Kind(d.Class) == "person" {
+			hasPerson = true
+			kind = "person"
+			break
+		}
+	}
+	if kind == "object" {
+		kind = ai.Kind(dets[0].Class)
+	}
+	score := 0.0
+	for _, d := range dets {
+		if d.Score > score {
+			score = d.Score
+		}
+	}
+	payload, _ := json.Marshal(dets)
+
+	// Merge a burst into the open row: one event per sighting, not per frame.
+	// Two rules keep the list readable and honest:
+	//   - a different kind starts its own event, so a cat crossing the room is
+	//     not swallowed by the person event that happens to be open;
+	//   - a presence that never stops is cut every two minutes, otherwise an
+	//     afternoon of people in the living room collapses into one giant row.
+	gap := int64(r.cfg.AI.EventGapSec) * 1000
+	if gap <= 0 {
+		gap = 20_000
+	}
+	openKind, _ := a.eventKind.Load().(string)
+	if openID := a.eventID.Load(); openID != 0 && shouldMergeAI(now, a.lastFire.Load(), a.eventStart.Load(), openKind, kind, gap) {
+		a.lastFire.Store(now)
+		if err := r.st.ExtendEvent(ctx, openID, now+8000); err != nil {
+			r.log.Warn("ai: event extend failed", "lens", a.lens, "err", err)
+		}
+		return
+	}
+
+	thumb := r.writeThumb(a.lens, f, dets)
+	ev := store.Event{
+		LensID:     a.lens,
+		Type:       kind,
+		Level:      1,
+		StartMS:    now - 1500,
+		EndMS:      now + 8000,
+		Score:      score,
+		HasPerson:  hasPerson,
+		Detections: string(payload),
+		ThumbPath:  thumb,
+	}
+	id, err := r.st.InsertEvent(ctx, ev)
+	if err != nil {
+		r.log.Warn("ai: event insert failed", "lens", a.lens, "err", err)
+		return
+	}
+	ev.ID = id
+	a.eventID.Store(id)
+	a.lastFire.Store(now)
+	a.eventStart.Store(now)
+	a.eventKind.Store(kind)
+	r.log.Info("ai event", "lens", a.lens, "id", id, "kind", kind, "objects", len(dets), "score", score)
+	r.notifyEvent(ev)
+	go r.cutClip(id, a.lens, now-1500, now+8000)
+	if r.cfg.Face.Enabled && hasPerson {
+		// The decoder reuses its frame buffer, so copy before leaving the loop.
+		fr := decode.Frame{RGB: append([]byte(nil), f.RGB...), W: f.W, H: f.H, At: f.At}
+		go r.recognizeEvent(id, a.lens, fr, dets)
+	}
+}
+
+// AIStatus reports detector configuration and per-lens progress.
+func (r *Runtime) AIStatus() AIStatus {
+	libReady := fileExists(r.cfg.AI.RuntimeLib)
+	modelReady := fileExists(r.cfg.AI.ModelPath)
+	st := AIStatus{
+		Enabled:     r.cfg.AI.Enabled,
+		Ready:       r.cfg.AI.Enabled && r.aiDet != nil,
+		LibReady:    libReady,
+		ModelReady:  modelReady,
+		Runtime:     ai.Version(),
+		ModelPath:   r.cfg.AI.ModelPath,
+		MinScore:    r.cfg.AI.MinScore,
+		FPS:         r.cfg.AI.FPS,
+		EventGapSec: r.cfg.AI.EventGapSec,
+	}
+	switch {
+	case !r.cfg.AI.Enabled:
+		st.Error = "AI 检测在设置里是关闭的"
+	case !libReady:
+		st.Error = "找不到 ONNX Runtime 库：" + r.cfg.AI.RuntimeLib
+	case !modelReady:
+		st.Error = "找不到检测模型：" + r.cfg.AI.ModelPath
+	case r.aiErr != "":
+		st.Error = r.aiErr
+	}
+	for _, c := range r.aiConfig().Classes {
+		st.Classes = append(st.Classes, ai.Label(c))
+	}
+	r.mu.Lock()
+	runs := make([]*cameraRun, 0, len(r.cams))
+	for _, c := range r.cams {
+		runs = append(runs, c)
+	}
+	r.mu.Unlock()
+	for _, c := range runs {
+		for _, a := range c.ais {
+			st.Lenses = append(st.Lenses, AIStat{
+				Lens:      a.lens,
+				Frames:    a.frames.Load(),
+				Events:    a.events.Load(),
+				LastScore: math.Float64frombits(a.lastScore.Load()),
+				LastMS:    a.lastMS.Load(),
+				LatencyMS: a.latMS.Load(),
+				DroppedStill:  a.droppedStill.Load(),
+				DroppedStatic: a.droppedStatic.Load(),
+			})
+		}
+	}
+	for _, l := range st.Lenses {
+		if l.LatencyMS > st.LastInferMS {
+			st.LastInferMS = l.LatencyMS
+		}
+	}
+	return st
+}
+
+// ErrNoFrame means the lens has no decoded frame yet, so a one-shot detection
+// has nothing to look at. It is a "wait a second" condition, not a failure.
+var ErrNoFrame = errors.New("该镜头还没有解码帧，稍后再试")
+
+// ErrAIUnavailable means the detector is configured off or failed to load.
+var ErrAIUnavailable = errors.New("AI 检测未启用")
+
+// DetectOnce runs the shared detector against the newest buffered frame of one
+// lens. It is what the settings page's self-test button calls: a real inference
+// with the current model and thresholds, not a simulation.
+func (r *Runtime) DetectOnce(ctx context.Context, lens string) ([]ai.Detection, int64, error) {
+	if r.aiDet == nil {
+		if r.aiErr != "" {
+			return nil, 0, errors.New(r.aiErr)
+		}
+		return nil, 0, ErrAIUnavailable
+	}
+	r.mu.Lock()
+	var m *lensMotion
+	for _, c := range r.cams {
+		if mm, ok := c.motions[lens]; ok {
+			m = mm
+			break
+		}
+	}
+	r.mu.Unlock()
+	if m == nil {
+		return nil, 0, store.ErrNotFound
+	}
+	snap := m.lastFrame.Load()
+	if snap == nil || len(snap.RGB) == 0 {
+		return nil, 0, ErrNoFrame
+	}
+	started := time.Now()
+	dets, err := detectFrame(r.aiDet, snap.RGB, snap.W, snap.H)
+	if err != nil {
+		return nil, 0, err
+	}
+	return dets, time.Since(started).Milliseconds(), nil
+}
+
+// DetectPreview is DetectOnce plus a JPEG with the boxes burned in, which is
+// what makes the self-test result verifiable at a glance.
+func (r *Runtime) DetectPreview(ctx context.Context, lens string) ([]ai.Detection, []byte, int64, error) {
+	dets, ms, err := r.DetectOnce(ctx, lens)
+	if err != nil {
+		return nil, nil, 0, err
+	}
+	r.mu.Lock()
+	var m *lensMotion
+	for _, c := range r.cams {
+		if mm, ok := c.motions[lens]; ok {
+			m = mm
+			break
+		}
+	}
+	r.mu.Unlock()
+	if m == nil {
+		return nil, nil, 0, store.ErrNotFound
+	}
+	snap := m.lastFrame.Load()
+	if snap == nil {
+		return nil, nil, 0, ErrNoFrame
+	}
+	jpg, err := encodeJPEG(decode.Frame{RGB: snap.RGB, W: snap.W, H: snap.H, At: snap.At}, dets, 82)
+	if err != nil {
+		return dets, nil, ms, nil
+	}
+	return dets, jpg, ms, nil
+}
+
+func fileExists(p string) bool {
+	if p == "" {
+		return false
+	}
+	st, err := os.Stat(p)
+	return err == nil && !st.IsDir()
+}
+
+// encodeJPEG renders an RGB frame, optionally with detection boxes burned in.
+func encodeJPEG(f decode.Frame, dets []ai.Detection, quality int) ([]byte, error) {
+	img := image.NewRGBA(image.Rect(0, 0, f.W, f.H))
+	for y := 0; y < f.H; y++ {
+		row := f.RGB[y*f.W*3:]
+		for x := 0; x < f.W; x++ {
+			i := y*img.Stride + x*4
+			img.Pix[i] = row[x*3]
+			img.Pix[i+1] = row[x*3+1]
+			img.Pix[i+2] = row[x*3+2]
+			img.Pix[i+3] = 255
+		}
+	}
+	for _, d := range dets {
+		drawBox(img, d.Box, boxColor(d.Class))
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
+		return nil, err
+	}
+	return buf.Bytes(), nil
+}
+
+func boxColor(class int) color.RGBA {
+	switch ai.Kind(class) {
+	case "person":
+		return color.RGBA{R: 255, G: 64, B: 64, A: 255}
+	case "vehicle":
+		return color.RGBA{R: 64, G: 160, B: 255, A: 255}
+	case "pet":
+		return color.RGBA{R: 255, G: 200, B: 64, A: 255}
+	default:
+		return color.RGBA{R: 200, G: 200, B: 200, A: 255}
+	}
+}
+
+func drawBox(img *image.RGBA, b ai.Box, c color.RGBA) {
+	x0 := int(b.X * float64(img.Bounds().Dx()))
+	y0 := int(b.Y * float64(img.Bounds().Dy()))
+	x1 := x0 + int(b.W*float64(img.Bounds().Dx()))
+	y1 := y0 + int(b.H*float64(img.Bounds().Dy()))
+	const thickness = 3
+	for t := 0; t < thickness; t++ {
+		for x := x0; x <= x1; x++ {
+			setPix(img, x, y0+t, c)
+			setPix(img, x, y1-t, c)
+		}
+		for y := y0; y <= y1; y++ {
+			setPix(img, x0+t, y, c)
+			setPix(img, x1-t, y, c)
+		}
+	}
+}
+
+func setPix(img *image.RGBA, x, y int, c color.RGBA) {
+	if !(image.Point{X: x, Y: y}).In(img.Bounds()) {
+		return
+	}
+	i := y*img.Stride + x*4
+	img.Pix[i] = c.R
+	img.Pix[i+1] = c.G
+	img.Pix[i+2] = c.B
+	img.Pix[i+3] = 255
+}

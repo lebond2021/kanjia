@@ -1,0 +1,40 @@
+# 可选：容器化部署（不使用 systemd 时）
+#
+#   docker compose up -d --build
+#
+# 说明：
+# - 数据目录挂到宿主机 /vol5/1000/kanjia，配置、库、录像都在里面；
+# - 小米库与 ONNX Runtime 是 BYOB，放进宿主机 lib/ 后由挂载带进容器；
+# - /dev/dri 用于 ffmpeg 的 VAAPI 解码（没有核显可删掉 devices 与 LIBVA_DRIVER_NAME）；
+# - 容器内以 root 运行：小米库的 CS2 线程与 dlopen 行为在降权下未验证。
+
+services:
+  kanjia:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: kanjia:local
+    container_name: kanjia
+    restart: unless-stopped
+    ports:
+      - "8600:8600"
+    volumes:
+      - /vol5/1000/kanjia:/data
+      - /dev/dri:/dev/dri
+    environment:
+      KANJIA_DATA_DIR: /data
+      KANJIA_CONFIG: /data/config.yaml
+      LIBVA_DRIVER_NAME: iHD
+    devices:
+      - /dev/dri:/dev/dri
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://127.0.0.1:8600/api/health"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

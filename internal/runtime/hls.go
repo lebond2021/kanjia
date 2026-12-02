@@ -1,0 +1,273 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"kanjia/internal/media"
+)
+
+// hlsSession is one ffmpeg remuxer feeding an on-disk fMP4 HLS playlist. The
+// stream is copied, never re-encoded: the only reason this exists is that iOS
+// and Home Assistant want HLS instead of a bare progressive fMP4.
+type hlsSession struct {
+	lens   string
+	dir    string
+	cancel context.CancelFunc
+	last   atomic.Int64
+	done   chan struct{}
+}
+
+// HLSFile makes sure the playlist for one lens exists and returns the absolute
+// path of a file inside its directory. Only the whitelisted names produced by
+// ffmpeg are served.
+func (r *Runtime) HLSFile(lens, name string) (string, error) {
+	if !validHLSName(name) {
+		return "", fmt.Errorf("invalid hls file name")
+	}
+	s, err := r.ensureHLS(lens)
+	if err != nil {
+		return "", err
+	}
+	s.last.Store(time.Now().UnixMilli())
+	path := filepath.Join(s.dir, name)
+	if name != "index.m3u8" {
+		return path, nil
+	}
+	// wait for the playlist to be written by ffmpeg
+	deadline := time.Now().Add(25 * time.Second)
+	for time.Now().Before(deadline) {
+		s.last.Store(time.Now().UnixMilli())
+		if st, err := os.Stat(path); err == nil && st.Size() > 0 {
+			return path, nil
+		}
+		select {
+		case <-s.done:
+			return "", fmt.Errorf("hls: stream ended before the playlist was written")
+		case <-time.After(120 * time.Millisecond):
+		}
+	}
+	return "", fmt.Errorf("hls: playlist not ready")
+}
+
+func validHLSName(name string) bool {
+	if name == "index.m3u8" || name == "init.mp4" {
+		return true
+	}
+	if !strings.HasPrefix(name, "seg") || !strings.HasSuffix(name, ".m4s") {
+		return false
+	}
+	for _, c := range name {
+		if !(c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-') {
+			return false
+		}
+	}
+	return true
+}
+
+func (r *Runtime) ensureHLS(lens string) (*hlsSession, error) {
+	cam, _, ok := cutLens(lens)
+	if !ok {
+		return nil, fmt.Errorf("bad lens %q", lens)
+	}
+	r.hlsMu.Lock()
+	defer r.hlsMu.Unlock()
+	if r.hls == nil {
+		r.hls = make(map[string]*hlsSession)
+	}
+	if s, ok := r.hls[lens]; ok {
+		return s, nil
+	}
+	dir := filepath.Join(r.cfg.Storage.CacheDir, "hls", sanitizeLens(lens))
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return nil, err
+	}
+	for _, f := range []string{"index.m3u8", "init.mp4"} {
+		_ = os.Remove(filepath.Join(dir, f))
+	}
+	matches, _ := filepath.Glob(filepath.Join(dir, "seg*.m4s"))
+	for _, m := range matches {
+		_ = os.Remove(m)
+	}
+
+	sub, err := r.hub.Subscribe(cam, lens)
+	if err != nil {
+		return nil, err
+	}
+	ctx, cancel := context.WithCancel(r.ctx)
+	s := &hlsSession{lens: lens, dir: dir, cancel: cancel, done: make(chan struct{})}
+	s.last.Store(time.Now().UnixMilli())
+
+	// peek the first keyframe to learn the codec, then hand that same frame to
+	// ffmpeg so the muxer does not have to wait for the next keyframe.
+	var codec media.Codec
+	var first []byte
+peek:
+	for {
+		select {
+		case ev, ok := <-sub.Events():
+			if !ok {
+				sub.Close()
+				cancel()
+				return nil, fmt.Errorf("hls: no frames")
+			}
+			if ev.Reset || len(ev.Frame.Data) == 0 || !ev.Frame.Keyframe {
+				continue
+			}
+			codec = ev.Frame.Codec
+			first = ev.Frame.Data
+			break peek
+		case <-time.After(15 * time.Second):
+			sub.Close()
+			cancel()
+			return nil, fmt.Errorf("hls: no keyframe within 15s")
+		case <-ctx.Done():
+			sub.Close()
+			cancel()
+			return nil, ctx.Err()
+		}
+	}
+
+	tag := "avc1"
+	if codec == media.CodecH265 {
+		tag = "hvc1" // Safari only plays HEVC when the sample entry is hvc1
+	}
+	segSec := r.cfg.HLS.SegmentSec
+	if segSec <= 0 {
+		segSec = 2
+	}
+	listSize := r.cfg.HLS.ListSize
+	if listSize <= 0 {
+		listSize = 6
+	}
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-fflags", "nobuffer", "-flags", "low_delay",
+		"-f", codecArg(codec), "-i", "pipe:0",
+		"-c", "copy", "-an", "-tag:v", tag,
+		"-f", "hls", "-hls_time", itoa(int64(segSec)), "-hls_list_size", itoa(int64(listSize)),
+		"-hls_flags", "delete_segments+independent_segments+omit_endlist",
+		"-hls_segment_type", "fmp4",
+		"-hls_fmp4_init_filename", "init.mp4",
+		"-hls_segment_filename", filepath.Join(dir, "seg%d.m4s"),
+		filepath.Join(dir, "index.m3u8"),
+	}
+	cmd := exec.CommandContext(ctx, r.cfg.FFmpegPath(), args...)
+	stdin, err := cmd.StdinPipe()
+	if err != nil {
+		sub.Close()
+		cancel()
+		return nil, err
+	}
+	var errBuf bytes.Buffer
+	cmd.Stderr = &errBuf
+	if err := cmd.Start(); err != nil {
+		sub.Close()
+		cancel()
+		return nil, fmt.Errorf("hls: ffmpeg: %w", err)
+	}
+
+	go func() {
+		defer close(s.done)
+		defer sub.Close()
+		defer cancel()
+		defer func() {
+			if msg := strings.TrimSpace(errBuf.String()); msg != "" {
+				r.log.Warn("hls: ffmpeg output", "lens", lens, "msg", msg)
+			}
+		}()
+		defer cmd.Wait()
+		defer stdin.Close()
+		var wrote int
+		if len(first) > 0 {
+			if _, err := stdin.Write(first); err == nil {
+				wrote++
+			}
+		}
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case ev, ok := <-sub.Events():
+				if !ok {
+					r.log.Info("hls: subscription ended", "lens", lens, "frames", wrote)
+					return
+				}
+				if ev.Reset || ev.Frame.Lens != lens {
+					continue
+				}
+				if _, err := stdin.Write(ev.Frame.Data); err != nil {
+					r.log.Warn("hls: write failed", "lens", lens, "frames", wrote, "err", err)
+					return
+				}
+				wrote++
+			}
+		}
+	}()
+
+	r.hls[lens] = s
+	r.log.Info("hls: session started", "lens", lens, "codec", codec.String())
+	return s, nil
+}
+
+// hlsSweeper stops sessions nobody has fetched for 30 seconds.
+func (r *Runtime) hlsSweeper() {
+	defer r.wg.Done()
+	t := time.NewTicker(10 * time.Second)
+	defer t.Stop()
+	for {
+		select {
+		case <-r.ctx.Done():
+			r.closeAllHLS()
+			return
+		case <-t.C:
+			now := time.Now().UnixMilli()
+			idle := int64(r.cfg.HLS.IdleSec) * 1000
+			if idle <= 0 {
+				idle = 30_000
+			}
+			r.hlsMu.Lock()
+			for lens, s := range r.hls {
+				if now-s.last.Load() > idle {
+					r.log.Info("hls: idle session closed", "lens", lens)
+					s.cancel()
+					delete(r.hls, lens)
+				}
+			}
+			r.hlsMu.Unlock()
+		}
+	}
+}
+
+func (r *Runtime) closeAllHLS() {
+	r.hlsMu.Lock()
+	defer r.hlsMu.Unlock()
+	for lens, s := range r.hls {
+		s.cancel()
+		delete(r.hls, lens)
+	}
+}
+
+func codecArg(c media.Codec) string {
+	switch c {
+	case media.CodecH265:
+		return "hevc"
+	case media.CodecH264:
+		return "h264"
+	}
+	return "hevc"
+}
+
+// HLSViewers reports how many lenses currently have an HLS session.
+func (r *Runtime) HLSViewers() int {
+	r.hlsMu.Lock()
+	defer r.hlsMu.Unlock()
+	return len(r.hls)
+}

@@ -1,0 +1,23 @@
+[Unit]
+Description=kanjia NVR daemon
+Documentation=https://github.com/localkan/kanjia
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+WorkingDirectory=/vol5/1000/kanjia
+Environment=KANJIA_CONFIG=/vol5/1000/kanjia/config.yaml
+ExecStart=/vol5/1000/kanjia/bin/kanjiad -config /vol5/1000/kanjia/config.yaml
+Restart=always
+RestartSec=3s
+LimitNOFILE=65536
+# The recorder writes many small files; keep the kernel from stalling on
+# dirty-page writeback during 4× 4 Mbps bursts.
+Nice=-5
+IOSchedulingClass=best-effort
+IOSchedulingPriority=4
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,566 @@
+// Package hub keeps exactly one upstream session per camera and fans frames out
+// to any number of consumers.
+//
+// Our hardware probe showed a camera accepts a single MIoT session that already
+// carries every lens (CW500 delivers channel 0 and 1 in parallel from one
+// start), so the hub is the only place that opens sessions: consumers never
+// talk to the camera themselves, and one camera never costs more than one
+// upstream slot no matter how many players, recorders or detectors are running.
+package hub
+
+import (
+	"context"
+	"errors"
+	"log/slog"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"kanjia/internal/media"
+)
+
+// Upstream is a running camera session. Run blocks until the session ends and
+// must reconnect on its own only if it can do so cheaply; returning an error
+// hands control back to the hub, which applies the backoff policy.
+type Upstream interface {
+	Run(ctx context.Context, emit func(media.Frame)) error
+	Close() error
+}
+
+// Opener creates a fresh upstream session. It is called again after every
+// failure, so it must not cache session state.
+type Opener func() (Upstream, error)
+
+// Event is what a subscriber receives: a frame, or a reset marker telling the
+// consumer that the upstream reconnected and the next frames will start at a
+// keyframe again.
+type Event struct {
+	Frame media.Frame
+	Gen   uint64
+	Reset bool
+}
+
+// Options tunes the hub. The zero value is usable.
+type Options struct {
+	QueueSize   int           // per-subscriber buffer, frames
+	GOPMaxBytes int           // replay cache ceiling per lens
+	StallAfter  time.Duration // no frame for this long → force a reconnect
+	Backoff     []time.Duration
+	Logger      *slog.Logger
+}
+
+func (o *Options) apply() {
+	if o.QueueSize <= 0 {
+		o.QueueSize = 256
+	}
+	if o.GOPMaxBytes <= 0 {
+		o.GOPMaxBytes = 16 << 20
+	}
+	if o.StallAfter <= 0 {
+		o.StallAfter = 10 * time.Second
+	}
+	if len(o.Backoff) == 0 {
+		o.Backoff = []time.Duration{
+			200 * time.Millisecond, 500 * time.Millisecond, time.Second,
+			2 * time.Second, 4 * time.Second, 8 * time.Second,
+			16 * time.Second, 30 * time.Second,
+		}
+	}
+	if o.Logger == nil {
+		o.Logger = slog.Default()
+	}
+}
+
+// Hub is the registry of camera sessions.
+type Hub struct {
+	opt     Options
+	mu      sync.Mutex
+	sources map[string]*source
+	wg      sync.WaitGroup
+}
+
+// New creates a hub.
+func New(opt Options) *Hub {
+	opt.apply()
+	return &Hub{opt: opt, sources: make(map[string]*source)}
+}
+
+type gopState struct {
+	frames []media.Frame
+	bytes  int
+}
+
+type source struct {
+	id   string
+	open Opener
+	hub  *Hub
+
+	mu      sync.Mutex
+	subs    map[*Subscriber]struct{}
+	gops    map[string]*gopState
+	gen     uint64
+	running bool
+	cancel  context.CancelFunc
+	lastErr error
+
+	lastFrame atomic.Int64 // unix nanos of the last dispatched frame
+	frames    atomic.Int64
+	drops     atomic.Int64
+	resets    atomic.Int64
+	reconns   atomic.Int64
+}
+
+// Register makes a camera known. Registering the same id twice replaces the
+// opener, which is what a config reload needs.
+func (h *Hub) Register(id string, open Opener) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if s, ok := h.sources[id]; ok {
+		s.mu.Lock()
+		s.open = open
+		s.mu.Unlock()
+		return
+	}
+	h.sources[id] = &source{
+		id:   id,
+		open: open,
+		hub:  h,
+		subs: make(map[*Subscriber]struct{}),
+		gops: make(map[string]*gopState),
+	}
+}
+
+// Unregister stops a camera session and disconnects its subscribers.
+func (h *Hub) Unregister(id string) {
+	h.mu.Lock()
+	s, ok := h.sources[id]
+	delete(h.sources, id)
+	h.mu.Unlock()
+	if ok {
+		s.shutdown(errors.New("hub: camera unregistered"))
+	}
+}
+
+// IDs returns the registered camera ids.
+func (h *Hub) IDs() []string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	out := make([]string, 0, len(h.sources))
+	for id := range h.sources {
+		out = append(out, id)
+	}
+	return out
+}
+
+// Subscribe attaches a consumer, starting the upstream if this is the first
+// one. Pass lens ids to receive only those lenses; nil receives every lens of
+// the camera. The cached GOP of each selected lens is replayed first, so the
+// consumer sees a keyframe immediately instead of waiting for the next IDR.
+func (h *Hub) Subscribe(id string, lenses ...string) (*Subscriber, error) {
+	h.mu.Lock()
+	s, ok := h.sources[id]
+	h.mu.Unlock()
+	if !ok {
+		return nil, errors.New("hub: unknown camera " + id)
+	}
+
+	sub := &Subscriber{
+		src:   s,
+		ch:    make(chan Event, h.opt.QueueSize),
+		done:  make(chan struct{}),
+		allow: make(map[string]bool, len(lenses)),
+	}
+	for _, l := range lenses {
+		if l != "" {
+			sub.allow[l] = true
+		}
+	}
+
+	s.mu.Lock()
+	gen := s.gen
+	for lens, st := range s.gops {
+		if len(sub.allow) > 0 && !sub.allow[lens] {
+			continue
+		}
+		for _, f := range st.frames {
+			if !sub.offer(Event{Frame: f, Gen: gen}) {
+				break
+			}
+		}
+	}
+	s.subs[sub] = struct{}{}
+	if !s.running {
+		s.startLocked()
+	}
+	s.mu.Unlock()
+	return sub, nil
+}
+
+// Stats is a point-in-time snapshot of one camera session.
+type Stats struct {
+	ID         string   `json:"id"`
+	Running    bool     `json:"running"`
+	Subs       int      `json:"subs"`
+	Generation uint64   `json:"generation"`
+	GOPBytes   int      `json:"gop_bytes"`
+	Lenses     []string `json:"lenses"`
+	Frames     int64    `json:"frames"`
+	Drops      int64    `json:"drops"`
+	Resets     int64    `json:"resets"`
+	Reconnects int64    `json:"reconnects"`
+	LastError  string   `json:"last_error,omitempty"`
+}
+
+// Stats reports every registered camera.
+func (h *Hub) Stats() []Stats {
+	h.mu.Lock()
+	srcs := make([]*source, 0, len(h.sources))
+	for _, s := range h.sources {
+		srcs = append(srcs, s)
+	}
+	h.mu.Unlock()
+
+	out := make([]Stats, 0, len(srcs))
+	for _, s := range srcs {
+		s.mu.Lock()
+		st := Stats{ID: s.id, Running: s.running, Subs: len(s.subs), Generation: s.gen}
+		for lens, g := range s.gops {
+			st.Lenses = append(st.Lenses, lens)
+			st.GOPBytes += g.bytes
+		}
+		if s.lastErr != nil {
+			st.LastError = s.lastErr.Error()
+		}
+		s.mu.Unlock()
+		st.Frames = s.frames.Load()
+		st.Drops = s.drops.Load()
+		st.Resets = s.resets.Load()
+		st.Reconnects = s.reconns.Load()
+		out = append(out, st)
+	}
+	return out
+}
+
+// Close stops every session.
+func (h *Hub) Close() {
+	h.mu.Lock()
+	srcs := make([]*source, 0, len(h.sources))
+	for _, s := range h.sources {
+		srcs = append(srcs, s)
+	}
+	h.sources = make(map[string]*source)
+	h.mu.Unlock()
+	for _, s := range srcs {
+		s.shutdown(errors.New("hub: closed"))
+	}
+	h.wg.Wait()
+}
+
+// ---- source internals ----
+
+func (s *source) startLocked() {
+	s.running = true
+	ctx, cancel := context.WithCancel(context.Background())
+	s.cancel = cancel
+	s.hub.wg.Add(1)
+	go s.run(ctx)
+}
+
+func (s *source) shutdown(err error) {
+	s.mu.Lock()
+	cancel := s.cancel
+	s.cancel = nil
+	subs := make([]*Subscriber, 0, len(s.subs))
+	for sub := range s.subs {
+		subs = append(subs, sub)
+	}
+	s.subs = make(map[*Subscriber]struct{})
+	s.gops = make(map[string]*gopState)
+	s.mu.Unlock()
+	if cancel != nil {
+		cancel()
+	}
+	for _, sub := range subs {
+		sub.closeWith(err)
+	}
+}
+
+func (s *source) run(ctx context.Context) {
+	defer func() {
+		s.mu.Lock()
+		s.running = false
+		s.cancel = nil
+		s.mu.Unlock()
+		s.hub.wg.Done()
+	}()
+
+	attempt := 0
+	for {
+		if ctx.Err() != nil {
+			return
+		}
+
+		s.mu.Lock()
+		open := s.open
+		active := len(s.subs) > 0
+		s.mu.Unlock()
+		if !active || open == nil {
+			return
+		}
+
+		framesBefore := s.frames.Load()
+		up, err := open()
+		if err == nil {
+			s.mu.Lock()
+			if len(s.subs) == 0 {
+				s.mu.Unlock()
+				_ = up.Close()
+				return
+			}
+			s.gen++
+			gen := s.gen
+			s.gops = make(map[string]*gopState)
+			s.mu.Unlock()
+			s.resets.Add(1)
+			s.lastFrame.Store(time.Now().UnixNano())
+			s.broadcastReset(gen)
+
+			err = s.pump(ctx, up)
+			_ = up.Close()
+		}
+
+		if ctx.Err() != nil {
+			return
+		}
+
+		if s.frames.Load() > framesBefore {
+			// The session was healthy for a while: restart the escalation.
+			attempt = 0
+		}
+		attempt++
+		s.reconns.Add(1)
+		s.mu.Lock()
+		s.lastErr = err
+		s.mu.Unlock()
+		s.hub.opt.Logger.Warn("upstream ended",
+			"camera", s.id, "err", errString(err), "attempt", attempt)
+
+		wait := s.hub.opt.Backoff[minInt(attempt-1, len(s.hub.opt.Backoff)-1)]
+		if !sleepCtx(ctx, wait) {
+			return
+		}
+	}
+}
+
+// pump runs one upstream session and enforces the stall watchdog.
+func (s *source) pump(ctx context.Context, up Upstream) error {
+	sctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+
+	done := make(chan error, 1)
+	go func() {
+		done <- up.Run(sctx, s.dispatch)
+	}()
+
+	stall := s.hub.opt.StallAfter
+	tick := time.NewTicker(time.Second)
+	defer tick.Stop()
+	started := time.Now()
+
+	for {
+		select {
+		case err := <-done:
+			return err
+		case <-ctx.Done():
+			cancel()
+			<-done
+			return ctx.Err()
+		case <-tick.C:
+			last := s.lastFrame.Load()
+			if last == 0 {
+				// A session that never delivers anything is as broken as a
+				// stalled one; give it a little longer to finish its handshake.
+				if time.Since(started) > 3*stall {
+					s.hub.opt.Logger.Warn("no frames since connect, forcing reconnect",
+						"camera", s.id, "waited", time.Since(started).String())
+					cancel()
+					<-done
+					return errors.New("hub: upstream produced no frames")
+				}
+				continue
+			}
+			if time.Since(time.Unix(0, last)) > stall {
+				s.hub.opt.Logger.Warn("no frames, forcing reconnect",
+					"camera", s.id, "stall", stall.String())
+				cancel()
+				<-done
+				return errors.New("hub: upstream stalled")
+			}
+		}
+	}
+}
+
+func (s *source) broadcastReset(gen uint64) {
+	s.mu.Lock()
+	subs := make([]*Subscriber, 0, len(s.subs))
+	for sub := range s.subs {
+		subs = append(subs, sub)
+	}
+	s.mu.Unlock()
+	for _, sub := range subs {
+		sub.offer(Event{Gen: gen, Reset: true})
+	}
+}
+
+func (s *source) dispatch(f media.Frame) {
+	s.frames.Add(1)
+	s.lastFrame.Store(time.Now().UnixNano())
+
+	lensID := f.Lens
+	if lensID == "" {
+		lensID = s.id
+	}
+
+	s.mu.Lock()
+	g := s.gops[lensID]
+	if g == nil {
+		g = &gopState{}
+		s.gops[lensID] = g
+	}
+	if f.Keyframe {
+		g.frames = g.frames[:0]
+		g.bytes = 0
+	}
+	if g.bytes+len(f.Data) <= s.hub.opt.GOPMaxBytes {
+		g.frames = append(g.frames, f)
+		g.bytes += len(f.Data)
+	}
+	gen := s.gen
+	subs := make([]*Subscriber, 0, len(s.subs))
+	for sub := range s.subs {
+		subs = append(subs, sub)
+	}
+	s.mu.Unlock()
+
+	for _, sub := range subs {
+		if !sub.wants(lensID) {
+			continue
+		}
+		if !sub.offer(Event{Frame: f, Gen: gen}) {
+			s.drops.Add(1)
+		}
+	}
+}
+
+// ---- subscriber ----
+
+// Subscriber is a consumer's view of a camera session.
+type Subscriber struct {
+	src   *source
+	ch    chan Event
+	done  chan struct{}
+	allow map[string]bool
+	drops atomic.Int64
+	once  sync.Once
+	mu    sync.Mutex
+	err   error
+}
+
+// Events returns the delivery channel.
+func (s *Subscriber) Events() <-chan Event { return s.ch }
+
+// Done is closed when the subscriber is closed or the camera goes away.
+func (s *Subscriber) Done() <-chan struct{} { return s.done }
+
+// Drops reports frames discarded because this consumer was too slow.
+func (s *Subscriber) Drops() int64 { return s.drops.Load() }
+
+// Camera returns the camera id.
+func (s *Subscriber) Camera() string { return s.src.id }
+
+// Err returns why the subscriber was closed, if the hub closed it.
+func (s *Subscriber) Err() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.err
+}
+
+// Close detaches the consumer. The upstream is stopped when the last
+// subscriber leaves, which is what frees the camera slot.
+func (s *Subscriber) Close() {
+	s.once.Do(func() {
+		src := s.src
+		src.mu.Lock()
+		delete(src.subs, s)
+		empty := len(src.subs) == 0
+		cancel := src.cancel
+		if empty {
+			src.cancel = nil
+		}
+		src.mu.Unlock()
+		if empty && cancel != nil {
+			cancel()
+		}
+		close(s.done)
+	})
+}
+
+func (s *Subscriber) wants(lens string) bool {
+	if len(s.allow) == 0 {
+		return true
+	}
+	return s.allow[lens]
+}
+
+func (s *Subscriber) offer(ev Event) bool {
+	select {
+	case <-s.done:
+		return true
+	default:
+	}
+	select {
+	case s.ch <- ev:
+		return true
+	default:
+		s.drops.Add(1)
+		return false
+	}
+}
+
+func (s *Subscriber) closeWith(err error) {
+	s.once.Do(func() {
+		src := s.src
+		src.mu.Lock()
+		delete(src.subs, s)
+		src.mu.Unlock()
+		s.mu.Lock()
+		s.err = err
+		s.mu.Unlock()
+		close(s.done)
+	})
+}
+
+func sleepCtx(ctx context.Context, d time.Duration) bool {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-t.C:
+		return true
+	}
+}
+
+func errString(err error) string {
+	if err == nil {
+		return "<nil>"
+	}
+	return err.Error()
+}
+
+func minInt(a, b int) int {
+	if a < b {
+		return a
+	}
+	return b
+}

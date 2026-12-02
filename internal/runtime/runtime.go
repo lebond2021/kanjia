@@ -1,0 +1,656 @@
+// Package runtime owns the live side of kanjia: it turns database rows into
+// camera sessions, routes frames through the hub into the recorder and keeps the
+// segment index in sync with what is on disk.
+package runtime
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	"kanjia/internal/ai"
+	"kanjia/internal/config"
+	"kanjia/internal/face"
+	"kanjia/internal/hub"
+	"kanjia/internal/miotlib"
+	"kanjia/internal/mqttbridge"
+	"kanjia/internal/recorder"
+	"kanjia/internal/source/miotsource"
+	"kanjia/internal/store"
+	"kanjia/internal/xiaomi/miotspec"
+)
+
+// Runtime is the supervisor of every camera session.
+type Runtime struct {
+	cfg config.Config
+	st  *store.Store
+	log *slog.Logger
+
+	hub   *hub.Hub
+	rec   *recorder.Manager
+	lib   *miotlib.Lib
+	aiDet *ai.Detector
+	aiErr string
+	mq    *mqttbridge.Bridge
+
+	mu    sync.Mutex
+	cams  map[string]*cameraRun
+	token string
+
+	// stopping flips before teardown so background writers (clip muxing, face
+	// recognition) stop touching the database while main closes it.
+	stopping atomic.Bool
+	stopOnce sync.Once
+
+	refreshToken     string
+	tokenDevice      string
+	passToken        string
+	tokenUserID      int64
+	tokenExpires     time.Time
+	tokenRefreshedAt time.Time
+	tokenErr         string
+
+	hlsMu sync.Mutex
+	hls   map[string]*hlsSession
+
+	ptzMu sync.Mutex
+	ptz   *miotspec.Session
+
+	ptzCapsMu sync.Mutex
+	ptzCaps   map[string]ptzCapsEntry
+
+	notifyMu   sync.Mutex
+	notifyLast map[string]time.Time
+
+	planMu sync.RWMutex
+	plans  map[string]planState
+
+	encMu    sync.Mutex
+	enc      EncoderInfo
+	encReady bool
+
+	faceMu   sync.Mutex
+	faceEng  *face.Engine
+	faceErr  error
+	faceLast map[string]time.Time
+
+	reconcileStateMu sync.Mutex
+	lastReconcile    *ReconcileReport
+
+	// diskMu serialises jobs that walk the recordings tree (reconcile sweep and
+	// clip backfill); see lockDisk.
+	diskMu sync.Mutex
+
+	login loginState
+
+	ctx        context.Context
+	httpClient *http.Client
+	cancel     context.CancelFunc
+	wg         sync.WaitGroup
+}
+
+type cameraRun struct {
+	id      string
+	sub     *hub.Subscriber
+	lenses  []string
+	motions map[string]*lensMotion
+	ais     map[string]*lensAI
+	done    chan struct{}
+}
+
+// New creates the supervisor. Nothing is opened until Start.
+func New(cfg config.Config, st *store.Store, log *slog.Logger) *Runtime {
+	return &Runtime{cfg: cfg, st: st, log: log, cams: make(map[string]*cameraRun), httpClient: &http.Client{Timeout: 10 * time.Second}}
+}
+
+// Start opens the MIoT library, starts every enabled camera and launches the
+// retention loop. A missing library is not fatal: the HTTP side keeps working so
+// the operator can see why nothing is recording.
+func (r *Runtime) Start(ctx context.Context) error {
+	r.ctx, r.cancel = context.WithCancel(ctx)
+
+	libPath := filepath.Join(r.cfg.Xiaomi.LibDir, "libmiot_camera_lite.so")
+	cred := r.ensureFresh(ctx, r.loadCredentials(ctx))
+	r.mu.Lock()
+	r.token, r.refreshToken, r.tokenExpires = cred.Token, cred.Refresh, cred.Expires
+	r.tokenDevice, r.passToken, r.tokenUserID = cred.Device, cred.PassToken, cred.UserID
+	token := cred.Token
+	r.mu.Unlock()
+	if _, err := os.Stat(libPath); err != nil {
+		r.log.Warn("MIoT library not found, cameras will not start", "path", libPath, "err", err)
+	} else {
+		lib, err := miotlib.Open(libPath)
+		if err != nil {
+			r.log.Error("MIoT library failed to load", "path", libPath, "err", err)
+		} else {
+			lib.SetLogger(func(level int, msg string) {
+				if level <= 2 {
+					r.log.Debug("miotlib", "msg", msg)
+				}
+			})
+			if v := lib.Version(); v != "" {
+				r.log.Info("MIoT library loaded", "version", v, "path", libPath)
+			}
+			if err := lib.Init(r.cfg.Xiaomi.Host, r.cfg.Xiaomi.ClientID, token); err != nil {
+				r.log.Error("MIoT library init failed", "host", r.cfg.Xiaomi.Host, "err", err)
+			}
+			r.lib = lib
+		}
+	}
+
+	r.hub = hub.New(hub.Options{Logger: r.log})
+	if r.cfg.AI.Enabled {
+		opt := r.aiConfig()
+		if _, err := os.Stat(opt.ModelPath); err != nil {
+			r.aiErr = "model not found: " + opt.ModelPath
+			r.log.Warn("ai: model missing, detection disabled", "path", opt.ModelPath, "err", err)
+		} else if err := ai.Init(opt.LibPath); err != nil {
+			r.aiErr = err.Error()
+			r.log.Warn("ai: runtime unavailable, detection disabled", "lib", opt.LibPath, "err", err)
+		} else if det, err := ai.New(opt); err != nil {
+			r.aiErr = err.Error()
+			r.log.Warn("ai: detector unavailable, detection disabled", "err", err)
+		} else {
+			r.aiDet = det
+			r.log.Info("ai: detection enabled", "model", opt.ModelPath, "runtime", ai.Version())
+		}
+	}
+	r.rec = recorder.NewManager(recorder.Options{
+		Root:   r.cfg.Storage.RecordingsDir,
+		Target: time.Duration(r.cfg.Storage.SegmentSec) * time.Second,
+		Logger: r.log,
+		OnSegment: func(info recorder.SegmentInfo) {
+			r.persistSegment(info)
+		},
+	})
+
+	if err := r.Reload(ctx); err != nil {
+		return err
+	}
+	if r.cfg.MQTT.Enabled && r.cfg.MQTT.Broker != "" {
+		b := mqttbridge.New(mqttbridge.Options{
+			Broker:   r.cfg.MQTT.Broker,
+			ClientID: r.cfg.MQTT.ClientID,
+			Username: r.cfg.MQTT.Username,
+			Password: r.cfg.MQTT.Password,
+			Prefix:   r.cfg.MQTT.Prefix,
+			Logger:   r.log,
+		})
+		if err := b.Start(); err != nil {
+			r.log.Warn("mqtt: connect failed, bridge disabled", "broker", r.cfg.MQTT.Broker, "err", err)
+		} else {
+			r.mq = b
+			r.publishDiscovery()
+		}
+	}
+	r.wg.Add(1)
+	go r.retentionLoop()
+	r.wg.Add(1)
+	go r.scheduleLoop()
+	r.wg.Add(1)
+	go r.hlsSweeper()
+	r.wg.Add(1)
+	go r.tokenLoop()
+	return nil
+}
+
+// publishDiscovery announces every enabled camera to Home Assistant.
+func (r *Runtime) publishDiscovery() {
+	if r.mq == nil {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	cams, err := r.st.ListCameras(ctx)
+	if err != nil {
+		return
+	}
+	for _, c := range cams {
+		if !c.Enabled {
+			continue
+		}
+		lenses, _ := r.st.ListLenses(ctx, c.ID)
+		r.mq.Discover(mqttbridge.Camera{ID: c.ID, Name: c.Name, Model: c.Model, Channels: len(lenses)})
+		r.mq.PublishLenses(c.ID, len(lenses))
+	}
+}
+
+// Stop tears every session down and finalises open segments. The library can
+// block inside a network call while a session is being closed, so the whole
+// shutdown is time-boxed: losing a clean dlclose is better than hanging
+// systemd until it SIGKILLs us.
+func (r *Runtime) Stop() { r.stopOnce.Do(r.stop) }
+
+// Stopping reports whether teardown has started. Background writers check it
+// before touching the database so they do not race store.Close.
+func (r *Runtime) Stopping() bool { return r.stopping.Load() }
+
+func (r *Runtime) stop() {
+	r.stopping.Store(true)
+	if r.cancel != nil {
+		r.cancel()
+	}
+	r.mu.Lock()
+	runs := make([]*cameraRun, 0, len(r.cams))
+	for _, c := range r.cams {
+		runs = append(runs, c)
+	}
+	r.cams = make(map[string]*cameraRun)
+	r.mu.Unlock()
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		r.closeAllHLS()
+		for _, c := range runs {
+			// Closing the subscriber ends consume(), which closes c.done.
+			c.sub.Close()
+		}
+		if r.rec != nil {
+			r.rec.Close()
+		}
+		if r.mq != nil {
+			r.mq.Close()
+		}
+		if r.hub != nil {
+			r.hub.Close()
+		}
+		r.wg.Wait()
+		if r.aiDet != nil {
+			r.aiDet.Close()
+		}
+	}()
+
+	// The MIoT library joins its CS2 threads inside miot_camera_free and can
+	// block for a long time when the network is unhappy. Segments are written as
+	// crash-safe fMP4 fragments, so skipping the unload is safe and keeps
+	// systemd restarts snappy. The writers themselves get a much longer budget:
+	// cutting them off is what produced "database is closed" in the log.
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		r.log.Warn("shutdown timed out, exiting without unloading the library")
+	}
+}
+
+// Reload reconciles the running sessions with the database.
+func (r *Runtime) Reload(ctx context.Context) error {
+	if r.hub == nil {
+		return nil
+	}
+	cams, err := r.st.ListCameras(ctx)
+	if err != nil {
+		return err
+	}
+	want := make(map[string]store.Camera, len(cams))
+	for _, c := range cams {
+		if c.Enabled {
+			want[c.ID] = c
+		}
+	}
+
+	r.mu.Lock()
+	for id, run := range r.cams {
+		if _, ok := want[id]; ok {
+			continue
+		}
+		delete(r.cams, id)
+		r.mu.Unlock()
+		r.stopCamera(run)
+		r.mu.Lock()
+	}
+	r.mu.Unlock()
+
+	for id, c := range want {
+		r.mu.Lock()
+		_, running := r.cams[id]
+		r.mu.Unlock()
+		if running {
+			continue
+		}
+		if err := r.startCamera(ctx, c); err != nil {
+			r.log.Error("camera failed to start", "camera", id, "err", err)
+		}
+	}
+	return nil
+}
+
+func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
+	if r.lib == nil {
+		return errors.New("MIoT library not loaded")
+	}
+	lenses, err := r.st.ListLenses(ctx, c.ID)
+	if err != nil {
+		return err
+	}
+	if len(lenses) == 0 {
+		return fmt.Errorf("camera %s has no lenses", c.ID)
+	}
+
+	quality := uint8(3)
+	audio := false
+	var lensIDs []string
+	detect := make(map[string]bool, len(lenses))
+	overrides := make(map[string]LensOverrides, len(lenses))
+	states := make(map[string]DetectionState, len(lenses))
+	camDet := ParseCameraDetection(c.Settings)
+	for _, l := range lenses {
+		lensIDs = append(lensIDs, l.ID)
+		if l.Quality > 0 && uint8(l.Quality) < quality {
+			quality = uint8(l.Quality)
+		}
+		// Apply the persisted switches in both directions. The recorder treats
+		// every lens as enabled by default, so a lens stored with record=false
+		// has to be disabled here or it silently resumes recording after a
+		// daemon restart.
+		r.rec.SetLens(l.ID, l.Record && l.Enabled)
+		ov := ParseLensOverrides(l.Settings)
+		overrides[l.ID] = ov
+		st := ResolveDetection(r.cfg.Motion.Enabled, r.cfg.AI.Enabled, camDet, ov)
+		states[l.ID] = st
+		// A lens can opt out of both detectors; that also frees its decoder. AI
+		// sampling still needs the decoder when motion detection is off, so the
+		// two switches are resolved independently here.
+		if l.Detect && l.Enabled && (st.Motion || (st.AI && r.aiDet != nil)) {
+			detect[l.ID] = true
+		}
+	}
+
+	channels := c.Channels
+	if channels <= 0 {
+		channels = 1
+	}
+	if channels < len(lenses) {
+		channels = len(lenses)
+	}
+
+	// Every reconnect must build a fresh session: the hub closes the upstream it
+	// got, and a Source that has been closed cannot be reused.
+	newSource := func() *miotsource.Source {
+		return miotsource.New(miotsource.Config{
+			Lib:        r.lib,
+			DID:        c.DID,
+			Model:      c.Model,
+			IP:         c.Host,
+			Channels:   channels,
+			Quality:    quality,
+			Audio:      audio,
+			LensPrefix: c.ID,
+			OnStatus: func(st int) {
+				r.log.Info("camera status", "camera", c.ID, "status", st)
+			},
+		})
+	}
+
+	id := c.ID
+	r.hub.Register(id, func() (hub.Upstream, error) { return newSource(), nil })
+
+	sub, err := r.hub.Subscribe(id)
+	if err != nil {
+		r.hub.Unregister(id)
+		return err
+	}
+
+	run := &cameraRun{id: id, sub: sub, lenses: lensIDs, motions: make(map[string]*lensMotion), ais: make(map[string]*lensAI), done: make(chan struct{})}
+	for lensID := range detect {
+		ov := overrides[lensID]
+		st := states[lensID]
+		withAI := r.aiDet != nil && st.AI
+		m := r.startMotion(lensID, withAI, st.Motion, maskOf(ov.Exclude), ov)
+		run.motions[lensID] = m
+		if m.ai != nil {
+			run.ais[lensID] = m.ai
+		}
+	}
+	r.mu.Lock()
+	r.cams[id] = run
+	r.mu.Unlock()
+
+	r.wg.Add(1)
+	go func() {
+		defer r.wg.Done()
+		r.consume(run)
+	}()
+	r.log.Info("camera started", "camera", id, "did", c.DID, "channels", channels, "lenses", len(lensIDs))
+	return nil
+}
+
+func (r *Runtime) stopCamera(c *cameraRun) {
+	c.sub.Close()
+	r.hub.Unregister(c.id)
+	select {
+	case <-c.done:
+	case <-time.After(3 * time.Second):
+		r.log.Warn("camera pump did not finish in time", "camera", c.id)
+	}
+	for _, m := range c.motions {
+		r.stopMotion(m)
+	}
+	r.log.Info("camera stopped", "camera", c.id)
+}
+
+// consume pumps hub events into the recorder until the subscriber closes.
+func (r *Runtime) consume(c *cameraRun) {
+	defer close(c.done)
+	known := make(map[string]bool, len(c.lenses))
+	for _, id := range c.lenses {
+		known[id] = true
+	}
+	for {
+		var ev hub.Event
+		select {
+		case <-c.sub.Done():
+			// The subscriber was closed (camera reload/stop) or the hub dropped
+			// it; either way this pump is finished.
+			goto done
+		case ev = <-c.sub.Events():
+		}
+		if ev.Reset {
+			// The upstream reconnected: close open segments so the next keyframe
+			// starts a clean file.
+			r.rec.Reset()
+			continue
+		}
+		// Only lenses that exist in the database are recorded; anything else
+		// (a firmware that reports extra channels) is ignored instead of
+		// producing orphan segments.
+		if !known[ev.Frame.Lens] {
+			continue
+		}
+		r.rec.Write(ev.Frame)
+		if m := c.motions[ev.Frame.Lens]; m != nil {
+			m.ext.Write(ev.Frame.Data)
+		}
+	}
+done:
+	if err := c.sub.Err(); err != nil && !errors.Is(err, context.Canceled) {
+		r.log.Warn("camera subscriber ended", "camera", c.id, "err", err)
+	}
+}
+
+func (r *Runtime) persistSegment(info recorder.SegmentInfo) {
+	if info.Frames == 0 || info.Bytes == 0 {
+		return
+	}
+	lensID := info.Lens
+	if !strings.Contains(lensID, "#") {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	seg := store.Segment{
+		LensID:    lensID,
+		Path:      info.Path,
+		StartMS:   info.StartMS,
+		EndMS:     info.EndMS,
+		Keyframes: info.KeyTimes,
+		Bytes:     info.Bytes,
+		Codec:     info.Codec,
+		Width:     info.Width,
+		Height:    info.Height,
+		Closed:    info.Closed,
+	}
+	if _, err := r.st.InsertSegment(ctx, seg); err != nil {
+		r.log.Warn("segment index insert failed", "path", info.Path, "err", err)
+		return
+	}
+	// Events that fired while this segment was still open can be cut now.
+	go r.cutPending(info.Lens, info.StartMS, info.EndMS)
+}
+
+// SetToken stores a new MIoT access token. The library only reads the token
+// when a session is opened, and re-initialising it in place is unsafe (its CS2
+// threads outlive the handshake), so the process restarts instead.
+func (r *Runtime) SetToken(ctx context.Context, token string) error {
+	if token == "" {
+		return fmt.Errorf("access token is empty")
+	}
+	r.mu.Lock()
+	cred := credentials{
+		Token: token, Refresh: r.refreshToken, Device: r.tokenDevice,
+		PassToken: r.passToken, UserID: r.tokenUserID, Expires: r.tokenExpires,
+	}
+	r.mu.Unlock()
+	r.apply(ctx, cred)
+	r.restartSoon("token installed")
+	return nil
+}
+
+// Stats exposes hub state for /api/system/info.
+func (r *Runtime) Stats() []hub.Stats {
+	if r.hub == nil {
+		return nil
+	}
+	return r.hub.Stats()
+}
+
+// RecorderStats exposes recorder state.
+func (r *Runtime) RecorderStats() []recorder.RecorderStats {
+	if r.rec == nil {
+		return nil
+	}
+	return r.rec.Stats()
+}
+
+// SetLensRecording flips the recording switch at runtime.
+func (r *Runtime) SetLensRecording(lensID string, on bool) {
+	if r.rec != nil {
+		r.rec.SetLens(lensID, on)
+	}
+}
+
+// ApplyConfig swaps in a new configuration and restarts every camera session so
+// the detectors pick up new thresholds. Segment length is fixed when the
+// recorder is built, so changing it needs a daemon restart.
+func (r *Runtime) ApplyConfig(ctx context.Context, cfg config.Config) error {
+	r.mu.Lock()
+	r.cfg = cfg
+	r.mu.Unlock()
+	// Do not tear the camera sessions down and reopen them in the same process:
+	// the MIoT library's CS2 threads outlive miot_camera_free(), and re-opening a
+	// camera right after closing one has crashed the process (SIGSEGV inside the
+	// library). A clean exit + systemd restart is slower by a second or two but
+	// cannot corrupt the session state, and it picks up every setting at once —
+	// including the ones that are read only at startup.
+	r.restartSoon("settings changed")
+	return nil
+}
+
+// retentionLoop deletes expired segments and keeps the volume under the water
+// mark.
+func (r *Runtime) retentionLoop() {
+	defer r.wg.Done()
+	t := time.NewTicker(5 * time.Minute)
+	defer t.Stop()
+	tick := 0
+	reconciled := false
+	for {
+		select {
+		case <-r.ctx.Done():
+			return
+		case <-t.C:
+			r.enforceRetention()
+			// Hourly housekeeping: the segments/events tables are churned by
+			// deletes, and SQLite only reuses those pages after a checkpoint.
+			tick++
+			// Adopt recording files the index never learned about (a failed
+			// INSERT used to leave them invisible to playback and retention).
+			// First sweep waits one tick so startup is not competing with it.
+			if !reconciled || tick%12 == 0 {
+				reconciled = true
+				rctx, rcancel := context.WithTimeout(r.ctx, 3*time.Minute)
+				if _, err := r.ReconcileRecordings(rctx, false); err != nil {
+					r.log.Warn("recordings reconcile failed", "err", err)
+				}
+				rcancel()
+			}
+			if tick%12 == 0 {
+				ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
+				if err := r.st.Maintain(ctx); err != nil {
+					r.log.Warn("store maintenance failed", "err", err)
+				}
+				cancel()
+				r.sweepCache(r.ctx)
+				// Events whose clip never got cut (restart, unindexed segment)
+				// would otherwise stay without a downloadable slice forever.
+				bctx, bcancel := context.WithTimeout(r.ctx, 2*time.Minute)
+				r.backfillRecent(bctx)
+				bcancel()
+			}
+		}
+	}
+}
+
+func (r *Runtime) enforceRetention() {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Minute)
+	defer cancel()
+
+	r.enforceEventRetention(ctx)
+
+	if days := r.cfg.Storage.RetainDays; days > 0 {
+		cut := time.Now().Add(-time.Duration(days) * 24 * time.Hour).UnixMilli()
+		segs, err := r.st.SegmentsBefore(ctx, cut, 500)
+		if err != nil {
+			r.log.Warn("retention query failed", "err", err)
+		}
+		for _, seg := range segs {
+			r.removeSegment(ctx, seg)
+		}
+	}
+
+	for i := 0; i < 20; i++ {
+		free, total := diskFree(r.cfg.Storage.RecordingsDir)
+		if total == 0 {
+			return
+		}
+		usedPct := 100 - int(free*100/total)
+		minFree := uint64(r.cfg.Storage.MinFreeGB) * 1024 * 1024 * 1024
+		if usedPct < r.cfg.Storage.WaterPercent && free > minFree {
+			return
+		}
+		segs, err := r.st.OldestSegments(ctx, 20)
+		if err != nil || len(segs) == 0 {
+			return
+		}
+		for _, seg := range segs {
+			r.removeSegment(ctx, seg)
+		}
+	}
+}
+
+func (r *Runtime) removeSegment(ctx context.Context, seg store.Segment) {
+	if err := os.Remove(seg.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		r.log.Warn("segment file removal failed", "path", seg.Path, "err", err)
+	}
+	if _, err := r.st.DeleteSegment(ctx, seg.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
+		r.log.Warn("segment row removal failed", "id", seg.ID, "err", err)
+	}
+}

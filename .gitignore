@@ -1,0 +1,25 @@
+dist/
+data/
+*.db
+*.db-wal
+*.db-shm
+initial_admin.txt
+config.dev.yaml
+config.yaml
+lib/*.so
+models/*.onnx
+web/node_modules/
+web/dist/
+.DS_Store
+*.log
+
+# local run artifacts: screenshots, captured frames, throwaway binaries
+runs/
+facetest
+_fe.html
+kanjia-login-qr.png
+deploy/*.tar.gz
+*.exe
+
+__pycache__/
+*.pyc

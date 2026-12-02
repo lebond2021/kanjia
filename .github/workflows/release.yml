@@ -1,0 +1,42 @@
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  linux-amd64:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+          cache: true
+
+      - name: build
+        env:
+          CGO_ENABLED: "1"
+          GOOS: linux
+          GOARCH: amd64
+        run: |
+          version="${GITHUB_REF_NAME}"
+          commit="$(git rev-parse --short HEAD)"
+          ldflags="-s -w -X kanjia/internal/version.Version=${version} -X kanjia/internal/version.Commit=${commit}"
+          go build -trimpath -ldflags "${ldflags}" -o dist/kanjiad-linux-amd64 ./cmd/kanjiad
+          cd dist && sha256sum kanjiad-linux-amd64 > kanjiad-linux-amd64.sha256
+
+      - name: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            dist/kanjiad-linux-amd64 dist/kanjiad-linux-amd64.sha256 \
+            --title "${GITHUB_REF_NAME}" \
+            --generate-notes
