@@ -1,0 +1,122 @@
+// main.js — boot, auth gate, routing table, light polling.
+
+import { api, setToken, setUnauthorizedHandler, token } from "./api.js";
+import { S, loadCameras, loadInfo, emit } from "./store.js";
+import { route, startRouter } from "./router.js";
+import { toast } from "./ui.js";
+import * as overview from "./views/overview.js";
+import * as live from "./views/live.js";
+import * as playback from "./views/playback.js";
+import * as events from "./views/events.js";
+import * as cameras from "./views/cameras.js";
+import * as settings from "./views/settings.js";
+
+const $ = (id) => document.getElementById(id);
+
+function showLogin(message) {
+  $("boot").classList.add("hide");
+  $("app").classList.add("hide");
+  $("login").classList.remove("hide");
+  if (message) $("loginMsg").textContent = message;
+  setTimeout(() => $("loginPass")?.focus(), 60);
+}
+
+function showApp() {
+  $("boot").classList.add("hide");
+  $("login").classList.add("hide");
+  $("app").classList.remove("hide");
+}
+
+let pollTimer = 0;
+function startPolling() {
+  stopPolling();
+  const tick = async () => {
+    if (document.hidden) return;
+    try {
+      await loadInfo();
+      emit();
+      $("netChip").className = "chip live";
+      $("netChip").title = "已连接";
+    } catch {
+      $("netChip").className = "chip bad";
+      $("netChip").title = "连接中断";
+    }
+  };
+  pollTimer = setInterval(tick, 5000);
+  document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); });
+}
+
+function stopPolling() {
+  if (pollTimer) clearInterval(pollTimer);
+  pollTimer = 0;
+}
+
+async function boot() {
+  setUnauthorizedHandler(() => {
+    stopPolling();
+    showLogin("登录已失效，请重新登录");
+  });
+
+  if (!token()) return showLogin();
+
+  try {
+    const st = await api("/api/auth/status");
+    if (!st.authenticated) return showLogin();
+    S.user = st.username || "admin";
+    $("who").textContent = S.user;
+    if (st.must_change_password) {
+      // The backend only allows the password endpoint until this is cleared.
+      toast("请先修改初始密码", "warn", 6000);
+    }
+    showApp();
+    await loadCameras().catch(() => {});
+    await loadInfo().catch(() => {});
+    startPolling();
+    await startRouter();
+    api("/api/version").then((v) => { $("ver").textContent = v.version || ""; }).catch(() => {});
+  } catch (e) {
+    showLogin(e.message || "启动失败");
+  }
+}
+
+$("loginForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const btn = $("loginBtn");
+  const msg = $("loginMsg");
+  btn.disabled = true;
+  msg.className = "msg";
+  msg.textContent = "正在登录…";
+  try {
+    const d = await api("/api/auth/login", {
+      method: "POST",
+      body: { username: $("loginUser").value.trim(), password: $("loginPass").value },
+    });
+    setToken(d.token);
+    $("loginPass").value = "";
+    msg.textContent = "";
+    await boot();
+    if (location.hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
+  } catch (e) {
+    msg.className = "msg err";
+    msg.textContent = e.status === 429 ? "尝试过于频繁，请稍后再试" : (e.message || "登录失败");
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+$("logoutBtn").addEventListener("click", async () => {
+  try { await api("/api/auth/logout", { method: "POST" }); } catch {}
+  setToken("");
+  stopPolling();
+  location.hash = "";
+  showLogin();
+});
+
+route("/overview", overview.render);
+route("/live", live.render);
+route("/playback", playback.render);
+route("/events", events.render);
+route("/cameras", cameras.render);
+route("/settings", settings.render);
+
+boot();

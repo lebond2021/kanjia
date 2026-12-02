@@ -1,0 +1,307 @@
+﻿// views/cameras.js — camera/lens administration with live session status.
+
+import { api, mediaURL } from "../api.js";
+import { S, loadCameras, rtspBase } from "../store.js";
+import { esc, fmtAgo, fmtB } from "../util.js";
+import { modal, toast, confirmDialog, copyText, empty, icon } from "../ui.js";
+
+const QUALITY = [
+  { v: 3, t: "主码流（最高）" },
+  { v: 2, t: "次高" },
+  { v: 1, t: "流畅" },
+  { v: 0, t: "自动" },
+];
+
+export async function render(root) {
+  root.innerHTML = `
+    <div class="page-head">
+      <div><h2>相机</h2><p class="sub">每台相机的主/子码流各算一个镜头；录像、检测、画质都可以按镜头单独设置。</p></div>
+      <div class="page-actions">
+        <button class="btn sm subtle" id="camReload">${icon("refresh")}重载会话</button>
+        <button class="btn sm primary" id="camAdd">${icon("plus")}添加相机</button>
+      </div>
+    </div>
+    <div id="camList"><div class="spin-row">加载中…</div></div>`;
+
+  const listEl = root.querySelector("#camList");
+  let usage = new Map();
+
+  async function load() {
+    let data;
+    try {
+      data = await api("/api/cameras");
+    } catch (e) {
+      listEl.innerHTML = `<div class="msg err">${esc(e.message)}</div>`;
+      return;
+    }
+    S.cams = data.cameras || [];
+    const live = new Map((data.live || []).map((l) => [l.id, l]));
+    if (!S.cams.length) {
+      listEl.innerHTML = empty("还没有相机。点右上角「添加相机」。");
+      return;
+    }
+    // Per-lens disk usage: cheap query, and it answers "which camera is eating
+    // the volume" without opening the playback page for each of them.
+    usage = new Map();
+    await Promise.all(S.cams.flatMap((c) => (c.lenses || []).map((l) =>
+      api("/api/recordings/stats?lens=" + encodeURIComponent(l.id))
+        .then((u) => usage.set(l.id, u))
+        .catch(() => {}))));
+    listEl.innerHTML = S.cams.map((c) => card(c, live.get(c.id))).join("");
+    bind();
+  }
+
+  function camDetect(c) {
+    try {
+      const j = JSON.parse(c.settings || "{}");
+      return j.detect || {};
+    } catch { return {}; }
+  }
+
+  function triOptions(v) {
+    return `<option value="inherit" ${v == null ? "selected" : ""}>继承</option>
+      <option value="on" ${v === true ? "selected" : ""}>开</option>
+      <option value="off" ${v === false ? "selected" : ""}>关</option>`;
+  }
+
+  function card(c, st) {
+    const state = st && st.running ? (st.subs ? "ok" : "idle") : "err";
+    const stateText = state === "ok" ? "在线" : state === "idle" ? "已连接·无人看" : "离线";
+    const det = camDetect(c);
+    return `<div class="card cam-card" data-cam="${esc(c.id)}">
+      <div class="row">
+        <div>
+          <div class="row tight">
+            <h3 class="m0">${esc(c.name)}</h3>
+            <span class="badge ${state === "ok" ? "ok" : state === "idle" ? "" : "err"} dot">${stateText}</span>
+            ${c.enabled ? "" : '<span class="badge warn">已停用</span>'}
+          </div>
+          <div class="dim mono" style="font-size:12px;margin-top:4px">
+            ${esc(c.did)} · ${esc(c.model || "未知型号")} · ${c.channels} 通道${c.host ? " · " + esc(c.host) : ""}
+          </div>
+        </div>
+        <span class="grow"></span>
+        <span class="det-pick" title="相机级开关，可被单个镜头覆盖">
+          <span class="faint fs-11">运动</span>
+          <select class="select-sm" data-cam-motion>${triOptions(det.motion)}</select>
+          <span class="faint fs-11 ml-2">AI</span>
+          <select class="select-sm" data-cam-ai>${triOptions(det.ai)}</select>
+        </span>
+        <label class="sw"><input type="checkbox" data-cam-enable ${c.enabled ? "checked" : ""}><span>启用</span></label>
+        <button class="btn sm" data-cam-edit>编辑</button>
+        <button class="btn sm danger" data-cam-del>删除</button>
+      </div>
+
+      <div class="spacer"></div>
+      <div class="grid-3">
+        ${(c.lenses || []).map((l) => lensTile(c, l, st)).join("")}
+      </div>
+
+      ${st ? `<div class="spacer"></div>
+      <div class="dim mono fs-12">
+        会话代次 ${st.generation} · 订阅 ${st.subs} · 累计帧 ${st.frames} · 丢帧 ${st.drops} · 重连 ${st.reconnects}
+        ${st.last_error ? `<span class="badge err ml-2">${esc(st.last_error)}</span>` : ""}
+      </div>` : ""}
+    </div>`;
+  }
+
+  function lensTile(c, l, st) {
+    const rtsp = `${rtspBase()}/${c.id}/${l.channel}`;
+    return `<div class="card lens-card">
+      <div class="row tight">
+        <b>${esc(l.name || ("镜头 " + l.channel))}</b>
+        <span class="badge">#${l.channel} ${esc(l.role)}</span>
+        ${l.enabled ? "" : '<span class="badge warn">关</span>'}
+      </div>
+      <div class="lens-thumb"><img loading="lazy" src="${mediaURL("/api/preview?lens=" + encodeURIComponent(l.id))}" onerror="this.style.opacity=.15"></div>
+      <div class="row tight mt-2">
+        <label class="sw"><input type="checkbox" data-lens-record="${esc(l.id)}" ${l.record ? "checked" : ""}><span>录像</span></label>
+        <label class="sw"><input type="checkbox" data-lens-detect="${esc(l.id)}" ${l.detect ? "checked" : ""}><span>检测</span></label>
+        <span class="grow"></span>
+        <select data-lens-quality="${esc(l.id)}" class="select-sm">
+          ${QUALITY.map((q) => `<option value="${q.v}" ${q.v === l.quality ? "selected" : ""}>${q.t}</option>`).join("")}
+        </select>
+      </div>
+      <div class="row tight" style="margin-top:6px">
+        <input value="${esc(rtsp)}" readonly class="mono" style="font-size:11px;flex:1" data-rtsp>
+        <button class="btn sm ghost" data-copy-rtsp="${esc(rtsp)}">复制</button>
+      </div>
+      ${(() => {
+        const u = usage.get(l.id);
+        if (!u || !u.count) return `<div class="faint fs-11 mt-1">还没有录像</div>`;
+        return `<div class="faint fs-11 mt-1" title="最旧一段：${esc(fmtAgo(u.oldest_ms))}">占用 ${fmtB(u.bytes)} · ${u.count} 段 · 最旧 ${esc(fmtAgo(u.oldest_ms))}</div>`;
+      })()}
+    </div>`;
+  }
+
+  function bind() {
+    listEl.querySelectorAll("[data-cam-motion],[data-cam-ai]").forEach((n) => {
+      n.onchange = async () => {
+        const id = n.closest("[data-cam]").dataset.cam;
+        const key = n.hasAttribute("data-cam-motion") ? "motion" : "ai";
+        const v = n.value === "inherit" ? null : n.value === "on";
+        try {
+          await api("/api/cameras/" + id, { method: "PATCH", body: { detection: { [key]: v } } });
+          toast(v === null ? "已改为继承全局" : v ? "已开启" : "已关闭", "ok");
+          await load();
+        } catch (e) { toast(e.message, "err"); }
+      };
+    });
+    listEl.querySelectorAll("[data-cam-enable]").forEach((n) => {
+      n.onchange = async () => {
+        const id = n.closest("[data-cam]").dataset.cam;
+        try {
+          await api("/api/cameras/" + id, { method: "PATCH", body: { enabled: n.checked } });
+          toast(n.checked ? "已启用" : "已停用", "ok");
+          await load();
+        } catch (e) { toast(e.message, "err"); n.checked = !n.checked; }
+      };
+    });
+    listEl.querySelectorAll("[data-cam-del]").forEach((n) => {
+      n.onclick = async () => {
+        const id = n.closest("[data-cam]").dataset.cam;
+        const ok = await confirmDialog({ title: "删除相机", text: "会停止该相机的会话与录像，历史录像文件保留。", danger: true, okText: "删除" });
+        if (!ok) return;
+        try {
+          await api("/api/cameras/" + id, { method: "DELETE" });
+          toast("已删除", "ok");
+          await loadCameras();
+          await load();
+        } catch (e) { toast(e.message, "err"); }
+      };
+    });
+    listEl.querySelectorAll("[data-cam-edit]").forEach((n) => {
+      n.onclick = () => editCamera(S.cams.find((c) => c.id === n.closest("[data-cam]").dataset.cam));
+    });
+    listEl.querySelectorAll("[data-lens-record]").forEach((n) => {
+      n.onchange = async () => {
+        try {
+          await api("/api/lenses/" + encodeURIComponent(n.dataset.lensRecord), { method: "PATCH", body: { record: n.checked } });
+          toast(n.checked ? "开始录像" : "停止录像", "ok");
+        } catch (e) { toast(e.message, "err"); n.checked = !n.checked; }
+      };
+    });
+    listEl.querySelectorAll("[data-lens-detect]").forEach((n) => {
+      n.onchange = async () => {
+        try {
+          await api("/api/lenses/" + encodeURIComponent(n.dataset.lensDetect), { method: "PATCH", body: { detect: n.checked } });
+          toast(n.checked ? "已开启检测" : "已关闭检测", "ok");
+        } catch (e) { toast(e.message, "err"); n.checked = !n.checked; }
+      };
+    });
+    listEl.querySelectorAll("[data-lens-quality]").forEach((n) => {
+      n.onchange = async () => {
+        try {
+          await api("/api/lenses/" + encodeURIComponent(n.dataset.lensQuality), { method: "PATCH", body: { quality: Number(n.value) } });
+          toast("码流档位已更新，会话将重连", "ok");
+        } catch (e) { toast(e.message, "err"); }
+      };
+    });
+    listEl.querySelectorAll("[data-copy-rtsp]").forEach((n) => {
+      n.onclick = () => copyText(n.dataset.copyRtsp).then(() => toast("RTSP 地址已复制", "ok")).catch(() => toast("复制失败", "err"));
+    });
+    listEl.querySelectorAll("img").forEach((img) => {
+      img.onclick = () => {
+        const m = modal({ title: "实时预览", html: `<img src="${img.src}" style="width:100%;border-radius:10px">`, wide: true });
+        m.foot.innerHTML = `<button class="btn" data-refresh>刷新</button>`;
+        m.foot.querySelector("[data-refresh]").onclick = () => m.body.querySelector("img").src = img.src + "&r=" + Date.now();
+      };
+    });
+  }
+
+  function editCamera(c) {
+    if (!c) return;
+    const m = modal({
+      title: "编辑相机",
+      html: formHTML(c, true),
+      footer: `<button class="btn" data-cancel>取消</button><button class="btn primary" data-save>保存</button>`,
+    });
+    m.foot.querySelector("[data-cancel]").onclick = m.close;
+    m.foot.querySelector("[data-save]").onclick = async () => {
+      const f = readForm(m.body);
+      if (!f.name) { toast("名称不能为空", "warn"); return; }
+      try {
+        await api("/api/cameras/" + c.id, { method: "PATCH", body: { name: f.name, channels: f.channels, quality: f.quality } });
+        m.close();
+        toast("已保存", "ok");
+        await loadCameras();
+        await load();
+      } catch (e) { toast(e.message, "err"); }
+    };
+  }
+
+  function formHTML(c, editing) {
+    const v = c || {};
+    return `<div class="form">
+      <label>名称<input id="fName" value="${esc(v.name || "")}" placeholder="例如 门口"></label>
+      <label>设备 DID<input id="fDid" value="${esc(v.did || "")}" placeholder="米家设备 did" ${editing ? "disabled" : ""}></label>
+      <label>型号<input id="fModel" value="${esc(v.model || "")}" placeholder="例如 isa.camera.hlmax" ${editing ? "disabled" : ""}></label>
+      <label>通道数<input id="fChannels" type="number" min="1" max="4" value="${v.channels || 1}"></label>
+      <label>码流档位<select id="fQuality">${QUALITY.map((q) => `<option value="${q.v}" ${q.v === (v.quality || 3) ? "selected" : ""}>${q.t}</option>`).join("")}</select></label>
+    </div>
+    <div class="msg">双摄机型（CW500 等）填 2 个通道：一条上游会话、两路画面，不额外占用设备连接。</div>`;
+  }
+
+  function readForm(body) {
+    return {
+      name: body.querySelector("#fName").value.trim(),
+      did: body.querySelector("#fDid").value.trim(),
+      model: body.querySelector("#fModel").value.trim(),
+      channels: Number(body.querySelector("#fChannels").value) || 1,
+      quality: Number(body.querySelector("#fQuality").value),
+    };
+  }
+
+  root.querySelector("#camAdd").onclick = () => {
+    const m = modal({
+      title: "添加相机",
+      html: formHTML(null, false),
+      footer: `<button class="btn" data-cancel>取消</button><button class="btn primary" data-save>添加</button>`,
+    });
+    m.foot.querySelector("[data-cancel]").onclick = m.close;
+    m.foot.querySelector("[data-save]").onclick = async () => {
+      const f = readForm(m.body);
+      if (!f.name || !f.did) { toast("名称与 DID 必填", "warn"); return; }
+      try {
+        await api("/api/cameras", { method: "POST", body: f });
+        m.close();
+        toast("已添加，正在建立会话", "ok");
+        await loadCameras();
+        await load();
+      } catch (e) { toast(e.message, "err"); }
+    };
+  };
+
+  root.querySelector("#camReload").onclick = async (e) => {
+    e.currentTarget.disabled = true;
+    try {
+      await api("/api/cameras/reload", { method: "POST" });
+      toast("会话已重载", "ok");
+      await load();
+    } catch (err) { toast(err.message, "err"); } finally { e.currentTarget.disabled = false; }
+  };
+
+  await load();
+
+  // refresh live counters every 5s without rebuilding the whole DOM
+  const timer = setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const d = await api("/api/cameras");
+      S.cams = d.cameras || [];
+      const live = new Map((d.live || []).map((l) => [l.id, l]));
+      for (const [id, st] of live) {
+        const node = listEl.querySelector(`[data-cam="${cssEsc(id)}"]`);
+        if (!node) continue;
+        const badge = node.querySelector(".showcase") || node.querySelector(".badge");
+        if (badge && st.running) { badge.className = "badge ok dot"; badge.textContent = st.subs ? "在线" : "已连接·无人看"; }
+      }
+    } catch {}
+  }, 5000);
+
+  return () => clearInterval(timer);
+}
+
+function cssEsc(s) {
+  return String(s).replace(/["\\]/g, "\\$&");
+}

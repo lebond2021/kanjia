@@ -1,0 +1,161 @@
+.share-body {
+  min-height: 100vh;
+  background: var(--bg);
+  color: var(--text);
+}
+.share-shell {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-4);
+  max-width: 1920px;
+  margin: 0 auto;
+  padding: var(--sp-4);
+}
+.share-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  flex-wrap: wrap;
+}
+.share-title {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.share-title h1 {
+  font-size: var(--fs-xl);
+  font-weight: 600;
+  margin: 0;
+}
+.share-title .ic {
+  color: var(--ok);
+}
+.share-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  color: var(--dim);
+  font-size: var(--fs-sm);
+}
+.share-meta .num {
+  font-variant-numeric: tabular-nums;
+  font-size: var(--fs-lg);
+  color: var(--text);
+}
+.share-grid {
+  display: grid;
+  gap: var(--sp-3);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 420px), 1fr));
+}
+.share-grid.n1 {
+  grid-template-columns: minmax(0, 1fr);
+}
+.share-tile {
+  position: relative;
+  aspect-ratio: 16 / 9;
+  border-radius: var(--r-lg);
+  overflow: hidden;
+  background: #000;
+  border: 1px solid var(--line);
+}
+.share-tile video {
+  width: 100%;
+  height: 100%;
+  object-fit: contain;
+  background: #000;
+  display: block;
+}
+.share-tile .sh-label {
+  position: absolute;
+  left: 10px;
+  bottom: 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 10px;
+  border-radius: var(--r-pill);
+  background: var(--overlay-ctl);
+  backdrop-filter: blur(6px);
+  font-size: var(--fs-sm);
+}
+.share-tile .sh-state {
+  position: absolute;
+  right: 10px;
+  top: 10px;
+  padding: 3px 8px;
+  border-radius: var(--r-pill);
+  background: var(--overlay-ctl);
+  font-size: var(--fs-xs);
+  color: var(--dim);
+}
+.share-tile .sh-state.ok {
+  color: var(--ok);
+}
+.share-tile .sh-expand {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  opacity: 0;
+  transition: opacity var(--dur-1) var(--ease);
+}
+.share-tile:hover .sh-expand {
+  opacity: 1;
+}
+.share-loading,
+.share-error {
+  padding: var(--sp-8);
+  text-align: center;
+  color: var(--dim);
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r-lg);
+}
+.share-events h2 {
+  font-size: var(--fs-lg);
+  font-weight: 600;
+  margin: 0 0 var(--sp-2);
+}
+.share-ev-strip {
+  display: flex;
+  gap: var(--sp-2);
+  overflow-x: auto;
+  padding-bottom: var(--sp-1);
+}
+.share-ev {
+  flex: 0 0 132px;
+  border-radius: var(--r-md);
+  overflow: hidden;
+  background: var(--surface);
+  border: 1px solid var(--line);
+}
+.share-ev img {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  display: block;
+  background: var(--surface-2);
+}
+.share-ev .sh-ev-meta {
+  display: flex;
+  justify-content: space-between;
+  padding: 4px 8px;
+  font-size: var(--fs-xs);
+  color: var(--dim);
+}
+.share-foot {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  color: var(--faint);
+  font-size: var(--fs-xs);
+  border-top: 1px solid var(--line);
+  padding-top: var(--sp-2);
+}
+@media (max-width: 560px) {
+  .share-shell {
+    padding: var(--sp-2);
+  }
+  .share-meta .num {
+    font-size: var(--fs-md);
+  }
+}

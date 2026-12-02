@@ -1,0 +1,60 @@
+/* kanjia design tokens — the only file allowed to hold raw colors.
+   Everything else references these variables. */
+
+:root{
+  /* ---- spacing: 4px grid ---- */
+  --sp-1:4px; --sp-2:8px; --sp-3:12px; --sp-4:16px;
+  --sp-5:20px; --sp-6:24px; --sp-8:32px; --sp-10:40px;
+
+  /* ---- radius ---- */
+  --r-xs:6px; --r-sm:8px; --r-md:12px; --r-lg:16px; --r-pill:999px;
+
+  /* ---- type scale ---- */
+  --fs-xs:11px; --fs-sm:12px; --fs-md:13px; --fs-base:14px;
+  --fs-lg:16px; --fs-xl:20px; --fs-2xl:26px;
+  --lh-tight:1.25; --lh-base:1.55;
+  --font-sans:-apple-system,BlinkMacSystemFont,"Segoe UI","Noto Sans SC","PingFang SC","Hiragino Sans GB",sans-serif;
+  --font-mono:ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;
+
+  /* ---- surfaces ---- */
+  --black:#000;
+  --bg:#0b0e13; --bg-glow:#17222e; --bg-elev:#05080c;
+  --surface:#12171f; --surface-2:#171d27; --surface-3:#1d2531; --surface-hover:#141a23;
+  --line:#232c39; --line-2:#2c3746; --line-3:#3a4757; --line-invert:rgba(255,255,255,.14);
+
+  /* ---- text ---- */
+  --text:#e7edf5; --text-soft:#cbd5e1; --dim:#93a1b3; --faint:#7d8b9c;
+
+  /* ---- semantic: fg / line / bg / soft ---- */
+  --ok:#3fb950; --ok-hover:#35b04a; --ok-line:#1f5132; --ok-bg:#0f1f16; --accent-ink:#04210d;
+  --warn:#d29922; --warn-line:#4d3a12; --warn-bg:#1f1808; --warn-soft:#f0c674;
+  --warn-tint:rgba(210,153,34,.10); --warn-edge:rgba(210,153,34,.55);
+  --danger:#f85149; --danger-line:#522524; --danger-bg:#200f0f; --danger-hover:#2a1512;
+  --danger-soft:#ff9d95; --danger-tint:rgba(248,81,73,.10); --danger-edge:rgba(248,81,73,.55);
+  --info:#4493f8; --info-line:#1d3a5c; --info-bg:#0d1724; --info-chip:#12233a;
+  --info-soft:#cfe3ff; --info-edge:#2b5791; --info-tint:rgba(68,147,248,.10);
+  --purple:#a371f7; --pink:#db61a2;
+
+  /* ---- misc surfaces ---- */
+  --zone-off:#1b232e; --zone-hover:#26313f; --zone-on:#7a2b25;
+  --skeleton-1:#151b24; --skeleton-2:#1b222d; --row-alt:rgba(255,255,255,.015);
+  --scrim:rgba(4,6,9,.66);
+  --overlay:rgba(11,14,19,.82); --overlay-ctl:rgba(10,13,18,.7); --overlay-soft:rgba(10,13,18,.6);
+  --topbar-bg:rgba(18,23,31,.86);
+
+  /* ---- elevation ---- */
+  --shadow-soft:rgba(0,0,0,.35); --shadow-strong:rgba(0,0,0,.66);
+  --e1:0 1px 2px var(--shadow-soft);
+  --e2:0 6px 20px var(--shadow-soft);
+  --e3:0 18px 48px var(--shadow-strong);
+  --shadow:0 10px 30px var(--shadow-soft);
+
+  /* ---- focus + motion + touch ---- */
+  --ring:0 0 0 2px var(--bg), 0 0 0 4px var(--info);
+  --dur-1:120ms; --dur-2:180ms; --ease:cubic-bezier(.2,.7,.3,1);
+
+  /* ---- legacy aliases still referenced by views ---- */
+  --radius:12px; --radius-sm:8px;
+  --accent:#3fb950; --accent-dim:#2ea043; --blue:#4493f8;
+  --tap:44px;
+}
