@@ -25,3 +25,8 @@ __pycache__/
 *.pyc
 scripts/_tok.txt
 scripts/_seg.txt
+
+# local credential recovery helpers (never shipped)
+cmd/pwcheck/
+cmd/pwhash/
+scripts/_users_hash.py

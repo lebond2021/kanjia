@@ -150,6 +150,7 @@ type lensAI struct {
 	// "no events" can be told apart from "no detection".
 	droppedStatic atomic.Int64
 	droppedStill  atomic.Int64
+	skippedStill  atomic.Int64
 	wake          chan struct{}
 }
 
@@ -176,6 +177,19 @@ func shouldMergeAI(now, lastFire, eventStart int64, openKind, kind string, gap i
 type aiFrame struct {
 	f     decode.Frame
 	moved uint64
+	// gated is true when the motion detector is running for this lens. Without
+	// it, moved == 0 means "motion is off", not "nothing moved", and inference
+	// must still run.
+	gated bool
+}
+
+// skipInference reports whether this frame can bypass the detector. A still
+// frame under a running motion detector cannot contain a new object: anything
+// standing there was already reported when it arrived, and the static filter
+// would drop it anyway. Skipping the forward pass is what keeps an idle lens
+// (an empty room at night) from burning a core.
+func skipInference(f *aiFrame) bool {
+	return f != nil && f.gated && f.moved == 0
 }
 
 // gateMoved drops detections that sit entirely on cells where nothing moved.
@@ -233,6 +247,10 @@ type AIStat struct {
 	// keep reappearing in the same place (a lantern, a lamp).
 	DroppedStill  int64 `json:"dropped_still"`
 	DroppedStatic int64 `json:"dropped_static"`
+	// SkippedStill counts frames that never reached the detector because the
+	// motion grid saw no change. It is the cheapest kind of saving: the frame is
+	// dropped before the forward pass, not after.
+	SkippedStill int64 `json:"skipped_still"`
 }
 
 // AIStatus describes the shared detector.
@@ -288,12 +306,14 @@ func (r *Runtime) startAI(lens string) *lensAI {
 }
 
 // offer hands the newest frame to the sampling loop together with the cells
-// that moved in it.
-func (a *lensAI) offer(f decode.Frame, moved uint64) {
+// that moved in it. gated reports whether the motion detector is actually
+// running for this lens: when it is, a frame where nothing moved cannot hold a
+// new object, so the loop can skip inference entirely.
+func (a *lensAI) offer(f decode.Frame, moved uint64, gated bool) {
 	if a.closed.Load() {
 		return
 	}
-	frame := &aiFrame{f: f, moved: moved}
+	frame := &aiFrame{f: f, moved: moved, gated: gated}
 	a.latest.Store(frame)
 	select {
 	case a.wake <- struct{}{}:
@@ -328,6 +348,12 @@ func (r *Runtime) aiLoop(a *lensAI, interval time.Duration) {
 		}
 		last = cur
 		f := cur.f
+		// Nothing moved under a running motion detector: skip the forward pass.
+		if skipInference(cur) {
+			a.skippedStill.Add(1)
+			a.frames.Add(1)
+			continue
+		}
 		started := time.Now()
 		dets, err := detectFrame(a.det, f.RGB, f.W, f.H)
 		a.latMS.Store(time.Since(started).Milliseconds())
@@ -486,6 +512,7 @@ func (r *Runtime) AIStatus() AIStatus {
 				LatencyMS: a.latMS.Load(),
 				DroppedStill:  a.droppedStill.Load(),
 				DroppedStatic: a.droppedStatic.Load(),
+				SkippedStill:  a.skippedStill.Load(),
 			})
 		}
 	}

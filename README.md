@@ -118,6 +118,12 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 小米账号凭据有三种入口（扫码、passToken+userId、refresh_token），token 72 小时有效、单链轮换，`96009` 时会用存过的 passToken 自动重铸。服务单元必须是 `Restart=always`（`deploy/kanjia.service` 已如此）。
 
+## 性能
+
+三路 1080p、AI 开、人脸开的一台 N100 上：常驻内存约 **250 MB**，空闲夜晚 CPU **约 11% 单核**（同一场景改动前是 **76%**、350 MB）。
+
+省下来的主要是推理：运动检测先把画面切成 8×8 格比较亮度，**没有任何格子变化时这一帧根本不进 YOLO**，只累加一个 `skipped_still` 计数；有变化才做前向，检测框还要落在变化过的格子上（排除区因此对 AI 同样生效）。接口本身一直很快——同一台机器上 `/api/events?limit=50` 约 8 ms、`/api/detections` 约 4 ms、`/api/preview` 约 16 ms（loopback 实测）。
+
 ## 已知限制
 
 - 云台方向键（连续转动）没做：需要自建 CS2 会话，而同设备只接受一条会话，会打断录像；预置位/校准/追踪已可用。
@@ -143,3 +149,4 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 - 安装：[docs/install.md](docs/install.md)
 - 迁移与回滚（从 micam + go2rtc + Frigate 切过来）：[docs/migration.md](docs/migration.md)
 - 设计取舍与踩坑记录：[docs/design-notes.md](docs/design-notes.md)
+- 性能与语言选型（为什么不换 Rust、CPU 花在哪）：[docs/performance.md](docs/performance.md)

@@ -405,7 +405,8 @@ func (r *Runtime) motionLoop(m *lensMotion) {
 		// already subtracted here, so an excluded area never counts as movement
 		// for either detector.
 		var moved uint64
-		if m.motionOn.Load() && planAllows(m.planMotion.Load()) {
+		gated := m.motionOn.Load() && planAllows(m.planMotion.Load())
+		if gated {
 			if gray := decode.Gray(f.RGB, f.W, f.H, 160, 90); len(gray) > 0 {
 				cells := motion.Cells(gray, 160, 90)
 				luma := motion.Luma(gray)
@@ -419,7 +420,7 @@ func (r *Runtime) motionLoop(m *lensMotion) {
 			}
 		}
 		if m.ai != nil && planAllows(m.planAI.Load()) {
-			m.ai.offer(f, moved)
+			m.ai.offer(f, moved, gated)
 		}
 	}
 }

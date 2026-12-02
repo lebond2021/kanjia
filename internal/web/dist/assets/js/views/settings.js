@@ -798,8 +798,11 @@ export async function render(root) {
             const ls = (ai && ai.lenses) || [];
             const st = ls.reduce((n, l) => n + (l.dropped_static || 0), 0);
             const sk = ls.reduce((n, l) => n + (l.dropped_still || 0), 0);
-            if (!st && !sk) return "—";
-            return `${st} 次重复目标、${sk} 次画面无变化`;
+            const sp = ls.reduce((n, l) => n + (l.skipped_still || 0), 0);
+            if (!st && !sk && !sp) return "—";
+            const parts = [`${st} 次重复目标`, `${sk} 次画面无变化`];
+            if (sp) parts.push(`${sp} 帧静止跳过推理`);
+            return parts.join("、");
           })()}</dd>
           ${ai && ai.error ? `<dt>状态</dt><dd class="err">${esc(ai.error)}</dd>` : ""}
         </div>
