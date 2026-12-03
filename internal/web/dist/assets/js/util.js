@@ -15,6 +15,36 @@ export const fmtHM = (ms) => { const d = new Date(ms); return pad(d.getHours()) 
 export const fmtHMS = (ms) => { const d = new Date(ms); return pad(d.getHours()) + ":" + pad(d.getMinutes()) + ":" + pad(d.getSeconds()); };
 export const fmtDate = (ms) => { const d = new Date(ms); return d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate()); };
 
+// fmtWhen keeps a list of events readable across days: today only needs the
+// clock, anything older needs the date in front of it, and last year needs the
+// year too. Same-day comparison is local-midnight based, not a 24h window, so
+// 00:10 today and 23:50 yesterday never look like the same day.
+export const startOfDay = (ms) => { const d = new Date(ms); d.setHours(0, 0, 0, 0); return d.getTime(); };
+export const fmtWhen = (ms, nowMs = Date.now()) => {
+  const d = new Date(ms);
+  const hm = pad(d.getHours()) + ":" + pad(d.getMinutes());
+  const today = startOfDay(nowMs);
+  if (ms >= today) return hm;
+  const y = new Date(today);
+  y.setFullYear(y.getFullYear() - 1);
+  const md = pad(d.getMonth() + 1) + "-" + pad(d.getDate()) + " " + hm;
+  if (ms >= y.getTime()) return md;
+  return d.getFullYear() + "-" + md;
+};
+
+// fmtDayLabel is the separator text used between event cards: today and
+// yesterday get words, everything else gets a weekday so a 30 day list can be
+// scanned without counting.
+export function fmtDayLabel(ms, nowMs = Date.now()) {
+  const today = startOfDay(nowMs);
+  if (ms >= today) return "今天";
+  if (ms >= today - 86400e3) return "昨天";
+  const d = new Date(ms);
+  const wd = "日一二三四五六"[d.getDay()];
+  const y = d.getFullYear() === new Date(nowMs).getFullYear() ? "" : d.getFullYear() + " 年 ";
+  return y + (d.getMonth() + 1) + " 月 " + d.getDate() + " 日 周" + wd;
+}
+
 export function fmtDur(ms) {
   const s = Math.max(0, Math.round(ms / 1000));
   const h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;

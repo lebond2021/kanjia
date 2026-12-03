@@ -2,7 +2,7 @@
 
 import { api, mediaURL, download } from "../api.js";
 import { lensList, lensName } from "../store.js";
-import { esc, fmtT, fmtHM, fmtAgo, labelOf, colorOf, fmtDur, dayKey } from "../util.js";
+import { esc, fmtT, fmtHM, fmtWhen, fmtDayLabel, fmtAgo, labelOf, colorOf, fmtDur, dayKey } from "../util.js";
 import { confirmDialog, modal, toast, empty, icon } from "../ui.js";
 import { navigate } from "../router.js";
 
@@ -184,13 +184,19 @@ export function render(root, query = {}) {
   function card(e) {
     const sel = state.selected.has(e.id);
     const names = [...new Set((e.faces || []).filter((f) => f.name).map((f) => f.name))];
+    // A grouped card covers a run, and the list is newest-first, so the row's own
+    // start_ms is the *end* of the run. Sort the two before printing or a merged
+    // card reads "07:41 – 07:40".
+    const lo = e._n > 1 ? Math.min(e.start_ms, e._last) : e.start_ms;
+    const hi = e._n > 1 ? Math.max(e.start_ms, e._last) : 0;
+    const when = hi ? `${esc(fmtWhen(lo))} – ${esc(fmtHM(hi))}` : esc(fmtWhen(lo));
     return `<div class="ev-card ${e.handled ? "" : "unread"} ${sel ? "sel" : ""}" data-id="${e.id}"
         style="--type-color:${colorOf(e.type)}">
       <input type="checkbox" class="pick" data-pick="${e.id}" ${sel ? "checked" : ""} aria-label="选择事件">
       <img loading="lazy" src="${mediaURL(`/api/events/${e.id}/thumb`)}" onerror="this.style.opacity=.12">
       <div class="meta">
         <span class="ev-type"><i style="background:${colorOf(e.type)}"></i><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}${e._n > 1 ? ` <span class="badge">×${e._n}</span>` : ""}</span>
-        <span title="${esc(fmtT(e.start_ms))}">${fmtHM(e._last || e.start_ms)}</span>
+        <span title="${esc(fmtT(e.start_ms))}">${when}</span>
       </div>
       <div class="ev-sub">
         <span>${e.score ? "分数 " + e.score.toFixed(2) : "无分数"}</span>
@@ -205,7 +211,20 @@ export function render(root, query = {}) {
   // it also guarantees the skeleton placeholders are replaced on the first page
   // instead of being appended to.
   function renderGrid() {
-    grid.innerHTML = group(state.items).map(card).join("") || empty("没有匹配的事件");
+    // A 30 day range otherwise reads as one continuous scroll of "08:15",
+    // so stamp a separator the moment the calendar day changes.
+    const now = Date.now();
+    let day = null;
+    const html = [];
+    for (const e of group(state.items)) {
+      const key = dayKey(e._last || e.start_ms);
+      if (key !== day) {
+        day = key;
+        html.push(`<div class="ev-day"><span>${esc(fmtDayLabel(e.start_ms, now))}</span></div>`);
+      }
+      html.push(card(e));
+    }
+    grid.innerHTML = html.join("") || empty("没有匹配的事件");
     bindCards();
     updateBatchBar();
   }
