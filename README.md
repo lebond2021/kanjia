@@ -86,7 +86,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`、`GET /api/export/plan`、`GET /api/export`。
 
-事件与检测：`GET /api/events`、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb|clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
+事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb|clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
 
 人脸与人物：`GET|POST /api/persons`、`PATCH|DELETE /api/persons/{id}`、`GET|POST /api/persons/{id}/faces`、`DELETE /api/persons/{id}/faces/{fid}`、`GET /api/persons/{id}/faces/{fid}/thumb`、`GET /api/faces/status`、`POST /api/faces/test`、`GET /api/faces/candidates`、`GET|DELETE /api/faces/candidates/{id}`、`POST /api/faces/candidates/scan`。
 
@@ -101,6 +101,20 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 `PUT /api/settings` 是部分更新（只改请求里出现的字段）。保存后守护进程会重启一次（约 3–5 秒）——MIoT 库的 CS2 线程在同进程内重建会踩到已释放内存（实测 SIGSEGV），所以宁可重启。
 
 `?t=<token>` 可用于 `/media/`、`/api/live/`、`/hls/`、`/api/events/`、`/api/preview`、`/api/export`，方便 `<video>` 直接引用。
+
+## 事件检索
+
+事件页顶部是搜索框和筛选条，都直接对应 `GET /api/events` 的参数：
+
+| 参数 | 作用 |
+| --- | --- |
+| `q` | 一个输入框搜三样东西：人名（识别到的人）、规则名（`zones` 里的 `rule`）、镜头名；大小写不敏感 |
+| `person` | 只看某个人出现过的事件（点卡片上的人名即可切换） |
+| `clip` | `1` 只看已生成切片的，`0` 只看只有快照的 |
+| `type` / `types` | 事件类型；`types` 是逗号分隔的多选 |
+| `lens` / `from` / `to` / `handled` | 镜头、时间窗、处理状态 |
+
+返回体里 `count` 是这一页的条数，`total` 是符合筛选条件的总条数——列表右上角的「60 / 2780 条」就是这两个数，继续加载时 `total` 不变。
 
 ## 数据目录
 

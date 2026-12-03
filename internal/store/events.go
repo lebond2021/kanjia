@@ -41,6 +41,13 @@ type EventFilter struct {
 	Handled  *bool
 	Limit    int
 	Offset   int
+	// Query is a case-insensitive substring match over the things a person can
+	// actually name: the lens, a recognised face, or a region rule.
+	Query string
+	// HasClip narrows to events that do (true) or do not (false) have a clip.
+	HasClip *bool
+	// PersonID keeps only events where that person was recognised.
+	PersonID int64
 }
 
 // InsertEvent stores an event and returns its id.
@@ -74,6 +81,54 @@ func (s *Store) GetEvent(ctx context.Context, id int64) (Event, error) {
 
 // ListEvents returns events newest first.
 func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]Event, error) {
+	where, args := eventWhere(f)
+	q := eventColumns
+	if where != "" {
+		q += " WHERE " + where
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 100
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	q += " ORDER BY start_ms DESC, id DESC LIMIT ? OFFSET ?"
+	args = append(args, limit, maxInt(f.Offset, 0))
+
+	rows, err := s.query(ctx, q, args...)
+	if err != nil {
+		return nil, fmt.Errorf("store: list events: %w", err)
+	}
+	defer rows.Close()
+	var out []Event
+	for rows.Next() {
+		e, err := scanEvent(rows)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
+// CountEvents returns how many rows match the filter, so the UI can say "312
+// events" instead of "60+" and stop guessing whether scrolling is worth it.
+func (s *Store) CountEvents(ctx context.Context, f EventFilter) (int, error) {
+	where, args := eventWhere(f)
+	q := `SELECT COUNT(*) FROM events`
+	if where != "" {
+		q += " WHERE " + where
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, q, args...).Scan(&n); err != nil {
+		return 0, fmt.Errorf("store: count events: %w", err)
+	}
+	return n, nil
+}
+
+// eventWhere builds the shared WHERE clause for listing and counting.
+func eventWhere(f EventFilter) (string, []any) {
 	var where []string
 	var args []any
 	if f.LensID != "" {
@@ -108,34 +163,34 @@ func (s *Store) ListEvents(ctx context.Context, f EventFilter) ([]Event, error) 
 		where = append(where, "handled = ?")
 		args = append(args, boolInt(*f.Handled))
 	}
-	q := eventColumns
-	if len(where) > 0 {
-		q += " WHERE " + strings.Join(where, " AND ")
-	}
-	limit := f.Limit
-	if limit <= 0 {
-		limit = 100
-	}
-	if limit > 500 {
-		limit = 500
-	}
-	q += " ORDER BY start_ms DESC, id DESC LIMIT ? OFFSET ?"
-	args = append(args, limit, maxInt(f.Offset, 0))
-
-	rows, err := s.query(ctx, q, args...)
-	if err != nil {
-		return nil, fmt.Errorf("store: list events: %w", err)
-	}
-	defer rows.Close()
-	var out []Event
-	for rows.Next() {
-		e, err := scanEvent(rows)
-		if err != nil {
-			return nil, err
+	if f.HasClip != nil {
+		if *f.HasClip {
+			where = append(where, "clip_path <> ''")
+		} else {
+			where = append(where, "clip_path = ''")
 		}
-		out = append(out, e)
 	}
-	return out, rows.Err()
+	if f.PersonID > 0 {
+		where = append(where, `EXISTS (SELECT 1 FROM event_faces ef WHERE ef.event_id = events.id AND ef.person_id = ?)`)
+		args = append(args, f.PersonID)
+	}
+	if q := strings.TrimSpace(f.Query); q != "" {
+		// One box, three things worth searching: who was recognised, which rule
+		// fired, and which lens it happened on. All three are names a person
+		// typed somewhere else in the product.
+		like := "%" + strings.ToLower(q) + "%"
+		where = append(where, `(
+			EXISTS (SELECT 1 FROM event_faces ef JOIN persons p ON p.id = ef.person_id
+			        WHERE ef.event_id = events.id AND LOWER(p.name) LIKE ?)
+			OR EXISTS (SELECT 1 FROM lenses l WHERE l.id = events.lens_id AND LOWER(l.name) LIKE ?)
+			OR LOWER(zones) LIKE ?
+		)`)
+		args = append(args, like, like, like)
+	}
+	if len(where) == 0 {
+		return "", nil
+	}
+	return strings.Join(where, " AND "), args
 }
 
 // SetEventHandled flips the handled flag.

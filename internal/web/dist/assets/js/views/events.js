@@ -23,6 +23,11 @@ export function render(root, query = {}) {
     type: query.type || "",
     lens: query.lens || "",
     handled: "",
+    clip: "",
+    q: "",
+    person: 0,
+    personName: "",
+    total: 0,
     range: query.range || "7d",
     hour: null,
     bucket: 3600e3,
@@ -60,6 +65,13 @@ export function render(root, query = {}) {
       <div class="chips" id="evTypes" role="group" aria-label="事件类型">
         ${TYPES.map((t) => `<button class="chip-btn ${t.k === state.type ? "on" : ""}" data-type="${t.k}">${t.label}</button>`).join("")}
       </div>
+      <label class="toolbar-field grow"><span>搜索</span>
+        <input id="evQ" type="search" placeholder="人名 / 规则名 / 镜头名" autocomplete="off">
+      </label>
+      <button class="chip-btn" id="evClip" title="只看已经生成切片的事件">有切片</button>
+      <span class="chip-btn hide" id="evPersonChip" title="点击取消">
+        <span id="evPersonName"></span> ${icon("x")}
+      </span>
       <label class="toolbar-field"><span>镜头</span>
         <select id="evLens">
           <option value="">全部镜头</option>
@@ -132,6 +144,9 @@ export function render(root, query = {}) {
     if (state.type) q.set("type", state.type);
     if (state.lens) q.set("lens", state.lens);
     if (state.handled) q.set("handled", state.handled);
+    if (state.clip) q.set("clip", state.clip);
+    if (state.q) q.set("q", state.q);
+    if (state.person) q.set("person", String(state.person));
     if (state.hour != null) {
       q.set("from", String(state.hour));
       q.set("to", String(state.hour + state.bucket));
@@ -152,8 +167,11 @@ export function render(root, query = {}) {
       state.items = state.items.concat(list);
       state.offset += list.length;
       state.more = list.length === PAGE;
+      state.total = typeof d.total === "number" ? d.total : state.items.length;
       renderGrid();
-      $("evCount").textContent = `${state.items.length} 条${state.more ? "+" : ""}`;
+      $("evCount").textContent = state.total === state.items.length
+        ? `${state.total} 条`
+        : `${state.items.length} / ${state.total} 条`;
     } catch (e) {
       toast(e.message, "err");
       if (reset) grid.innerHTML = empty("加载失败");
@@ -204,7 +222,11 @@ export function render(root, query = {}) {
         <span>${e.score ? "分数 " + e.score.toFixed(2) : "无分数"}</span>
         <span>${e.clip_path ? "有切片" : "仅快照"}${e.handled ? " · 已处理" : ""}</span>
       </div>
-      ${names.length ? `<div class="ev-face">${icon("user")}<b>${esc(names.join("、"))}</b></div>` : ""}
+      ${names.length ? `<div class="ev-face">${icon("user")}${
+        [...new Set((e.faces || []).filter((f) => f.name && f.person_id))]
+          .map((f) => `<button class="ev-face-btn" data-person="${f.person_id}" data-name="${esc(f.name)}">${esc(f.name)}</button>`)
+          .join("、")}</div>` : ""}
+      ${ruleName(e) ? `<div class="ev-rule">${icon("filter")}<span>${esc(ruleName(e))}</span></div>` : ""}
     </div>`;
   }
 
@@ -245,6 +267,23 @@ export function render(root, query = {}) {
         updateBatchBar();
       };
     });
+    // A recognised face is the strongest filter there is ("show me everyone
+    // called 奶奶"), so the badge on the card doubles as the entry point.
+    grid.querySelectorAll(".ev-face-btn").forEach((b) => {
+      b.onclick = (ev) => {
+        ev.stopPropagation();
+        setPerson(Number(b.dataset.person), b.dataset.name || "");
+      };
+    });
+  }
+
+  function setPerson(id, name) {
+    state.person = id || 0;
+    state.personName = name || "";
+    const chip = $("evPersonChip");
+    chip.classList.toggle("hide", !state.person);
+    $("evPersonName").textContent = state.personName;
+    load(true);
   }
 
   function updateBatchBar() {
@@ -327,6 +366,17 @@ export function render(root, query = {}) {
   function safeParse(s) {
     if (!s) return [];
     try { const v = JSON.parse(s); return Array.isArray(v) ? v : []; } catch { return []; }
+  }
+
+  // Region-rule events carry {"rule":"门口","track_id":4} in zones. Showing the
+  // rule name on the card is what makes a "停留" card actionable: without it the
+  // operator has to open the detail to learn which area fired.
+  function ruleName(e) {
+    if (!e.zones) return "";
+    try {
+      const z = JSON.parse(e.zones);
+      return (z && typeof z.rule === "string" && z.rule) || "";
+    } catch { return ""; }
   }
 
   // --- density strip -------------------------------------------------------
@@ -445,6 +495,24 @@ export function render(root, query = {}) {
   };
   $("evLens").onchange = (e) => { state.lens = e.target.value; drawDensity(); load(true); };
   $("evHandled").onchange = (e) => { state.handled = e.target.value; load(true); };
+  $("evClip").onclick = () => {
+    state.clip = state.clip ? "" : "1";
+    $("evClip").classList.toggle("on", !!state.clip);
+    load(true);
+  };
+  $("evPersonChip").onclick = () => setPerson(0, "");
+  // Typing fires on every keystroke; wait for a pause so the server sees one
+  // query instead of one per character.
+  let qTimer = null;
+  $("evQ").oninput = (e) => {
+    const v = e.target.value.trim();
+    clearTimeout(qTimer);
+    qTimer = setTimeout(() => {
+      if (v === state.q) return;
+      state.q = v;
+      load(true);
+    }, 300);
+  };
   $("evRange").onchange = (e) => { state.range = e.target.value; state.hour = null; $("evDenClear").classList.add("hide"); drawDensity(); load(true); };
   $("evReload").onclick = () => { drawDensity(); load(true); };
   $("evClearSel").onclick = () => {

@@ -499,6 +499,12 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 .ev-face{display:flex;align-items:center;gap:6px;padding:0 10px var(--sp-2) var(--sp-3);
   font-size:var(--fs-xs);color:var(--info)}
 .ev-face b{color:var(--text);font-weight:500;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ev-face-btn{background:none;border:0;padding:0;margin:0;color:var(--text);font:inherit;cursor:pointer;text-decoration:underline dotted;text-underline-offset:2px}
+.ev-face-btn:hover{color:var(--info)}
+.ev-rule{display:flex;align-items:center;gap:6px;padding:0 10px var(--sp-2) var(--sp-3);font-size:var(--fs-xs);color:var(--faint)}
+.ev-rule svg{width:12px;height:12px}
+#evPersonChip{gap:6px}
+#evPersonChip svg{width:12px;height:12px}
 .ev-detail{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:var(--sp-4);align-items:start}
 .ev-media{min-width:0}
 .ev-media video,.ev-media img{width:100%;border-radius:var(--r-md);background:var(--black);display:block}

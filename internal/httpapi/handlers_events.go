@@ -31,7 +31,22 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 		b := v == "1" || strings.EqualFold(v, "true")
 		f.Handled = &b
 	}
+	if v := q.Get("clip"); v != "" {
+		b := v == "1" || strings.EqualFold(v, "true")
+		f.HasClip = &b
+	}
+	if v := q.Get("person"); v != "" {
+		if id, err := strconv.ParseInt(v, 10, 64); err == nil && id > 0 {
+			f.PersonID = id
+		}
+	}
+	f.Query = strings.TrimSpace(q.Get("q"))
 	events, err := s.d.Store.ListEvents(r.Context(), f)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	total, err := s.d.Store.CountEvents(r.Context(), f)
 	if err != nil {
 		writeErr(w, err)
 		return
@@ -51,7 +66,7 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": events, "count": len(events)})
+	writeJSON(w, http.StatusOK, map[string]any{"events": events, "count": len(events), "total": total})
 }
 
 // handleEventStats aggregates the events table.
