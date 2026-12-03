@@ -16,6 +16,7 @@ import (
 	"kanjia/internal/ai"
 	"kanjia/internal/decode"
 	"kanjia/internal/face"
+	"kanjia/internal/motion"
 	"kanjia/internal/store"
 )
 
@@ -180,10 +181,10 @@ func shouldMergeAI(now, lastFire, eventStart int64, openKind, kind string, gap i
 // detector can insist that a detection sits on something that actually changed.
 type aiFrame struct {
 	f     decode.Frame
-	moved uint64
+	moved motion.Bits
 	// gated is true when the motion detector is running for this lens. Without
-	// it, moved == 0 means "motion is off", not "nothing moved", and inference
-	// must still run.
+	// it, an empty moved set means "motion is off", not "nothing moved", and
+	// inference must still run.
 	gated bool
 }
 
@@ -193,7 +194,7 @@ type aiFrame struct {
 // would drop it anyway. Skipping the forward pass is what keeps an idle lens
 // (an empty room at night) from burning a core.
 func skipInference(f *aiFrame) bool {
-	return f != nil && f.gated && f.moved == 0
+	return f != nil && f.gated && !f.moved.Any()
 }
 
 // gateMoved drops detections that have no business being reported.
@@ -205,33 +206,33 @@ func skipInference(f *aiFrame) bool {
 //  2. Otherwise the box must cover at least one cell that actually changed.
 //     A lantern or a parked car produces a detection every frame but no change.
 //
-// moved == 0 is only meaningful while the motion detector is running (gated):
-// then it means "every changed cell was inside an exclusion zone", and nothing
-// can be reported. Without the gate it means "motion is off", so the filter is
-// skipped entirely.
-func gateMoved(dets []ai.Detection, moved, mask uint64, gated bool) []ai.Detection {
+// moved being empty is only meaningful while the motion detector is running
+// (gated): then it means "every changed cell was inside an exclusion zone", and
+// nothing can be reported. Without the gate it means "motion is off", so the
+// filter is skipped entirely.
+func gateMoved(dets []ai.Detection, moved motion.Bits, mask uint64, gated bool) []ai.Detection {
 	if len(dets) == 0 || !gated {
 		return dets
 	}
-	if moved == 0 {
+	if !moved.Any() {
 		return nil
 	}
 	kept := dets[:0:0]
 	for _, d := range dets {
-		x0 := clampIdx(int(d.Box.X * 8))
-		x1 := clampIdx(int((d.Box.X + d.Box.W) * 8))
-		y0 := clampIdx(int(d.Box.Y * 8))
-		y1 := clampIdx(int((d.Box.Y + d.Box.H) * 8))
+		x0 := clampIdx(int(d.Box.X * motion.GridN))
+		x1 := clampIdx(int((d.Box.X + d.Box.W) * motion.GridN))
+		y0 := clampIdx(int(d.Box.Y * motion.GridN))
+		y1 := clampIdx(int((d.Box.Y + d.Box.H) * motion.GridN))
 		cells, masked := 0, 0
 		hit := false
 		for y := y0; y <= y1; y++ {
 			for x := x0; x <= x1; x++ {
-				bit := uint64(1) << uint(y*8+x)
+				i := y*motion.GridN + x
 				cells++
-				if mask&bit != 0 {
+				if motion.Masked(mask, i) {
 					masked++
 				}
-				if moved&bit != 0 {
+				if moved.Test(i) {
 					hit = true
 				}
 			}
@@ -251,8 +252,8 @@ func clampIdx(v int) int {
 	if v < 0 {
 		return 0
 	}
-	if v > 7 {
-		return 7
+	if v > motion.GridN-1 {
+		return motion.GridN - 1
 	}
 	return v
 }
@@ -332,7 +333,7 @@ func (r *Runtime) startAI(lens string) *lensAI {
 // that moved in it. gated reports whether the motion detector is actually
 // running for this lens: when it is, a frame where nothing moved cannot hold a
 // new object, so the loop can skip inference entirely.
-func (a *lensAI) offer(f decode.Frame, moved uint64, gated bool) {
+func (a *lensAI) offer(f decode.Frame, moved motion.Bits, gated bool) {
 	if a.closed.Load() {
 		return
 	}

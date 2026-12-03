@@ -1,4 +1,4 @@
-﻿package motion
+package motion
 
 import (
 	"image"
@@ -21,11 +21,75 @@ type Config struct {
 
 // Default returns a usable configuration.
 func Default() Config {
-	return Config{Threshold: 0.03, ConfirmFrames: 2, Cooldown: 30 * time.Second, MinLuma: 18, MinDelta: 6}
+	return Config{Threshold: 0.008, ConfirmFrames: 2, Cooldown: 30 * time.Second, MinLuma: 18, MinDelta: 6}
 }
 
-// Grid is the 8x8 cell means of one frame, row-major from the top-left.
-type Grid [64]uint8
+// GridN is the detector's cell grid. 16x16 gives each cell 1/256 of the frame:
+// with the old 8x8 a person standing 15 m away covered a fraction of one cell,
+// so the cell mean barely moved and the event never fired. Exclusion zones are
+// still drawn on an 8x8 grid; each zone cell covers 2x2 detector cells.
+const GridN = 16
+
+// gridCells is the number of cells in a Grid.
+const gridCells = GridN * GridN
+
+// Grid is the 16x16 cell means of one frame, row-major from the top-left.
+type Grid [gridCells]uint8
+
+// Bits is a 256-bit set, one bit per grid cell. Four words because Go has no
+// 256-bit integer and a map would allocate on every frame.
+type Bits [4]uint64
+
+// Test reports whether cell i is in the set.
+func (b Bits) Test(i int) bool {
+	if i < 0 || i >= gridCells {
+		return false
+	}
+	return b[i/64]&(1<<uint(i%64)) != 0
+}
+
+// Set adds cell i to the set.
+func (b *Bits) Set(i int) {
+	if i < 0 || i >= gridCells {
+		return
+	}
+	b[i/64] |= 1 << uint(i%64)
+}
+
+// Count returns how many cells are in the set.
+func (b Bits) Count() int {
+	n := 0
+	for _, w := range b {
+		n += bits.OnesCount64(w)
+	}
+	return n
+}
+
+// Any reports whether the set has at least one cell.
+func (b Bits) Any() bool {
+	return b[0]|b[1]|b[2]|b[3] != 0
+}
+
+// Masked reports whether the detector cell i sits inside an exclusion zone. The
+// zone mask is 8x8, so each of its cells covers a 2x2 block of detector cells.
+func Masked(mask uint64, i int) bool {
+	if i < 0 || i >= gridCells {
+		return false
+	}
+	row, col := i/GridN, i%GridN
+	return mask&(1<<uint((row/2)*8+col/2)) != 0
+}
+
+// unmasked returns how many detector cells survive the exclusion mask.
+func unmasked(mask uint64) int {
+	n := 0
+	for i := 0; i < gridCells; i++ {
+		if !Masked(mask, i) {
+			n++
+		}
+	}
+	return n
+}
 
 // Detector keeps per-lens state. It is not safe for concurrent use.
 type Detector struct {
@@ -42,12 +106,12 @@ type Detector struct {
 	// changed is the set of unmasked cells that moved on the last Update. The
 	// AI path reads it right after Update (same goroutine) so a detection can be
 	// required to sit on something that actually moved.
-	changed uint64
+	changed Bits
 }
 
 // Changed returns the cells that moved by at least MinDelta during the last
 // Update, with the exclusion mask already removed.
-func (d *Detector) Changed() uint64 { return d.changed }
+func (d *Detector) Changed() Bits { return d.changed }
 
 // SetMask installs the exclusion mask (see ZoneMask). Excluded cells are left
 // out of both the change count and the denominator, so blanking half the frame
@@ -59,10 +123,11 @@ func (d *Detector) SetMask(mask uint64) {
 }
 
 // SetThreshold changes the sensitivity without rebuilding the detector. The
-// per-lens settings use it so a slider takes effect immediately.
+// per-lens settings use it so a slider takes effect immediately. The floor is
+// one cell of the 16x16 grid (0.0039), rounded down a little.
 func (d *Detector) SetThreshold(v float64) {
-	if v < 0.02 {
-		v = 0.02
+	if v < 0.002 {
+		v = 0.002
 	}
 	if v > 0.5 {
 		v = 0.5
@@ -157,17 +222,17 @@ func Cells(gray []byte, w, h int) Grid {
 	if w <= 0 || h <= 0 || len(gray) < w*h {
 		return g
 	}
-	var sums, counts [64]int64
+	var sums, counts [gridCells]int64
 	for y := 0; y < h; y++ {
-		by := y * 8 / h
+		by := y * GridN / h
 		row := gray[y*w : (y+1)*w]
 		for x := 0; x < w; x++ {
-			idx := by*8 + x*8/w
+			idx := by*GridN + x*GridN/w
 			sums[idx] += int64(row[x])
 			counts[idx]++
 		}
 	}
-	for i := 0; i < 64; i++ {
+	for i := 0; i < gridCells; i++ {
 		if counts[i] > 0 {
 			g[i] = uint8(sums[i] / counts[i])
 		}
@@ -179,19 +244,19 @@ func Cells(gray []byte, w, h int) Grid {
 // score is the fraction of unmasked cells whose brightness moved by at least
 // Config.MinDelta since the previous frame.
 func (d *Detector) Update(cells Grid, luma float64, now time.Time) (fired bool, score float64) {
-	total := 64 - bits.OnesCount64(d.mask)
+	total := unmasked(d.mask)
 	if total <= 0 {
 		total = 1
 	}
 	if !d.hasPrev {
 		d.prev, d.hasPrev = cells, true
-		d.changed = 0
+		d.changed = Bits{}
 		return false, 0
 	}
-	var changedBits uint64
+	var changedBits Bits
 	changed := 0
-	for i := 0; i < 64; i++ {
-		if d.mask&(1<<uint(i)) != 0 {
+	for i := 0; i < gridCells; i++ {
+		if Masked(d.mask, i) {
 			continue
 		}
 		delta := int(cells[i]) - int(d.prev[i])
@@ -200,7 +265,7 @@ func (d *Detector) Update(cells Grid, luma float64, now time.Time) (fired bool, 
 		}
 		if delta >= d.cfg.MinDelta {
 			changed++
-			changedBits |= 1 << uint(i)
+			changedBits.Set(i)
 		}
 	}
 	d.changed = changedBits
@@ -211,9 +276,9 @@ func (d *Detector) Update(cells Grid, luma float64, now time.Time) (fired bool, 
 		d.streak = 0
 		return false, score
 	}
-	// A fraction alone is too blunt on an 8x8 grid: one cell is 1/64, so a
-	// threshold of 0.01 would round down to "nothing moved". Require at least
-	// one cell, and let the threshold decide the rest.
+	// A fraction alone is too blunt: one cell out of 256 is 0.0039, so a
+	// threshold below that would round down to "nothing moved". Require at
+	// least one cell, and let the threshold decide the rest.
 	need := int(math.Ceil(d.cfg.Threshold * float64(total)))
 	if need < 1 {
 		need = 1

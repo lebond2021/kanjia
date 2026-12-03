@@ -219,7 +219,7 @@ func Default() Config {
 			// walking person scored ~0.02 and the shipped default was 0.25, so
 			// nothing ever fired; the default has to match what the metric
 			// actually reports on real footage.
-			Threshold:     0.03,
+			Threshold:     0.008,
 			IntervalMs:    500,
 			CooldownSec:   30,
 			ConfirmFrames: 2,
@@ -405,7 +405,7 @@ func (c *Config) finalize() error {
 	c.Storage.EventRetainByType = normalizeTypeDays(c.Storage.EventRetainByType)
 	c.Storage.WaterPercent = clampInt(c.Storage.WaterPercent, 50, 95)
 	c.Storage.CacheLimitGB = clampInt(c.Storage.CacheLimitGB, 0, 4096)
-	c.Motion.Threshold = clampFloat(c.Motion.Threshold, 0.02, 0.5)
+	c.Motion.Threshold = clampFloat(c.Motion.Threshold, 0.002, 0.5)
 	c.Motion.IntervalMs = clampInt(c.Motion.IntervalMs, 100, 5000)
 	c.Motion.CooldownSec = clampInt(c.Motion.CooldownSec, 0, 3600)
 	c.Motion.ConfirmFrames = clampInt(c.Motion.ConfirmFrames, 1, 10)
@@ -524,7 +524,7 @@ func (c Config) Validate() error {
 		add("cache_dir", "必须是绝对路径")
 	}
 
-	checkFloat("motion_threshold", c.Motion.Threshold, 0.02, 0.5)
+	checkFloat("motion_threshold", c.Motion.Threshold, 0.002, 0.5)
 	checkInt("motion_interval_ms", c.Motion.IntervalMs, 100, 5000)
 	checkInt("motion_cooldown_sec", c.Motion.CooldownSec, 0, 3600)
 	checkInt("motion_confirm_frames", c.Motion.ConfirmFrames, 1, 10)

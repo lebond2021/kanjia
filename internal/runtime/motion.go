@@ -6,7 +6,6 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -167,8 +166,8 @@ func (r *Runtime) motionConfigFor(ov LensOverrides) motion.Config {
 	c := r.motionConfig()
 	if ov.Motion.Threshold != nil {
 		v := *ov.Motion.Threshold
-		if v < 0.02 {
-			v = 0.02
+		if v < 0.002 {
+			v = 0.002
 		}
 		if v > 0.5 {
 			v = 0.5
@@ -426,7 +425,7 @@ func (r *Runtime) motionLoop(m *lensMotion) {
 		// reject detections that sit on scenery, and the exclusion zones are
 		// already subtracted here, so an excluded area never counts as movement
 		// for either detector.
-		var moved uint64
+		var moved motion.Bits
 		gated := m.motionOn.Load() && planAllows(m.planMotion.Load())
 		if gated {
 			gray := decode.Gray(f.RGB, f.W, f.H, 160, 90)
@@ -436,7 +435,7 @@ func (r *Runtime) motionLoop(m *lensMotion) {
 				fired, score := m.det.Update(cells, luma, f.At)
 				m.lastScore.Store(math.Float64bits(score))
 				moved = m.det.Changed()
-				m.lastChanged.Store(int64(bits.OnesCount64(moved)))
+				m.lastChanged.Store(int64(moved.Count()))
 				if fired {
 					m.events.Add(1)
 					r.recordMotionEvent(m, f, score)

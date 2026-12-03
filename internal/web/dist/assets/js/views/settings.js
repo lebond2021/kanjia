@@ -286,29 +286,29 @@ export async function render(root) {
   }
 
   // ---------------- 2. motion ----------------
-  // The threshold is the share of the 8x8 grid that has to move between two
-  // sampled frames. One cell is 0.016, so the useful range is far below the
-  // 0.25 that used to ship: on this hardware a person crossing the yard moves
-  // two or three cells (0.03-0.05) and nothing else does.
+  // The threshold is the share of the 16x16 grid that has to move between two
+  // sampled frames. One cell is 1/256 (0.0039), so the useful range is far
+  // below the 0.25 that used to ship: a person crossing the yard moves a few
+  // cells, and the finer grid is what lets a distant one register at all.
   const PRESETS = [
-    { name: "低（只看大动作）", th: 0.08, cd: 60, cf: 2 },
-    { name: "中（推荐）", th: 0.03, cd: 30, cf: 2 },
-    { name: "高（树叶也会触发）", th: 0.02, cd: 15, cf: 1 },
+    { name: "低（只看大动作）", th: 0.02, cd: 60, cf: 2 },
+    { name: "中（推荐）", th: 0.008, cd: 30, cf: 2 },
+    { name: "高（树叶也会触发）", th: 0.004, cd: 15, cf: 1 },
   ];
 
   function renderMotion() {
     const list = lenses();
     body.innerHTML = `
       <div class="card">
-        <h3>运动检测 <span class="sub">8×8 格亮度差，跑在解码帧的缩略图上（160×90）</span></h3>
+        <h3>运动检测 <span class="sub">16×16 格亮度差，跑在解码帧的缩略图上（160×90）</span></h3>
         <div class="row mb-3">
           ${PRESETS.map((p, i) => `<button class="btn sm ghost" data-preset="${i}">${esc(p.name)}</button>`).join("")}
         </div>
         <div class="set-grid">
           <label class="sw self-end"><input id="mOn" type="checkbox" ${cfg.motion_enabled ? "checked" : ""}><span>启用运动检测</span></label>
-          <label class="set-field"><span>灵敏度阈值（越小越敏感）</span><input id="mTh" type="number" step="0.005" min="0.02" max="0.5" value="${cfg.motion_threshold}">
-            <small>画面切成 8×8 共 64 格，阈值 = 两帧之间「亮度变化超过 6 级」的格子占比。一格约 0.016：
-              0.02 极敏感（一两格就报）、0.03 常用、0.08 只抓大动作。</small></label>
+          <label class="set-field"><span>灵敏度阈值（越小越敏感）</span><input id="mTh" type="number" step="0.001" min="0.002" max="0.5" value="${cfg.motion_threshold}">
+            <small>画面切成 16×16 共 256 格，阈值 = 两帧之间「亮度变化超过 6 级」的格子占比。一格约 0.004：
+              0.004 极敏感（一格就报）、0.008 常用、0.02 只抓大动作。</small></label>
           <label class="set-field"><span>采样间隔（毫秒）</span><input id="mIv" type="number" min="100" max="5000" step="100" value="${cfg.motion_interval_ms}">
             <small>越小越灵敏，CPU 越高（500ms = 2fps）。</small></label>
           <label class="set-field"><span>冷却时间（秒）</span><input id="mCd" type="number" min="0" max="3600" value="${cfg.motion_cooldown_sec}">
@@ -570,7 +570,7 @@ export async function render(root) {
           <label class="set-field"><span>AI 检测</span><select id="laMode">${tri(aiB.enabled)}</select>
             <small>相机层：${cam.ai == null ? "继承全局" : cam.ai ? "开" : "关"} · 全局：${glob.ai ? "开" : "关"}</small></label>
           <label class="set-field"><span>阈值（留空继承全局 ${eff.threshold}）</span>
-            <input id="lmTh" type="number" step="0.005" min="0.02" max="0.5" value="${mo.threshold ?? ""}" placeholder="继承"></label>
+            <input id="lmTh" type="number" step="0.001" min="0.002" max="0.5" value="${mo.threshold ?? ""}" placeholder="继承"></label>
           <label class="set-field"><span>冷却秒（留空继承全局 ${eff.cooldown_sec}）</span>
             <input id="lmCd" type="number" min="0" max="3600" value="${mo.cooldown_sec ?? ""}" placeholder="继承"></label>
         </div>

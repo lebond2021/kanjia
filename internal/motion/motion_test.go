@@ -26,14 +26,14 @@ func paint(buf []byte, w int, x0, y0, x1, y1 int, value byte) {
 func TestCellsAveragesBlocks(t *testing.T) {
 	w, h := 64, 36
 	buf := grayFrame(w, h, 100)
-	// Brighten the left half: cells in columns 0-3 must rise, the rest stay.
+	// Brighten the left half: cells in columns 0-7 must rise, the rest stay.
 	paint(buf, w, 0, 0, w/2, h, 200)
 	g := Cells(buf, w, h)
-	if g[0] < 190 || g[3] < 190 {
-		t.Fatalf("left cells = %v, want ~200", g[:4])
+	if g[0] < 190 || g[7] < 190 {
+		t.Fatalf("left cells = %v, want ~200", g[:8])
 	}
-	if g[4] != 100 || g[63] != 100 {
-		t.Fatalf("right cells = %v/%v, want 100", g[4], g[63])
+	if g[8] != 100 || g[gridCells-1] != 100 {
+		t.Fatalf("right cells = %v/%v, want 100", g[8], g[gridCells-1])
 	}
 	// A frame that is smaller than advertised must not panic.
 	if Cells([]byte{1}, 10, 10) != (Grid{}) {
@@ -44,12 +44,13 @@ func TestCellsAveragesBlocks(t *testing.T) {
 func TestCellsNoticesAPersonSizedChange(t *testing.T) {
 	w, h := 160, 90
 	base := grayFrame(w, h, 110)
-	// A 38x22 blob covers roughly two cells at this resolution.
+	// A 38x22 blob is a person a few metres out; at 16x16 it covers about a
+	// quarter of one cell, which is exactly the resolution the 8x8 grid lacked.
 	moved := grayFrame(w, h, 110)
 	paint(moved, w, 60, 40, 98, 62, 30)
 	gb, gm := Cells(base, w, h), Cells(moved, w, h)
 	changed := 0
-	for i := 0; i < 64; i++ {
+	for i := 0; i < gridCells; i++ {
 		d := int(gb[i]) - int(gm[i])
 		if d < 0 {
 			d = -d
@@ -130,10 +131,11 @@ func TestUpdateIgnoresDarkFrames(t *testing.T) {
 }
 
 func TestMaskLeavesDenominatorAlone(t *testing.T) {
-	// Excluding 63 of 64 cells: a single moving cell is then 100% of the
-	// watched area, and the threshold applies to that area rather than to the
-	// whole frame.
-	d := New(Config{Threshold: 0.5, ConfirmFrames: 1, Cooldown: time.Second, MinLuma: 1, MinDelta: 10})
+	// Excluding 63 of the 64 zone cells leaves four detector cells watched
+	// (each zone cell covers 2x2). One of them moving is then a quarter of the
+	// watched area, not 1/256 of the frame: the threshold applies to what is
+	// left, so blanking most of the picture does not make the rest blind.
+	d := New(Config{Threshold: 0.2, ConfirmFrames: 1, Cooldown: time.Second, MinLuma: 1, MinDelta: 10})
 	d.SetMask(^uint64(0) &^ 1)
 	now := time.Unix(0, 0)
 	base := Grid{}
@@ -141,8 +143,16 @@ func TestMaskLeavesDenominatorAlone(t *testing.T) {
 	moved[0] = 120
 	d.Update(base, 100, now)
 	fired, score := d.Update(moved, 100, now.Add(time.Second))
-	if !fired || score < 0.99 {
-		t.Fatalf("fired=%v score=%v, want a full-area hit", fired, score)
+	if !fired || score < 0.24 || score > 0.26 {
+		t.Fatalf("fired=%v score=%v, want one of four watched cells", fired, score)
+	}
+	// A cell inside the masked area must not count at all. Cell 2 sits in zone
+	// column 1, which the mask covers. It is set on top of the previous frame so
+	// the only difference is the masked cell itself.
+	maskedMove := moved
+	maskedMove[2] = 120
+	if fired, score := d.Update(maskedMove, 100, now.Add(2*time.Second)); fired || score != 0 {
+		t.Fatalf("masked cell moved: fired=%v score=%v", fired, score)
 	}
 }
 

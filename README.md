@@ -4,7 +4,7 @@
 
 - **取流**：直接绑定小米官方 `libmiot_camera_lite`（cgo）。一条会话带多通道，CW500 双摄两路同时在线，上游会话数是 go2rtc/Frigate 的一半。
 - **录像**：自研 fMP4 分段器，关键帧对齐、断电可播、逐段索引、精确 seek；回放走 HTTP Range，不转码。
-- **检测**：8×8 格均值差运动检测 + YOLO ONNX（CPU）+ YuNet/SFace 人脸识别，全部在本机跑。
+- **检测**：16×16 格均值差运动检测 + YOLO ONNX（CPU）+ YuNet/SFace 人脸识别，全部在本机跑。
 - **对外**：Web UI、MQTT（Home Assistant 自动发现）、Webhook（HMAC-SHA256）、SMTP 邮件、只读共享看板、API 密钥。
 
 MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
@@ -16,7 +16,7 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 | 实时 | 多路 MSE 直播（默认 720p H.264，1.2 Mbps）、HLS、RTSP（TCP interleaved）、原画 HEVC 直通 |
 | 回放 | 时间轴 + 段列表 + 检测索引（5 分钟分桶密度条，按类型筛，`n`/`p` 跳上一条）；区间无损导出 |
 | 事件 | 运动 / person / vehicle / pet 事件、带框缩略图、pre/post 切片、批量删除、已处理标记 |
-| 检测 | 运动与 AI 各自「镜头 → 相机 → 全局」三层三态开关；8×8 排除区在真实画面上涂选；固定目标抑制；运动门控；按类型阈值 |
+| 检测 | 运动与 AI 各自「镜头 → 相机 → 全局」三层三态开关；16×16 检测网格 + 8×8 排除区（在真实画面上涂选）；固定目标抑制；运动门控；按类型阈值 |
 | 人脸 | 人物库、从已识别的候选脸里挑选录入、按人通知、试照片识别；模型与特征都只在本机 |
 | 通知 | MQTT / Webhook / 邮件，按类型、分数、静默时段、冷却、指定人过滤 |
 | 共享 | 免登录看板（只读、可换链、可停用/过期）、`kj_…` API 密钥（read/write scope） |
@@ -56,7 +56,7 @@ storage:
   event_retain_days: 30
   water_percent: 85       # 卷用量超过就删最旧段
   min_free_gb: 20
-motion: { enabled: true, threshold: 0.03, interval_ms: 500, cooldown_sec: 10, confirm_frames: 2 }
+motion: { enabled: true, threshold: 0.008, interval_ms: 500, cooldown_sec: 10, confirm_frames: 2 }
 ai:
   enabled: true
   min_score: 0.45
@@ -65,7 +65,7 @@ ai:
 mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 ```
 
-`motion.threshold` 的含义是「亮度变化超过 6 级的格子占比」，一格约 0.016：默认 0.03 相当于两格同时变化就触发。
+`motion.threshold` 的含义是「亮度变化超过 6 级的格子占比」。检测网格是 16×16 共 256 格，一格约 0.004：默认 0.008 相当于两三格同时变化就触发，0.02 只抓大动作。
 
 「一段时间没有事件」有两种可能：画面真的没动，或者检测链路坏了。设置 → 运动检测 → **实时运动量** 会每秒刷新每路的分数、变化格数、累计帧与最近触发时间——站在镜头前走动，数字应该立刻跳起来；一直是 0.0% 且累计帧在涨，说明检测活着，只是画面没动（空房间、被排除区盖住的路面都会这样）。
 
@@ -144,7 +144,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 三路 1080p、AI 开、人脸开的一台 N100 上：常驻内存约 **250 MB**，空闲夜晚 CPU **约 11% 单核**（同一场景改动前是 **76%**、350 MB）。
 
-省下来的主要是推理：运动检测先把画面切成 8×8 格比较亮度，**没有任何格子变化时这一帧根本不进 YOLO**，只累加一个 `skipped_still` 计数；有变化才做前向，检测框还要落在变化过的格子上。
+省下来的主要是推理：运动检测先把画面切成 16×16 格比较亮度，**没有任何格子变化时这一帧根本不进 YOLO**，只累加一个 `skipped_still` 计数；有变化才做前向，检测框还要落在变化过的格子上。
 
 ### 排除区如何作用于 AI
 

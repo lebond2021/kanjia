@@ -113,9 +113,9 @@ func (s *Server) handlePutLensSettings(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	if p.Motion.Threshold != nil {
-		if v := *p.Motion.Threshold; v < 0.02 || v > 0.5 {
+		if v := *p.Motion.Threshold; v < 0.002 || v > 0.5 {
 			writeErr(w, &apiError{Status: http.StatusBadRequest, Code: "invalid_setting",
-				Msg: "motion.threshold 必须在 0.02 到 0.50 之间"})
+				Msg: "motion.threshold 必须在 0.002 到 0.50 之间"})
 			return
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"kanjia/internal/ai"
+	"kanjia/internal/motion"
 )
 
 func det(class int, x, y, w, h float64) ai.Detection {
@@ -80,8 +81,8 @@ func TestStaticFilterSeparatesKinds(t *testing.T) {
 // cells did not move — because nothing happened there, or because the user
 // excluded that area — must not become an event.
 func TestGateMovedDropsStillBoxes(t *testing.T) {
-	// Only the bottom-left cell (row 7, col 0) moved.
-	moved := uint64(1) << 56
+	// Only the bottom-left cell (row 15, col 0) moved.
+	moved := bitsOf(15*motion.GridN + 0)
 	dets := []ai.Detection{
 		det(0, 0.90, 0.10, 0.05, 0.10), // top right: still
 		det(0, 0.00, 0.90, 0.10, 0.10), // bottom left: moved
@@ -97,7 +98,7 @@ func TestGateMovedDropsStillBoxes(t *testing.T) {
 
 func TestGateMovedDisabledWithoutMotion(t *testing.T) {
 	dets := []ai.Detection{det(0, 0.9, 0.1, 0.05, 0.1)}
-	if got := gateMoved(dets, 0, 0, false); len(got) != 1 {
+	if got := gateMoved(dets, motion.Bits{}, 0, false); len(got) != 1 {
 		t.Fatal("gate must be a no-op when motion is off")
 	}
 }
@@ -114,8 +115,8 @@ func TestGateMovedDropsBoxInsideZone(t *testing.T) {
 			mask |= uint64(1) << uint(y*8+x)
 		}
 	}
-	// Something moved in the top row, outside the zone.
-	moved := uint64(1) << 3
+	// Something moved in the top row, outside the zone (row 0, col 4).
+	moved := bitsOf(4)
 	car := det(2, 0.30, 0.28, 0.30, 0.12) // inside the masked band
 	tree := det(0, 0.30, 0.02, 0.10, 0.10) // outside it, on the moved cell
 	got := gateMoved([]ai.Detection{car, tree}, moved, mask, true)
@@ -134,7 +135,7 @@ func TestGateMovedDropsMostlyMaskedBox(t *testing.T) {
 			mask |= uint64(1) << uint(y*8+x)
 		}
 	}
-	moved := mask | uint64(1)<<3
+	moved := bitsOf(3)
 	// Rows 3..5: one row outside, two inside → 2/3 masked.
 	straddle := det(0, 0.30, 0.40, 0.10, 0.25)
 	got := gateMoved([]ai.Detection{straddle}, moved, mask, true)
@@ -148,7 +149,7 @@ func TestGateMovedDropsMostlyMaskedBox(t *testing.T) {
 // was excluded, so nothing may be reported.
 func TestGateMovedDropsEverythingWhenOnlyZonesMoved(t *testing.T) {
 	dets := []ai.Detection{det(2, 0.30, 0.30, 0.20, 0.10)}
-	if got := gateMoved(dets, 0, 0xff, true); len(got) != 0 {
+	if got := gateMoved(dets, motion.Bits{}, 0xff, true); len(got) != 0 {
 		t.Fatalf("gate let %d detections through with no movement outside the zone", len(got))
 	}
 }

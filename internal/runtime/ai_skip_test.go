@@ -1,9 +1,22 @@
 package runtime
 
-import "testing"
+import (
+	"testing"
+
+	"kanjia/internal/motion"
+)
+
+// bitsOf builds a moved set with the given cells set.
+func bitsOf(cells ...int) motion.Bits {
+	var b motion.Bits
+	for _, i := range cells {
+		b.Set(i)
+	}
+	return b
+}
 
 // A still frame only justifies skipping inference when the motion detector is
-// actually running. With motion off, moved is always zero and skipping would
+// actually running. With motion off, moved is always empty and skipping would
 // turn the detector off with it.
 func TestSkipInferenceNeedsMotionGate(t *testing.T) {
 	cases := []struct {
@@ -11,10 +24,10 @@ func TestSkipInferenceNeedsMotionGate(t *testing.T) {
 		in   *aiFrame
 		want bool
 	}{
-		{"still and gated", &aiFrame{moved: 0, gated: true}, true},
-		{"moved and gated", &aiFrame{moved: 1 << 12, gated: true}, false},
-		{"still without gate", &aiFrame{moved: 0, gated: false}, false},
-		{"moved without gate", &aiFrame{moved: 1 << 3, gated: false}, false},
+		{"still and gated", &aiFrame{moved: motion.Bits{}, gated: true}, true},
+		{"moved and gated", &aiFrame{moved: bitsOf(12), gated: true}, false},
+		{"still without gate", &aiFrame{moved: motion.Bits{}, gated: false}, false},
+		{"moved without gate", &aiFrame{moved: bitsOf(3), gated: false}, false},
 		{"nil frame", nil, false},
 	}
 	for _, c := range cases {
