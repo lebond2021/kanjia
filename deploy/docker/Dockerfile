@@ -8,9 +8,15 @@
 # application release (see .dockerignore).
 FROM debian:12-slim
 
+# intel-media-va-driver provides iHD_drv_video.so (Gen9+), i965-va-driver is the
+# fallback for older parts, vainfo is the package that ships the vainfo binary on
+# bookworm (there is no libva-utils here). ffmpeg alone only pulls
+# libva2/libva-drm2, and without a vendor driver libva fails with
+# "Failed to initialise VAAPI connection: -1 (unknown libva error)".
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ffmpeg ca-certificates tzdata curl util-linux \
+      ffmpeg ca-certificates tzdata curl util-linux procps \
+      intel-media-va-driver i965-va-driver vainfo \
  && rm -rf /var/lib/apt/lists/*
 
 COPY bin/kanjiad /opt/kanjia/kanjiad
@@ -19,7 +25,8 @@ RUN chmod 0755 /opt/kanjia/kanjiad /opt/kanjia/entrypoint.sh
 
 ENV TZ=Asia/Shanghai \
     KANJIA_CONFIG=/vol5/1000/kanjia/config.yaml \
-    KANJIA_NICE=-5
+    KANJIA_NICE=-5 \
+    LIBVA_DRIVER_NAME=iHD
 
 WORKDIR /vol5/1000/kanjia
 EXPOSE 8600 8654

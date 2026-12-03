@@ -32,6 +32,29 @@ SQLite）、`models/`（ONNX）、`lib/`（miotlib、onnxruntime）都留在磁�
 `docker/entrypoint.sh` 负责把 `nice -5`、`ionice -c2 -n4` 套上去（缺 capability
 时自动降级），然后 `exec` 守护进程，PID 1 就是它，信号能正常直达。
 
+## 硬件编码要额外装驱动
+
+`devices: /dev/dri` 只把设备节点交进来，**驱动要装在镜像里**。Debian 的 `ffmpeg`
+包只依赖 `libva2`（加载器），不带任何厂商驱动；裸机之所以能用，是因为宿主机装了
+`intel-media-va-driver`。容器里缺这一层时，VAAPI 探测会报：
+
+```
+Failed to initialise VAAPI connection: -1 (unknown libva error)
+Device creation failed: -5
+```
+
+所以 `Dockerfile` 里显式装了 `intel-media-va-driver`（iHD，Gen9 及以上）、
+`i965-va-driver`（老核显）和 `vainfo`（排查用），并设 `LIBVA_DRIVER_NAME=iHD`。
+自检：
+
+```bash
+docker exec kanjia vainfo | grep -E 'driver name|H264.*EncSlice'
+docker exec kanjia ffmpeg -hide_banner -vaapi_device /dev/dri/renderD128 \
+  -f lavfi -i testsrc=d=1:s=1280x720 -vf 'format=nv12|vaapi,hwupload' -c:v h264_vaapi -f null -
+```
+
+注意 bookworm 里没有 `libva-utils` 这个包名，提供 `vainfo` 的包就叫 `vainfo`。
+
 ## 切换到容器
 
 ```bash

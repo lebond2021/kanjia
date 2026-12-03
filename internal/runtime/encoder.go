@@ -56,7 +56,7 @@ func (r *Runtime) probeEncoder() EncoderInfo {
 	// a missing driver or an unsupported profile only shows up on a real run, so
 	// burn one 100 ms frame before trusting the GPU path.
 	if err := r.probeVAAPI(); err != nil {
-		info.Error = "VAAPI 试编码失败：" + err.Error()
+		info.Error = "VAAPI 试编码失败：" + err.Error() + vaapiHint(err.Error())
 		return info
 	}
 	info.VAAPI = true
@@ -94,6 +94,21 @@ func (r *Runtime) probeVAAPI() error {
 		return errWithText(msg)
 	}
 	return nil
+}
+
+// vaapiHint turns the two failure modes that look like a driver problem into
+// something actionable. "unknown libva error" almost always means libva is
+// installed but no vendor driver (iHD_drv_video.so) is, which is exactly what a
+// slim container image looks like: ffmpeg pulls libva2, nothing pulls the driver.
+func vaapiHint(msg string) string {
+	m := strings.ToLower(msg)
+	switch {
+	case strings.Contains(m, "unknown libva error"), strings.Contains(m, "initialise vaapi connection"):
+		return "（VA-API 驱动缺失：容器装 intel-media-va-driver，裸机装同名包）"
+	case strings.Contains(m, "permission denied"), strings.Contains(m, "no such file"):
+		return "（进程没有 " + vaapiDevice + " 的读写权限：把运行用户加进 video/render 组）"
+	}
+	return ""
 }
 
 // errWithText keeps the ffmpeg tail without importing a wrapping library.

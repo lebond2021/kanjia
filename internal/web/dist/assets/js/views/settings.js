@@ -928,6 +928,7 @@ export async function render(root) {
   // ---------------- 4. streaming / HLS ----------------
   function renderStream() {
     const enc = (S.info && S.info.encoder) || {};
+    const encNow = enc.vaapi ? `${enc.avc_codec || "h264_vaapi"}（GPU）` : `${enc.avc_codec || "libx264"}（CPU）`;
     body.innerHTML = `<div class="card">
       <h3>直播与回放码流</h3>
       <div class="set-grid">
@@ -937,7 +938,7 @@ export async function render(root) {
             <option value="vaapi" ${cfg.encoder === "vaapi" ? "selected" : ""}>VAAPI（GPU）</option>
             <option value="libx264" ${cfg.encoder === "libx264" ? "selected" : ""}>libx264（CPU）</option>
           </select>
-          <small>当前生效：<b id="vEncNow">${esc(enc.avc_codec || "未知")}</b>${enc.error ? " · " + esc(enc.error) : ""}</small></label>
+          <small>当前生效：<b id="vEncNow">${esc(encNow)}</b>${enc.error ? " · " + esc(enc.error) : ""}</small></label>
         <label class="set-field"><span>直播默认编码</span>
           <select id="vCodec">
             <option value="h264" ${cfg.live_codec === "h264" ? "selected" : ""}>H.264（浏览器通用，转码）</option>
