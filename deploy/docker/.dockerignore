@@ -1,0 +1,16 @@
+# Build context is the install directory, minus the heavy runtime state.
+# data/ holds 70+ GB of recordings and the database, faces/ holds crops, and
+# models/ + lib/ are replaced independently — none of it belongs in an image
+# layer, and none of it is needed here because the volume is mounted back at the
+# same absolute path at run time.
+data
+faces
+models
+lib
+dist
+kanjia.db
+kanjia.db-shm
+kanjia.db-wal
+*.log
+*.tar.gz
+runs

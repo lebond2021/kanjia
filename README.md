@@ -33,13 +33,19 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 .\scripts\build.ps1                 # 产出 dist/kanjiad-linux-amd64
 ```
 
-部署到 NAS（已装好 systemd 的环境）：
+部署有两种方式，二选一：
 
 ```powershell
+# A. systemd（裸机）
 py -3 .\scripts\deploy.py --password <ssh密码> --service
+
+# B. Docker Compose（飞牛 fnOS / 任何装了 Docker 的机器）
+scp -r dist deploy/docker <user>@<host>:/vol5/1000/kanjia/   # 见 docs/docker.md
 ```
 
-裸机安装用 `deploy/install.sh`，细节见 [docs/install.md](docs/install.md)。
+Docker 方式只把二进制放进镜像，`data/`、`models/`、`lib/` 与 `config.yaml` 仍留
+在磁盘上、按原绝对路径挂回去，所以两种方式共用同一份数据目录，可以来回切换。
+细节见 [docs/docker.md](docs/docker.md)；裸机安装见 [docs/install.md](docs/install.md)。
 
 首次启动会在数据目录生成 `initial-admin.txt`（0600），日志里也打印一次初始口令；登录后请立刻改密并删掉该文件。
 
@@ -180,6 +186,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 ## 文档
 
 - 安装：[docs/install.md](docs/install.md)
+- Docker Compose 部署（含切换与回滚、实测开销）：[docs/docker.md](docs/docker.md)
 - 迁移与回滚（从 micam + go2rtc + Frigate 切过来）：[docs/migration.md](docs/migration.md)
 - 设计取舍与踩坑记录：[docs/design-notes.md](docs/design-notes.md)
 - 性能与语言选型（为什么不换 Rust、CPU 花在哪）：[docs/performance.md](docs/performance.md)

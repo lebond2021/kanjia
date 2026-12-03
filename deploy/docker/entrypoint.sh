@@ -1,0 +1,23 @@
+#!/bin/sh
+# Container entrypoint. The systemd unit on the bare-metal install ran with
+# Nice=-5 and best-effort IO priority 4 so the recorder is not starved by the
+# AI inference threads or by fnOS VMs sharing this box; a container starts at
+# nice 0, so apply the same settings here. Both are best-effort: if the
+# capability is missing the daemon still starts, just at default priority.
+set -e
+
+CONFIG="${KANJIA_CONFIG:-/vol5/1000/kanjia/config.yaml}"
+NICE_LEVEL="${KANJIA_NICE:--5}"
+
+NICE_CMD=""
+if [ "$NICE_LEVEL" != "0" ] && nice -n "$NICE_LEVEL" true 2>/dev/null; then
+    NICE_CMD="nice -n $NICE_LEVEL"
+fi
+
+IO_CMD=""
+if ionice -c 2 -n 4 true 2>/dev/null; then
+    IO_CMD="ionice -c 2 -n 4"
+fi
+
+# shellcheck disable=SC2086
+exec $NICE_CMD $IO_CMD /opt/kanjia/kanjiad -config "$CONFIG"

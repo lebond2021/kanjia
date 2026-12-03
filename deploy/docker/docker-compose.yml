@@ -1,0 +1,42 @@
+# kanjia on fnOS (or any Docker host) — one service, host networking.
+#
+#   cd /vol5/1000/kanjia/docker && docker compose up -d --build
+#
+# Why the flags that look unusual:
+#   network_mode: host  camera discovery is LAN UDP + direct TCP, and the MJPEG
+#                       live view is served on 8600; a bridge network would need
+#                       NAT and would lose mDNS/SSDP discovery.
+#   devices /dev/dri    VAAPI/QuickSync decode+encode of the three 1080p streams.
+#   cap_add SYS_NICE    the daemon runs with Nice=-5 (set in code) so recording
+#                       is not starved by the AI inference threads.
+#   volumes //SAME//    data_dir, lib_dir, models and config paths are absolute
+#                       in config.yaml; mounting the install root at its own path
+#                       keeps every write on the real filesystem instead of the
+#                       overlay layer (SQLite WAL on overlayfs is a latency trap).
+#   no memory limit     memcg counts page cache; a hard limit makes the kernel
+#                       reclaim dirty pages during 4x 4 Mbps bursts.
+services:
+  kanjia:
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+    image: kanjia:${KANJIA_TAG:-latest}
+    container_name: kanjia
+    restart: unless-stopped
+    network_mode: host
+    devices:
+      - /dev/dri:/dev/dri
+    cap_add:
+      - SYS_NICE
+    ulimits:
+      nofile: 65536
+    environment:
+      TZ: Asia/Shanghai
+      KANJIA_CONFIG: /vol5/1000/kanjia/config.yaml
+    volumes:
+      - /vol5/1000/kanjia:/vol5/1000/kanjia
+    logging:
+      driver: json-file
+      options:
+        max-size: "20m"
+        max-file: "5"
