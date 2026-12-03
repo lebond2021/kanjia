@@ -89,6 +89,10 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		for _, a := range rows {
 			fmt.Fprintf(&b, "kanjia_ai_dropped_still_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.DroppedStill)
 		}
+		metric("kanjia_ai_dropped_transient_total", "Detections dropped because they lasted a single frame.", "counter")
+		for _, a := range rows {
+			fmt.Fprintf(&b, "kanjia_ai_dropped_transient_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.DroppedTransient)
+		}
 		metric("kanjia_ai_latency_ms", "Inference time of the last frame.", "gauge")
 		for _, a := range rows {
 			fmt.Fprintf(&b, "kanjia_ai_latency_ms{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.LatencyMS)

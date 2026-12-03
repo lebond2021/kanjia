@@ -28,6 +28,9 @@ type Detection struct {
 	Label string  `json:"label"`
 	Score float64 `json:"score"`
 	Box   Box     `json:"box"`
+	// TrackID is filled in by the runtime's tracker, not by the detector. It is
+	// the identity of this object across frames; 0 means "not tracked".
+	TrackID int64 `json:"track_id,omitempty"`
 }
 
 // Options configures a Detector.

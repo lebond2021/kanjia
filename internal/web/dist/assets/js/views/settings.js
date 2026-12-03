@@ -831,8 +831,10 @@ export async function render(root) {
             const st = ls.reduce((n, l) => n + (l.dropped_static || 0), 0);
             const sk = ls.reduce((n, l) => n + (l.dropped_still || 0), 0);
             const sp = ls.reduce((n, l) => n + (l.skipped_still || 0), 0);
-            if (!st && !sk && !sp) return "—";
+            const tr = ls.reduce((n, l) => n + (l.dropped_transient || 0), 0);
+            if (!st && !sk && !sp && !tr) return "—";
             const parts = [`${st} 次重复目标`, `${sk} 次画面无变化`];
+            if (tr) parts.push(`${tr} 次单帧误检`);
             if (sp) parts.push(`${sp} 帧静止跳过推理`);
             return parts.join("、");
           })()}</dd>

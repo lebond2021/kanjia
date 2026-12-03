@@ -18,6 +18,7 @@ import (
 	"kanjia/internal/face"
 	"kanjia/internal/motion"
 	"kanjia/internal/store"
+	"kanjia/internal/track"
 )
 
 // aiInputSize is the detector's fixed input edge. The decoder can hand us larger
@@ -134,6 +135,11 @@ type lensAI struct {
 	// static drops detections that keep reappearing in the same place.
 	static *staticFilter
 
+	// tracker gives each object an identity across frames. Two hits are required
+	// before a detection may become an event, which is what removes the
+	// single-frame false positives the score threshold cannot catch.
+	tracker *track.Tracker
+
 	// maskFn returns the lens exclusion mask, so a detection sitting in an
 	// excluded zone can be dropped even when the edge of its box moved.
 	maskFn func() uint64
@@ -156,6 +162,9 @@ type lensAI struct {
 	droppedStatic atomic.Int64
 	droppedStill  atomic.Int64
 	skippedStill  atomic.Int64
+	// droppedTransient counts detections that only ever appeared in one frame:
+	// a real object is still there half a second later, a glitch is not.
+	droppedTransient atomic.Int64
 	wake          chan struct{}
 }
 
@@ -275,6 +284,10 @@ type AIStat struct {
 	// motion grid saw no change. It is the cheapest kind of saving: the frame is
 	// dropped before the forward pass, not after.
 	SkippedStill int64 `json:"skipped_still"`
+	// DroppedTransient counts detections that only lasted one frame. A real
+	// object is still there 500 ms later; a shadow or a compression artefact is
+	// not, and no score threshold can tell the difference.
+	DroppedTransient int64 `json:"dropped_transient"`
 }
 
 // AIStatus describes the shared detector.
@@ -315,7 +328,7 @@ func (r *Runtime) startAI(lens string) *lensAI {
 	if r.aiDet == nil {
 		return nil
 	}
-	a := &lensAI{lens: lens, det: r.aiDet, r: r, static: &staticFilter{}, wake: make(chan struct{}, 1)}
+	a := &lensAI{lens: lens, det: r.aiDet, r: r, static: &staticFilter{}, tracker: track.New(), wake: make(chan struct{}, 1)}
 	fps := r.cfg.AI.FPS
 	if fps <= 0 || fps > 10 {
 		fps = 2
@@ -384,6 +397,9 @@ func (r *Runtime) aiLoop(a *lensAI, interval time.Duration) {
 		f := cur.f
 		// Nothing moved under a running motion detector: skip the forward pass.
 		if skipInference(cur) {
+			// Age the tracks anyway, so an object that left the scene does not
+			// keep its identity until the next movement.
+			a.tracker.Update(nil, time.Now())
 			a.skippedStill.Add(1)
 			a.frames.Add(1)
 			continue
@@ -409,6 +425,11 @@ func (r *Runtime) aiLoop(a *lensAI, interval time.Duration) {
 			a.droppedStatic.Add(int64(n))
 		}
 		a.frames.Add(1)
+		// Give every surviving box an identity, and let only tracks that have
+		// been seen in at least two frames through. A single-frame hit is a
+		// glitch far more often than it is an object: the detector fires on a
+		// shadow, the next frame has nothing there.
+		dets = a.attachTracks(dets, time.Now())
 		if len(dets) == 0 {
 			continue
 		}
@@ -423,6 +444,40 @@ func (r *Runtime) aiLoop(a *lensAI, interval time.Duration) {
 		a.events.Add(1)
 		r.recordAIEvent(a, f, dets)
 	}
+}
+
+// aiTrackConfirmHits is how many frames an object has to appear in before it may
+// become an event. At 2 fps this delays an event by half a second, which is
+// invisible to a human and fatal to single-frame noise.
+const aiTrackConfirmHits = 2
+
+// attachTracks gives every detection an identity and drops the ones the tracker
+// has only seen once. The returned slice keeps the order of the input.
+func (a *lensAI) attachTracks(dets []ai.Detection, now time.Time) []ai.Detection {
+	if len(dets) == 0 {
+		a.tracker.Update(nil, now)
+		return nil
+	}
+	ins := make([]track.Det, len(dets))
+	for i, d := range dets {
+		ins[i] = track.Det{
+			Class: d.Class,
+			Score: d.Score,
+			Box:   track.Box{X: d.Box.X, Y: d.Box.Y, W: d.Box.W, H: d.Box.H},
+		}
+	}
+	tracks := a.tracker.Update(ins, now)
+	kept := dets[:0]
+	for i, d := range dets {
+		t := tracks[i]
+		if t == nil || !t.Confirmed(aiTrackConfirmHits) {
+			a.droppedTransient.Add(1)
+			continue
+		}
+		d.TrackID = t.ID
+		kept = append(kept, d)
+	}
+	return kept
 }
 
 func (r *Runtime) recordAIEvent(a *lensAI, f decode.Frame, dets []ai.Detection) {
@@ -547,6 +602,7 @@ func (r *Runtime) AIStatus() AIStatus {
 				DroppedStill:  a.droppedStill.Load(),
 				DroppedStatic: a.droppedStatic.Load(),
 				SkippedStill:  a.skippedStill.Load(),
+				DroppedTransient: a.droppedTransient.Load(),
 			})
 		}
 	}
