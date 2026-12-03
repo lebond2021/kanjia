@@ -1,5 +1,5 @@
-// views/settings.js — nine sections: storage, motion (global + per lens, 8x8
-// exclude zones), AI (classes, self-test), streaming/HLS, RTSP, notifications,
+// views/settings.js — nine sections: storage, motion (global + per lens, 16x16
+// detection grid, 8x8 exclude zones), AI (classes, self-test), streaming/HLS, RTSP, notifications,
 //小米凭据, account and about.
 //
 // Every section saves with PUT /api/settings (partial update: only the fields it
@@ -322,7 +322,7 @@ export async function render(root) {
       <div class="card">
         <h3>实时运动量 <span class="sub">每秒刷新，用来判断「没事件」是画面没动还是检测坏了</span></h3>
         <div class="table-wrap"><table><thead><tr><th>镜头</th><th>最近分数</th><th>变化格数</th><th>累计帧</th><th>最近触发</th></tr></thead><tbody id="mvBody"><tr><td colspan="5" class="dim">读取中…</td></tr></tbody></table></div>
-        <p class="field-help mt-2">分数 = 变化格子占未屏蔽格子的比例；变化格数 ≥ 阈值×64 才会触发。站到镜头前走动一下，这里的数字应该立刻跳起来。</p>
+        <p class="field-help mt-2">分数 = 变化格子占未屏蔽格子的比例；变化格数 ≥ 阈值×256 才会触发。站到镜头前走动一下，这里的数字应该立刻跳起来。</p>
       </div>
 
       <div class="spacer"></div>
