@@ -207,7 +207,7 @@ func (r *Runtime) decodeOptions() decode.Options {
 
 // startMotion builds a decoder + detector for one lens. The caller owns the
 // returned value and must stop it through stopMotion.
-func (r *Runtime) startMotion(lens string, withAI, enableMotion bool, mask uint64, ov LensOverrides) *lensMotion {
+func (r *Runtime) startMotion(lens string, withAI, enableMotion bool, mask uint64, ov LensOverrides, settings string) *lensMotion {
 	m := &lensMotion{
 		lens: lens,
 		ext:  decode.New(r.decodeOptions()),
@@ -225,6 +225,8 @@ func (r *Runtime) startMotion(lens string, withAI, enableMotion bool, mask uint6
 		// The AI gate needs the live exclusion mask, including zones saved
 		// after this pipeline started.
 		m.ai.maskFn = m.det.Mask
+		// Region rules live in the same settings blob as the exclusion zones.
+		m.ai.SetRules(settings)
 	}
 	m.ext.Start(r.ctx)
 	r.wg.Add(1)
@@ -283,7 +285,7 @@ func (r *Runtime) SetLensDetection(ctx context.Context, lensID string, motion, a
 		r.log.Info("detection pipeline stopped", "lens", lensID)
 		return
 	}
-	m := r.startMotion(lensID, withAI, motion, maskOf(ov.Exclude), ov)
+	m := r.startMotion(lensID, withAI, motion, maskOf(ov.Exclude), ov, settings)
 
 	r.mu.Lock()
 	if run.motions == nil {
@@ -396,6 +398,9 @@ func (r *Runtime) SetLensOverrides(lensID, settings string) {
 			m.det.SetMask(mask)
 			m.det.SetThreshold(cfg.Threshold)
 			m.det.SetCooldown(cfg.Cooldown)
+			if m.ai != nil {
+				m.ai.SetRules(settings)
+			}
 			return
 		}
 	}

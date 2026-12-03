@@ -16,7 +16,7 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 | 实时 | 多路 MSE 直播（默认 720p H.264，1.2 Mbps）、HLS、RTSP（TCP interleaved）、原画 HEVC 直通 |
 | 回放 | 时间轴 + 段列表 + 检测索引（5 分钟分桶密度条，按类型筛，`n`/`p` 跳上一条）；区间无损导出 |
 | 事件 | 运动 / person / vehicle / pet 事件、带框缩略图、pre/post 切片、批量删除、已处理标记 |
-| 检测 | 运动与 AI 各自「镜头 → 相机 → 全局」三层三态开关；16×16 检测网格 + 8×8 排除区（在真实画面上涂选）；固定目标抑制；运动门控；按类型阈值；目标跟踪（每个对象一个 `track_id`，只上报连续两帧都存在的目标） |
+| 检测 | 运动与 AI 各自「镜头 → 相机 → 全局」三层三态开关；16×16 检测网格 + 8×8 排除区（在真实画面上涂选）；固定目标抑制；运动门控；按类型阈值；目标跟踪（每个对象一个 `track_id`，只上报连续两帧都存在的目标）；兴趣区 / 越线 / 停留三类区域规则 |
 | 人脸 | 人物库、从已识别的候选脸里挑选录入、按人通知、试照片识别；模型与特征都只在本机 |
 | 通知 | MQTT / Webhook / 邮件，按类型、分数、静默时段、冷却、指定人过滤；手机推送 ntfy / Telegram |
 | 告警 | 相机离线、录像中断、磁盘水位三条硬信号，折叠计数 + 确认 + 自动解除，不受事件过滤与静默时段限制 |
@@ -82,7 +82,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 认证：`POST /api/auth/login|logout|password`、`GET /api/auth/status`、`GET /api/auth/totp`、`POST /api/auth/totp/setup|enable|disable`、`GET /api/auth/sessions`、`DELETE /api/auth/sessions/{id}`、`GET /api/health`、`GET /api/version`。
 
-相机与镜头：`GET|POST /api/cameras`、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`。
+相机与镜头：`GET|POST /api/cameras`、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
 
 录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`、`GET /api/export/plan`、`GET /api/export`。
 
@@ -149,6 +149,27 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 同一事件同一张裁剪只入库一次（`face_candidates(event_id, thumb_path)` 唯一索引）。被挡掉的候选会写日志 `face: candidate rejected … why=low_score|too_small|no_person|too_dark`，所以「没有候选」能分清是没检出脸还是被规则挡了。
 
 设置页「人脸识别 → 试一张照片」里还有**用当前画面试一次**：抓这个镜头此刻的一帧直接跑识别，不写入人物库，用来现场确认「现在这个位置、这个光线能不能认出人」。
+
+## 区域规则
+
+排除区回答「哪些地方不用管」，区域规则回答「哪些地方要专门管」。三类规则都画在同一张真实画面上（设置页「运动检测 → 区域规则」），保存后立刻生效，不用重启：
+
+| 类型 | 怎么画 | 触发 |
+|---|---|---|
+| 兴趣区 `include` | 拖矩形，可画多个 | 不是触发，是**过滤**：有任意兴趣区时，框中心不在任何区内的目标直接丢弃（计入 `dropped_outside`），不进事件、不进人脸 |
+| 越线 `line` | 点两下（起点、终点），可选方向 | 目标中心从线的一侧跨到另一侧时出一条事件；`in`/`out` 按叉积符号定向，`any` 两侧都算 |
+| 停留 `dwell` | 拖矩形，默认 20 秒 | 同一个 `track_id` 在区内连续待满 N 秒触发一次；离开后重新计时，不会每帧刷事件 |
+
+规则存在镜头的 `settings_json.rules` 里（最多 16 条），`PUT` 时会用和运行时同一套 `internal/rules` 校验，坏规则直接 400 而不是静默丢弃。事件类型是 `line` / `dwell`，`zones` 字段里带规则名、`track_id` 与说明（例如「停留 23 秒」），缩略图与切片和普通事件一样。
+
+```bash
+curl -s "$BASE/api/lenses/14e50f073c83a0d2%232/rules" -H "Authorization: Bearer $TOKEN"
+curl -s -X PUT "$BASE/api/lenses/14e50f073c83a0d2%232/rules" -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"rules":[{"id":"gate","kind":"line","name":"院门","line":[0.1,0.6,0.9,0.6],"direction":"in"}]}'
+```
+
+注意 `#` 在镜头 id 里，拼 URL 时必须转义成 `%23`。
 
 ## 运行告警
 

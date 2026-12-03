@@ -10,6 +10,7 @@ import (
 	"image/jpeg"
 	"math"
 	"os"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -17,6 +18,7 @@ import (
 	"kanjia/internal/decode"
 	"kanjia/internal/face"
 	"kanjia/internal/motion"
+	"kanjia/internal/rules"
 	"kanjia/internal/store"
 	"kanjia/internal/track"
 )
@@ -139,6 +141,14 @@ type lensAI struct {
 	// before a detection may become an event, which is what removes the
 	// single-frame false positives the score threshold cannot catch.
 	tracker *track.Tracker
+
+	// rules holds the region rules of this lens (interest area, line crossing,
+	// dwell). It is replaced wholesale when the settings change.
+	ruleMu sync.RWMutex
+	eng    *rules.Engine
+	// droppedOutside counts detections rejected by the interest area, so an
+	// area drawn too small is visible instead of silently silencing the lens.
+	droppedOutside atomic.Int64
 
 	// maskFn returns the lens exclusion mask, so a detection sitting in an
 	// excluded zone can be dropped even when the edge of its box moved.
@@ -288,6 +298,9 @@ type AIStat struct {
 	// object is still there 500 ms later; a shadow or a compression artefact is
 	// not, and no score threshold can tell the difference.
 	DroppedTransient int64 `json:"dropped_transient"`
+	// DroppedOutside counts detections whose centre fell outside every interest
+	// area. A non-zero value with no events means the area is drawn too small.
+	DroppedOutside int64 `json:"dropped_outside"`
 }
 
 // AIStatus describes the shared detector.
@@ -429,9 +442,19 @@ func (r *Runtime) aiLoop(a *lensAI, interval time.Duration) {
 		// been seen in at least two frames through. A single-frame hit is a
 		// glitch far more often than it is an object: the detector fires on a
 		// shadow, the next frame has nothing there.
-		dets = a.attachTracks(dets, time.Now())
+		now := time.Now()
+		dets = a.attachTracks(dets, now)
+		// An interest area narrows the lens to what matters; without one every
+		// box the gates let through stays.
+		dets = a.applyInclude(dets)
 		if len(dets) == 0 {
 			continue
+		}
+		// Dwell and line rules run on the surviving tracks. They are separate
+		// events: an object can trigger a line crossing while the ordinary
+		// detection event is still being merged.
+		if trig := a.evalRules(dets, now); len(trig) > 0 {
+			r.recordRuleEvents(a, f, dets, trig)
 		}
 		best := dets[0].Score
 		for _, d := range dets[1:] {
@@ -444,6 +467,63 @@ func (r *Runtime) aiLoop(a *lensAI, interval time.Duration) {
 		a.events.Add(1)
 		r.recordAIEvent(a, f, dets)
 	}
+}
+
+// SetRules replaces the region rules of one lens. A blob that does not parse
+// keeps the previous rules: silently dropping them would turn a typo into
+// "everything passes", which is the opposite of what the user asked for.
+func (a *lensAI) SetRules(settings string) {
+	rs, err := rules.Parse(settings)
+	if err != nil {
+		if a.r != nil {
+			a.r.log.Warn("ai: lens rules ignored", "lens", a.lens, "err", err)
+		}
+		return
+	}
+	a.ruleMu.Lock()
+	a.eng = rules.New(rs)
+	a.ruleMu.Unlock()
+}
+
+func (a *lensAI) engine() *rules.Engine {
+	a.ruleMu.RLock()
+	defer a.ruleMu.RUnlock()
+	return a.eng
+}
+
+// applyInclude drops detections whose centre falls outside every interest area.
+func (a *lensAI) applyInclude(dets []ai.Detection) []ai.Detection {
+	eng := a.engine()
+	if eng == nil || !eng.Include() {
+		return dets
+	}
+	kept := dets[:0]
+	for _, d := range dets {
+		if eng.Allows(ai.Kind(d.Class), d.Box.X+d.Box.W/2, d.Box.Y+d.Box.H/2) {
+			kept = append(kept, d)
+			continue
+		}
+		a.droppedOutside.Add(1)
+	}
+	return kept
+}
+
+// evalRules feeds the confirmed tracks to the rule engine.
+func (a *lensAI) evalRules(dets []ai.Detection, now time.Time) []rules.Trigger {
+	eng := a.engine()
+	if eng == nil || eng.Len() == 0 {
+		return nil
+	}
+	views := make([]rules.Track, len(dets))
+	for i, d := range dets {
+		views[i] = rules.Track{
+			ID:    d.TrackID,
+			Class: ai.Kind(d.Class),
+			Cx:    d.Box.X + d.Box.W/2,
+			Cy:    d.Box.Y + d.Box.H/2,
+		}
+	}
+	return eng.Eval(views, now)
 }
 
 // aiTrackConfirmHits is how many frames an object has to appear in before it may
@@ -556,6 +636,64 @@ func (r *Runtime) recordAIEvent(a *lensAI, f decode.Frame, dets []ai.Detection) 
 	}
 }
 
+// recordRuleEvents stores one event per rule trigger. A dwell fires once per
+// stay and a crossing once per crossing, so there is no burst to merge — unlike
+// the per-frame detections, which share one open row.
+func (r *Runtime) recordRuleEvents(a *lensAI, f decode.Frame, dets []ai.Detection, trig []rules.Trigger) {
+	now := time.Now().UnixMilli()
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	for _, t := range trig {
+		hit := make([]ai.Detection, 0, len(dets))
+		for _, d := range dets {
+			if d.TrackID == t.TrackID {
+				hit = append(hit, d)
+			}
+		}
+		if len(hit) == 0 {
+			hit = dets
+		}
+		score := 0.0
+		hasPerson := false
+		for _, d := range hit {
+			if d.Score > score {
+				score = d.Score
+			}
+			if ai.Kind(d.Class) == "person" {
+				hasPerson = true
+			}
+		}
+		payload, _ := json.Marshal(hit)
+		ruleJSON, _ := json.Marshal(map[string]any{
+			"rule":     t.Rule,
+			"track_id": t.TrackID,
+			"detail":   t.Detail,
+		})
+		ev := store.Event{
+			LensID:     a.lens,
+			Type:       t.Rule.Kind,
+			Level:      1,
+			StartMS:    now - 1000,
+			EndMS:      now + 6000,
+			Score:      score,
+			HasPerson:  hasPerson,
+			Zones:      string(ruleJSON),
+			Detections: string(payload),
+			ThumbPath:  r.writeThumb(a.lens, f, hit),
+		}
+		id, err := r.st.InsertEvent(ctx, ev)
+		if err != nil {
+			r.log.Warn("rules: event insert failed", "lens", a.lens, "rule", t.Rule.ID, "err", err)
+			continue
+		}
+		ev.ID = id
+		r.log.Info("rule event", "lens", a.lens, "id", id, "rule", t.Rule.ID,
+			"kind", t.Rule.Kind, "track", t.TrackID, "detail", t.Detail)
+		r.notifyEvent(ev)
+		go r.cutClip(id, a.lens, now-1000, now+6000)
+	}
+}
+
 // AIStatus reports detector configuration and per-lens progress.
 func (r *Runtime) AIStatus() AIStatus {
 	libReady := fileExists(r.cfg.AI.RuntimeLib)
@@ -603,6 +741,7 @@ func (r *Runtime) AIStatus() AIStatus {
 				DroppedStatic: a.droppedStatic.Load(),
 				SkippedStill:  a.skippedStill.Load(),
 				DroppedTransient: a.droppedTransient.Load(),
+				DroppedOutside:   a.droppedOutside.Load(),
 			})
 		}
 	}

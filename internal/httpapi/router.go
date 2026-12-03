@@ -80,6 +80,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("PUT /api/lenses/{id}/zones", s.requireAuth(s.handlePutZones))
 	mux.HandleFunc("GET /api/lenses/{id}/settings", s.requireAuth(s.handleGetLensSettings))
 	mux.HandleFunc("PUT /api/lenses/{id}/settings", s.requireAuth(s.handlePutLensSettings))
+	mux.HandleFunc("GET /api/lenses/{id}/rules", s.requireAuth(s.handleGetLensRules))
+	mux.HandleFunc("PUT /api/lenses/{id}/rules", s.requireAuth(s.handlePutLensRules))
 	mux.HandleFunc("GET /api/ptz/{lens}", s.requireAuth(s.handlePTZCaps))
 	mux.HandleFunc("POST /api/ptz/{lens}", s.requireAuth(s.handlePTZ))
 

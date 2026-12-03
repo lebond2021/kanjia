@@ -74,7 +74,7 @@ export const esc = (s) => String(s ?? "").replace(/[&<>"']/g, (c) => ({ "&": "&a
 
 export const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-export const TYPE_LABEL = { person: "人", vehicle: "车", pet: "宠物", motion: "移动", object: "物体" };
-export const TYPE_COLOR = { person: "#f85149", vehicle: "#4493f8", pet: "#d29922", motion: "#a371f7", object: "#8b949e" };
+export const TYPE_LABEL = { person: "人", vehicle: "车", pet: "宠物", motion: "移动", object: "物体", line: "越线", dwell: "停留" };
+export const TYPE_COLOR = { person: "#f85149", vehicle: "#4493f8", pet: "#d29922", motion: "#a371f7", object: "#8b949e", line: "#38bdf8", dwell: "#fbbf24" };
 export const labelOf = (t) => TYPE_LABEL[t] || t;
 export const colorOf = (t) => TYPE_COLOR[t] || "#8b949e";

@@ -13,6 +13,8 @@ const TYPES = [
   { k: "vehicle", label: "车" },
   { k: "pet", label: "宠物" },
   { k: "motion", label: "移动" },
+  { k: "line", label: "越线" },
+  { k: "dwell", label: "停留" },
 ];
 
 export function render(root, query = {}) {

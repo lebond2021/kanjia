@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"time"
 
+	"kanjia/internal/rules"
 	"kanjia/internal/runtime"
 	"kanjia/internal/store"
 )
@@ -254,6 +255,88 @@ func (s *Server) handlePutZones(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.d.Store.Audit(r.Context(), "admin", "lens.zones", lens.ID, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "exclude": p.Exclude})
+}
+
+// rulesPayload is the region-rule set of one lens. The engine that consumes it
+// lives in internal/rules; the API only stores and validates.
+type rulesPayload struct {
+	Rules []rules.Rule `json:"rules"`
+}
+
+const maxLensRules = 16
+
+func (s *Server) handleGetLensRules(w http.ResponseWriter, r *http.Request) {
+	lens, err := s.d.Store.GetLens(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	rs, perr := rules.Parse(lens.Settings)
+	if perr != nil {
+		// Stored rules that no longer validate must not look like "no rules".
+		writeErr(w, &apiError{Status: http.StatusInternalServerError, Code: "invalid_rules",
+			Msg: "已保存的区域规则无法解析：" + perr.Error()})
+		return
+	}
+	if rs == nil {
+		rs = []rules.Rule{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"ok":         true,
+		"lens_id":    lens.ID,
+		"rules":      rs,
+		"count":      len(rs),
+		"kinds":      []string{rules.KindInclude, rules.KindLine, rules.KindDwell},
+		"directions": []string{"any", "in", "out"},
+	})
+}
+
+func (s *Server) handlePutLensRules(w http.ResponseWriter, r *http.Request) {
+	lens, err := s.d.Store.GetLens(r.Context(), r.PathValue("id"))
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	var p rulesPayload
+	if err := decodeJSON(w, r, &p); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if len(p.Rules) > maxLensRules {
+		writeErr(w, errBadRequest(fmt.Sprintf("最多 %d 条区域规则", maxLensRules)))
+		return
+	}
+	// Validate by round-tripping through the parser, so the API and the runtime
+	// engine agree on what a valid rule is.
+	raw, err := json.Marshal(p.Rules)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if _, perr := rules.Parse(`{"rules":` + string(raw) + `}`); perr != nil {
+		writeErr(w, errBadRequest("区域规则不合法："+perr.Error()))
+		return
+	}
+
+	blob := map[string]json.RawMessage{}
+	if lens.Settings != "" {
+		_ = json.Unmarshal([]byte(lens.Settings), &blob)
+	}
+	blob["rules"] = raw
+	merged, err := json.Marshal(blob)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	if err := s.d.Store.UpdateLensSettings(r.Context(), lens.ID, string(merged)); err != nil {
+		writeErr(w, err)
+		return
+	}
+	if s.d.Live != nil {
+		s.d.Live.SetLensOverrides(lens.ID, string(merged))
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "lens.rules", lens.ID, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "count": len(p.Rules), "rules": p.Rules})
 }
 
 // handleSeries returns an hourly (or custom bucket) event histogram.

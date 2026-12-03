@@ -157,6 +157,10 @@ func typeLabelCN(t string) string {
 		return "检测到宠物"
 	case "motion":
 		return "画面有移动"
+	case "line":
+		return "有目标越线"
+	case "dwell":
+		return "目标在区域内停留"
 	default:
 		return "新事件"
 	}

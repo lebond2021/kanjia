@@ -349,6 +349,32 @@ export async function render(root) {
 
       <div class="spacer"></div>
       <div class="card">
+        <h3>区域规则 <span class="sub">兴趣区 / 越线 / 停留，画在同一张真实画面上</span></h3>
+        <div class="row mb-2">
+          <select id="rLens">${list.map(({ cam, lens }) => `<option value="${esc(lens.id)}">${esc(cam.name)} · ${esc(lensName(lens.id))}</option>`).join("")}</select>
+          <button class="btn sm ghost" id="rGrab">重新抓帧</button>
+          <span class="grow"></span>
+          <button class="btn sm ghost" id="rModeInc">画兴趣区</button>
+          <button class="btn sm ghost" id="rModeDwell">画停留区</button>
+          <button class="btn sm ghost" id="rModeLine">画越线</button>
+          <select id="rDir" title="越线方向"><option value="any">任意方向</option><option value="in">进入</option><option value="out">离开</option></select>
+          <button class="btn sm ghost" id="rUndo">撤销</button>
+          <button class="btn sm primary" id="rSave">保存规则</button>
+        </div>
+        <div class="zone-stage" id="rStage">
+          <img id="rImg" alt="" draggable="false">
+          <canvas id="rCanvas" width="960" height="960"></canvas>
+          <div class="zone-empty" id="rEmpty">正在取当前画面…</div>
+        </div>
+        <div class="zone-hint" id="rHint">先点一种规则再画：兴趣区与停留区是拖矩形，越线是点两下（起点、终点）。有
+          兴趣区时，只有框中心落在区内的目标才会产生事件；停留区默认停 20 秒触发一次；越线按方向只报一次。</div>
+        <table class="tbl mt-2"><thead><tr><th>类型</th><th>名称</th><th>参数</th><th></th></tr></thead>
+          <tbody id="rBody"></tbody></table>
+        <div class="zone-hint faint" id="rInfo"></div>
+      </div>
+
+      <div class="spacer"></div>
+      <div class="card">
         <h3>每镜头覆盖 <span class="sub">镜头 → 相机 → 全局，就近优先；没设过就继承上一层</span></h3>
         <table class="tbl"><thead><tr><th>镜头</th><th>运动</th><th>AI</th><th>阈值</th><th>冷却</th><th>排除区</th><th></th></tr></thead>
         <tbody id="ovBody">${list.map(({ cam, lens }) => `<tr data-ov="${esc(lens.id)}">
@@ -528,6 +554,233 @@ export async function render(root) {
       } catch (e) { toast(e.message, "err"); }
     };
     loadZones();
+
+    // --- region rules: interest area, line crossing, dwell ---
+    // Same idea as the exclusion editor — draw on the real frame — but these
+    // rules decide what becomes an event instead of what is ignored.
+    const rImg = body.querySelector("#rImg");
+    const rCv = body.querySelector("#rCanvas");
+    const rCtx = rCv.getContext("2d");
+    const rEmpty = body.querySelector("#rEmpty");
+    const rInfo = body.querySelector("#rInfo");
+    const rBodyEl = body.querySelector("#rBody");
+    const rLens = body.querySelector("#rLens");
+    const rDir = body.querySelector("#rDir");
+    const KIND_CN = { include: "兴趣区", dwell: "停留", line: "越线" };
+    const KIND_LINE = { include: "rgba(74,222,128,0.95)", dwell: "rgba(251,191,36,0.95)", line: "rgba(56,189,248,0.95)" };
+    const KIND_FILL = { include: "rgba(74,222,128,0.20)", dwell: "rgba(251,191,36,0.20)" };
+    let rrules = [];
+    let rmode = "include";
+    let dragFrom = null, dragTo = null, lineFrom = null, hoverPt = null;
+
+    const rPoint = (e) => {
+      const r = rCv.getBoundingClientRect();
+      if (!r.width || !r.height) return null;
+      const x = (e.clientX - r.left) / r.width, y = (e.clientY - r.top) / r.height;
+      if (x < 0 || y < 0 || x > 1 || y > 1) return null;
+      return { x, y };
+    };
+    const ruleParams = (r) => {
+      if (r.kind === "line") {
+        const [x1, y1, x2, y2] = r.line;
+        const d = r.direction === "in" ? "进入" : r.direction === "out" ? "离开" : "任意";
+        return `${d} · (${x1.toFixed(2)},${y1.toFixed(2)})→(${x2.toFixed(2)},${y2.toFixed(2)})`;
+      }
+      const [x, y, w, h] = r.rect;
+      const base = `x ${x.toFixed(2)} y ${y.toFixed(2)} · ${w.toFixed(2)}×${h.toFixed(2)}`;
+      return r.kind === "dwell" ? `${base} · ${r.sec || 20} 秒` : base;
+    };
+
+    function drawRules() {
+      const w = rCv.width, h = rCv.height;
+      rCtx.clearRect(0, 0, w, h);
+      const box = (kind, x, y, rw, rh) => {
+        rCtx.strokeStyle = KIND_LINE[kind] || "#fff";
+        rCtx.fillStyle = KIND_FILL[kind] || "rgba(255,255,255,0.12)";
+        rCtx.lineWidth = Math.max(2, w / 320);
+        rCtx.fillRect(x * w, y * h, rw * w, rh * h);
+        rCtx.strokeRect(x * w, y * h, rw * w, rh * h);
+      };
+      rrules.forEach((r) => {
+        if (r.kind === "line") {
+          const [x1, y1, x2, y2] = r.line;
+          rCtx.strokeStyle = KIND_LINE.line;
+          rCtx.lineWidth = Math.max(2, w / 300);
+          rCtx.beginPath();
+          rCtx.moveTo(x1 * w, y1 * h);
+          rCtx.lineTo(x2 * w, y2 * h);
+          rCtx.stroke();
+          rCtx.fillStyle = KIND_LINE.line;
+          rCtx.beginPath();
+          rCtx.arc(x1 * w, y1 * h, Math.max(3, w / 90), 0, Math.PI * 2);
+          rCtx.fill();
+          return;
+        }
+        const [x, y, rw, rh] = r.rect;
+        box(r.kind, x, y, rw, rh);
+      });
+      if (dragFrom && dragTo && (rmode === "include" || rmode === "dwell")) {
+        const x = Math.min(dragFrom.x, dragTo.x), y = Math.min(dragFrom.y, dragTo.y);
+        const rw = Math.abs(dragTo.x - dragFrom.x), rh = Math.abs(dragTo.y - dragFrom.y);
+        box(rmode, x, y, rw, rh);
+      }
+      if (rmode === "line" && lineFrom && hoverPt) {
+        rCtx.strokeStyle = KIND_LINE.line;
+        rCtx.setLineDash([8, 6]);
+        rCtx.lineWidth = Math.max(2, w / 320);
+        rCtx.beginPath();
+        rCtx.moveTo(lineFrom.x * w, lineFrom.y * h);
+        rCtx.lineTo(hoverPt.x * w, hoverPt.y * h);
+        rCtx.stroke();
+        rCtx.setLineDash([]);
+      }
+    }
+
+    function renderRuleList() {
+      rBodyEl.innerHTML = rrules.length ? rrules.map((r, i) => `<tr>
+        <td>${KIND_CN[r.kind] || esc(r.kind)}</td>
+        <td>${esc(r.name || KIND_CN[r.kind] || "")}</td>
+        <td class="mono fs-12">${esc(ruleParams(r))}</td>
+        <td><button class="btn sm ghost" data-rdel="${i}">删除</button></td></tr>`).join("")
+        : `<tr><td colspan="4" class="dim">还没有规则。不画规则时，所有通过闸门的检测都会成为事件。</td></tr>`;
+      rBodyEl.querySelectorAll("[data-rdel]").forEach((b) => {
+        b.onclick = () => {
+          rrules.splice(Number(b.dataset.rdel), 1);
+          renderRuleList();
+          drawRules();
+        };
+      });
+      rInfo.textContent = rrules.length ? `共 ${rrules.length} 条规则 · 保存后立即生效` : "当前没有规则";
+    }
+
+    function sizeRuleCanvas() {
+      const w = rImg.naturalWidth || 960, h = rImg.naturalHeight || 960;
+      if (rCv.width !== w || rCv.height !== h) { rCv.width = w; rCv.height = h; }
+      drawRules();
+    }
+
+    function loadRuleShot() {
+      const id = rLens.value;
+      rEmpty.style.display = "block";
+      rEmpty.textContent = "正在取当前画面…";
+      rImg.onload = () => {
+        rEmpty.style.display = "none";
+        sizeRuleCanvas();
+      };
+      rImg.onerror = () => {
+        rEmpty.textContent = "取不到画面：这个镜头现在没有解码，先确认它的「检测」是开着的";
+        rImg.removeAttribute("src");
+        sizeRuleCanvas();
+      };
+      rImg.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&t=${Date.now()}`);
+    }
+
+    function setRuleMode(kind) {
+      rmode = rmode === kind ? null : kind;
+      dragFrom = dragTo = lineFrom = hoverPt = null;
+      [["#rModeInc", "include"], ["#rModeDwell", "dwell"], ["#rModeLine", "line"]].forEach(([sel, k]) => {
+        const b = body.querySelector(sel);
+        if (!b) return;
+        b.classList.toggle("primary", rmode === k);
+        b.classList.toggle("ghost", rmode !== k);
+      });
+      drawRules();
+    }
+    // Paint the initial state so the default mode is visible before any click.
+    [["#rModeInc", "include"], ["#rModeDwell", "dwell"], ["#rModeLine", "line"]].forEach(([sel, k]) => {
+      const b = body.querySelector(sel);
+      if (!b) return;
+      b.classList.toggle("primary", rmode === k);
+      b.classList.toggle("ghost", rmode !== k);
+    });
+    body.querySelector("#rModeInc").onclick = () => setRuleMode("include");
+    body.querySelector("#rModeDwell").onclick = () => setRuleMode("dwell");
+    body.querySelector("#rModeLine").onclick = () => setRuleMode("line");
+    body.querySelector("#rGrab").onclick = loadRuleShot;
+    body.querySelector("#rUndo").onclick = () => {
+      if (lineFrom) { lineFrom = null; hoverPt = null; drawRules(); return; }
+      if (rrules.length) { rrules.pop(); renderRuleList(); drawRules(); }
+    };
+
+    rCv.addEventListener("pointerdown", (e) => {
+      const p = rPoint(e);
+      if (!p) return;
+      if (!rmode) { toast("先选一种规则：兴趣区、停留区或越线", "warn"); return; }
+      if (rmode === "line") {
+        if (!lineFrom) { lineFrom = p; hoverPt = p; drawRules(); return; }
+        const dx = p.x - lineFrom.x, dy = p.y - lineFrom.y;
+        if (Math.hypot(dx, dy) < 0.03) { toast("线太短了，再点远一点", "warn"); return; }
+        rrules.push({
+          id: `line-${Date.now().toString(36)}`,
+          kind: "line",
+          name: "越线",
+          line: [lineFrom.x, lineFrom.y, p.x, p.y],
+          direction: rDir.value || "any",
+        });
+        lineFrom = null;
+        hoverPt = null;
+        renderRuleList();
+        drawRules();
+        return;
+      }
+      dragFrom = p;
+      dragTo = p;
+      try { rCv.setPointerCapture(e.pointerId); } catch { /* old browsers */ }
+      drawRules();
+      e.preventDefault();
+    });
+    rCv.addEventListener("pointermove", (e) => {
+      const p = rPoint(e);
+      if (!p) return;
+      hoverPt = p;
+      if (dragFrom) { dragTo = p; drawRules(); return; }
+      if (lineFrom) drawRules();
+    });
+    const endRuleDrag = (e) => {
+      if (!dragFrom) return;
+      const to = dragTo || dragFrom;
+      const x = Math.min(dragFrom.x, to.x), y = Math.min(dragFrom.y, to.y);
+      const w = Math.abs(to.x - dragFrom.x), h = Math.abs(to.y - dragFrom.y);
+      dragFrom = dragTo = null;
+      try { rCv.releasePointerCapture(e.pointerId); } catch { /* already released */ }
+      if (w < 0.03 || h < 0.03) { drawRules(); return; }
+      rrules.push({
+        id: `${rmode}-${Date.now().toString(36)}`,
+        kind: rmode,
+        name: KIND_CN[rmode] || rmode,
+        rect: [x, y, w, h],
+        ...(rmode === "dwell" ? { sec: 20 } : {}),
+      });
+      renderRuleList();
+      drawRules();
+    };
+    rCv.addEventListener("pointerup", endRuleDrag);
+    rCv.addEventListener("pointercancel", endRuleDrag);
+
+    async function loadRules() {
+      const id = rLens.value;
+      try {
+        const d = await api(`/api/lenses/${encodeURIComponent(id)}/rules`);
+        if (rLens.value !== id) return;
+        rrules = (d && d.rules) || [];
+        rInfo.textContent = rrules.length ? `共 ${rrules.length} 条规则 · 保存后立即生效` : "当前没有规则";
+      } catch (e) {
+        rInfo.textContent = e.message;
+      }
+      renderRuleList();
+      drawRules();
+      loadRuleShot();
+    }
+    rLens.onchange = loadRules;
+    body.querySelector("#rSave").onclick = async () => {
+      const id = rLens.value;
+      try {
+        const d = await api(`/api/lenses/${encodeURIComponent(id)}/rules`, { method: "PUT", body: { rules: rrules } });
+        rInfo.textContent = `已保存 ${d.count || 0} 条规则，立即生效`;
+        toast(rrules.length ? "区域规则已保存" : "已清空区域规则", "ok");
+      } catch (e) { toast(e.message, "err"); }
+    };
+    if (list.length) loadRules();
 
     // --- per-lens overrides ---
     const rows = body.querySelectorAll("[data-ov]");

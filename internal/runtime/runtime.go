@@ -348,6 +348,7 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 	var lensIDs []string
 	detect := make(map[string]bool, len(lenses))
 	overrides := make(map[string]LensOverrides, len(lenses))
+	rawSettings := make(map[string]string, len(lenses))
 	states := make(map[string]DetectionState, len(lenses))
 	camDet := ParseCameraDetection(c.Settings)
 	for _, l := range lenses {
@@ -362,6 +363,7 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 		r.rec.SetLens(l.ID, l.Record && l.Enabled)
 		ov := ParseLensOverrides(l.Settings)
 		overrides[l.ID] = ov
+		rawSettings[l.ID] = l.Settings
 		st := ResolveDetection(r.cfg.Motion.Enabled, r.cfg.AI.Enabled, camDet, ov)
 		states[l.ID] = st
 		// A lens can opt out of both detectors; that also frees its decoder. AI
@@ -418,7 +420,7 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 		ov := overrides[lensID]
 		st := states[lensID]
 		withAI := r.aiDet != nil && st.AI
-		m := r.startMotion(lensID, withAI, st.Motion, maskOf(ov.Exclude), ov)
+		m := r.startMotion(lensID, withAI, st.Motion, maskOf(ov.Exclude), ov, rawSettings[lensID])
 		run.motions[lensID] = m
 		if m.ai != nil {
 			run.ais[lensID] = m.ai
