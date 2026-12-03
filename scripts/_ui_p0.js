@@ -52,6 +52,18 @@ async function main() {
       return r.result?.result?.value;
     };
 
+    // The settings view paints its nav immediately, but boot has to finish the
+    // auth check first. Poll instead of guessing a sleep: a cold Chrome plus a
+    // busy server can take a few seconds.
+    const waitSel = async (sel, tries = 60) => {
+      for (let i = 0; i < tries; i++) {
+        if (await evalJS(`!!document.querySelector(${JSON.stringify(sel)})`)) return true;
+        await sleep(250);
+      }
+      return false;
+    };
+
+
     await send("Page.enable");
     await send("Runtime.enable");
     await send("Page.navigate", { url: `${BASE}/` });

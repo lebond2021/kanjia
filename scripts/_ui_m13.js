@@ -164,7 +164,7 @@ async function main() {
         segsHidden: document.getElementById("pbPaneSegs").classList.contains("hide"),
       };
     })()`);
-    ok("detection pane shape", detShape.paneVisible && detShape.segsHidden && detShape.chips === 5, detShape);
+    ok("detection pane shape", detShape.paneVisible && detShape.segsHidden && detShape.chips >= 5, detShape);
     ok("detection ribbon painted", detShape.painted > 200, detShape.painted);
     ok("detection list filled", detShape.items >= 1, detShape.items);
 

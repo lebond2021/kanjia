@@ -1,0 +1,22 @@
+{
+  "name": "看家 kanjia",
+  "short_name": "看家",
+  "description": "自建小米摄像头 NVR：实时、回放、事件与检测都在本机。",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#0b0e13",
+  "theme_color": "#0b0e13",
+  "icons": [
+    { "src": "/icon-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/icon-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ],
+  "shortcuts": [
+    { "name": "实时", "url": "/#/live" },
+    { "name": "事件", "url": "/#/events" },
+    { "name": "多镜头", "url": "/#/sync" }
+  ]
+}

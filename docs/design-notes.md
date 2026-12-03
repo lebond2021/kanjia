@@ -339,3 +339,32 @@ README 只留“怎么用”；这里保留每个里程碑为什么这么做、�
 
 验收：`scripts/_ui_search.js`（13 项：搜索、切片筛选、人名 chip、计数、空态、复原）、`scripts/_ui_sync.js`（12 项：三路 pane、时间轴像素、时钟按秒前进、暂停后不动、点击跳转、无异常），截图 `runs/sync/sync-view.png`。
 
+## 手机外壳与 PWA（P1，2026-12-03）
+
+**为什么不是单独的移动端页面。** 这套 UI 的每一块（事件、回放、设置）在手机上都要用，做一套「移动版」等于把 15 个视图再写一遍。所以只在 720px 以下改布局：导航从顶部条变成底部 7 格，卡片两列，弹窗按 `100dvh` 收口。
+
+**`backdrop-filter` 会把 `position:fixed` 钉在页头里。** 底部导航第一版写完后 `getBoundingClientRect().bottom` 是 784——它确实 `fixed` 了，但父级 `.topbar` 上有 `backdrop-filter: blur(12px)`，带滤镜的元素会成为 `position:fixed` 的包含块，于是「贴底」变成了「贴在页头底部」。修法是在 720px 媒体查询里把 `.topbar` 的 `backdrop-filter` 置 `none` 并给一个不透明背景。这个坑没有报错，只有量 `bottom` 才能发现。
+
+**Service Worker 不缓存任何流。** `/api/`、`/media/`、`/live/`、`/hls/`、`/ws`、`/preview` 全部直接放行。缓存一个「正在播放」的分片，用户看到的是几秒前的画面却以为在直播——比白屏更难排查。离线能力只给应用外壳：导航 network-first，断网回缓存的 `/`，再退 `offline.html`。
+
+**缓存名带版本。** `sw.js?v=` 的版本来自页面构建，`SHELL`/`RUNTIME` 两个缓存都带版本后缀，activate 时删掉所有旧 `kanjia-*` 缓存。否则改完前端，手机上永远跑第一次安装的那份。
+
+**安装需要 HTTPS。** Service Worker 只在安全上下文注册，`http://192.168.x.x:8600` 下页面正常但注册会抛 `SecurityError`（脚本里 `.catch()` 静默）。要装到桌面就用 Caddy/Nginx 加一层 TLS，反代到 `127.0.0.1:8600`。
+
+验收：`scripts/_ui_mobile.js`（16 项：manifest 与三个图标、standalone、`start_url`、离线页与 `sw.js`、`sw` 文本包含 `/api/`、7 个 tab、`position:fixed` 且 `bottom=0`、内容让位 72px、事件网格两列、卡片渲染、注册安全降级、无页面错误），截图 `runs/mobile/events-phone.png`。
+
+## 登录成功却立刻 401（2026-12-03）
+
+**症状。** `POST /api/auth/login` 返回 200 和一个 43 字符 token，紧接着用这个 token 请求 `/api/cameras`，随机一半概率回 `401 invalid or expired token`；同一个 token 对 `/api/settings` 200、对 `/api/ai/status` 401，间隔不到一秒。浏览器里表现为「登录成功 → 立刻被踢回登录页」，所有依赖登录态的 UI 验收脚本连锁失败。
+
+**先排掉的三件事。** ①不是过期：`expires_ms` 是 `created_at + 30 天`，行还在。②不是哈希不匹配：`hash` 列是 32 字节 blob，`hex(hash)` 与 `sha256(token)` 逐字节相同。③不是多进程抢库：`/proc/<pid>/fd` 只有一份 `kanjia.db` + `-wal`，`docker ps` 只有一个容器。
+
+**根因一：读连接池停在旧快照。** WAL 下每条连接有自己的读视图。池里某条连接如果还停在 token 提交之前的快照，`SELECT … FROM tokens WHERE hash = ?` 就是 `sql.ErrNoRows`，于是 `FindToken` 返回 `ErrNotFound`，上层判成「无效凭据」。命中哪条连接是随机的，所以同一 token 一会儿 200 一会儿 401——这个「随机」正是排查时最误导人的地方。修法：`FindToken` 先查读池，未命中再用**写连接**复核一次（`s.wdb` 单连接，永远看得见自己的提交）。代价是无效 token 多一次索引查询，可以忽略。
+
+**根因二：裁剪会删掉刚签发的 token。** `TrimTokens` 按 `created_at DESC LIMIT 20` 保留最近 20 个会话。连续登录时多条 token 落在同一毫秒，排序不确定，刚插入的那条可能被自己触发的裁剪删掉。修法：`ORDER BY created_at DESC, rowid DESC`，用插入顺序兜底；测试 `TestTrimTokensBreaksCreatedAtTies` 用 25 条同 `created_at` 的会话断言最新一条必须留下。
+
+**别把旧标签页的错误当成新会话失效。** `api.js` 的 401 分支只清「失败请求所带的 token == 当前 localStorage 的 token」时的会话。否则一个几小时前的标签页发出过期请求，会把刚登录的新会话一起踢掉。
+
+验收：`scripts/_session_check.py`（9 项：连续 30 次登录拿到 30 个不同 token、最近 5 个都能访问、最旧 10 个被裁掉、裁剪后再登录仍可用），以及宿主上 10 轮「登录 → 立刻请求」全部 200。
+
+

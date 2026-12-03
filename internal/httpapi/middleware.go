@@ -150,6 +150,7 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			var err error
 			p, err = s.d.Auth.Validate(r.Context(), secret)
 			if err != nil {
+				s.d.Log.Warn("auth: validate failed", "path", r.URL.Path, "err", err)
 				writeErr(w, errUnauthorized("invalid or expired token"))
 				return
 			}

@@ -128,6 +128,25 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 回放用的 `?from=` 转码流是「从请求的偏移处重新起算」的，所以同步时每一路都按当前时钟重新请求，而不是在同一个流里拖 seek——这是多路能对齐的关键。
 
+## 手机与 PWA
+
+窄屏（≤720px）会换成手机外壳：导航变成底部 7 格（带安全区内边距），事件列表两列，弹窗按 `100dvh` 收口。不需要单独打包 App。
+
+同时站点是一个可安装的 PWA：`manifest.webmanifest` + `sw.js`，装到桌面后全屏运行、有独立图标。
+
+- **安装条件**：浏览器只在安全上下文里允许注册 Service Worker——`https://` 或 `localhost`。用 `http://192.168.x.x:8600` 打开时页面照常工作，只是「添加到主屏幕」不会获得离线能力。
+- **离线缓存范围**：只缓存应用外壳（`/`、manifest、图标、`offline.html`）和静态资源。`/api/`、`/media/`、`/live/`、`/hls/`、`/ws`、`/metrics`、`/preview`、`/share` 一律不缓存——录像和直播是流，缓存它们只会让「看起来在播」变成新的故障。
+- **导航请求**走 network-first，断网时回缓存的外壳，再退到 `offline.html`；静态资源 stale-while-revalidate。
+- **升级**：`sw.js?v=` 里的版本号来自页面构建，缓存名带版本，activate 时删掉旧的 `kanjia-*` 缓存，不会出现「改了页面但手机还跑旧版」。
+
+最小反代（Caddy，自动 HTTPS）：
+
+```caddy
+kanjia.example.com {
+    reverse_proxy 127.0.0.1:8600
+}
+```
+
 ## 数据目录
 
 ```

@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"fmt"
 	"testing"
 )
 
@@ -50,5 +51,49 @@ func TestTrimTokensKeepsNewest(t *testing.T) {
 	}
 	if n, err := st.TrimTokens(ctx, "admin", "session", 0); err != nil || n != 0 {
 		t.Fatalf("keep=0 trimmed %d, want 0", n)
+	}
+}
+
+// TestTrimTokensBreaksCreatedAtTies covers the case that broke logins: several
+// sessions can share one millisecond (a script logs in twice, a browser opens
+// two tabs), and ORDER BY created_at alone then picks an arbitrary twenty. The
+// token that was just issued could be the one dropped, which looks exactly like
+// "invalid or expired token" on the very next request.
+func TestTrimTokensBreaksCreatedAtTies(t *testing.T) {
+	st := openTemp(t)
+	ctx := context.Background()
+
+	const same = int64(1700000000000)
+	for i := 0; i < 25; i++ {
+		tok := Token{
+			ID:        fmt.Sprintf("tie-%02d", i),
+			Kind:      "session",
+			Subject:   "admin",
+			Hash:      []byte{byte(i), 0x7f},
+			CreatedAt: same,
+		}
+		if err := st.InsertToken(ctx, tok); err != nil {
+			t.Fatalf("insert %d: %v", i, err)
+		}
+	}
+	if _, err := st.TrimTokens(ctx, "admin", "session", 20); err != nil {
+		t.Fatalf("trim: %v", err)
+	}
+	left, err := st.ListTokens(ctx, "admin", "session", 30)
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(left) != 20 {
+		t.Fatalf("kept %d, want 20", len(left))
+	}
+	seen := map[string]bool{}
+	for _, tk := range left {
+		seen[tk.ID] = true
+	}
+	if seen["tie-04"] {
+		t.Fatalf("oldest token survived the trim")
+	}
+	if !seen["tie-24"] {
+		t.Fatalf("the token that was just issued was trimmed away")
 	}
 }

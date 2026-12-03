@@ -67,6 +67,18 @@ async function main() {
       return out.result && out.result.value;
     };
 
+    // The settings view paints its nav immediately, but boot has to finish the
+    // auth check first. Poll instead of guessing a sleep: a cold Chrome plus a
+    // busy server can take a few seconds.
+    const waitSel = async (sel, tries = 60) => {
+      for (let i = 0; i < tries; i++) {
+        if (await evalJS(`!!document.querySelector(${JSON.stringify(sel)})`)) return true;
+        await sleep(250);
+      }
+      return false;
+    };
+
+
     await send("Page.enable");
     await send("Runtime.enable");
     await send("Emulation.setDeviceMetricsOverride", { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
@@ -80,7 +92,7 @@ async function main() {
       return "ok";
     })()`);
     await evalJS(`location.hash = "#/settings"; location.reload(); "go"`);
-    await sleep(2800);
+    await waitSel('#setNav [data-sec="motion"]');
     await evalJS(`document.querySelector('#setNav [data-sec="motion"]').click(); "clicked"`);
     await sleep(1200);
 
@@ -103,6 +115,7 @@ async function main() {
     check("reset zones for a clean start", !!resetLens, `lens=${resetLens}`);
     await evalJS(`document.querySelector('#setNav [data-sec="face"]').click(); "away"`);
     await sleep(400);
+    await waitSel('#setNav [data-sec="motion"]');
     await evalJS(`document.querySelector('#setNav [data-sec="motion"]').click(); "back"`);
     await sleep(1200);
 

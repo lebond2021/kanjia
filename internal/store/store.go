@@ -417,9 +417,27 @@ func (s *Store) InsertToken(ctx context.Context, t Token) error {
 }
 
 // FindToken looks a token up by its hash.
+//
+// The pooled read handle can, under WAL, sit on a snapshot taken before the
+// row was committed: a token issued microseconds ago then looks missing and the
+// caller is bounced with "invalid or expired". The write handle is a single
+// connection that always sees its own commits, so a miss on the pool is
+// re-checked there before we call the token invalid.
 func (s *Store) FindToken(ctx context.Context, hash []byte) (Token, error) {
+	t, err := s.findTokenOn(ctx, s.db, hash)
+	if errors.Is(err, ErrNotFound) {
+		return s.findTokenOn(ctx, s.wdb, hash)
+	}
+	return t, err
+}
+
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func (s *Store) findTokenOn(ctx context.Context, q queryer, hash []byte) (Token, error) {
 	var t Token
-	err := s.db.QueryRowContext(ctx,
+	err := q.QueryRowContext(ctx,
 		`SELECT id, kind, subject, hash, label, expires_ms, last_used_ms, created_at
 		 FROM tokens WHERE hash = ?`, hash).
 		Scan(&t.ID, &t.Kind, &t.Subject, &t.Hash, &t.Label, &t.ExpiresMs, &t.LastUsedMs, &t.CreatedAt)
@@ -489,7 +507,7 @@ func (s *Store) TrimTokens(ctx context.Context, subject, kind string, keep int) 
 	res, err := s.exec(ctx, `DELETE FROM tokens
 		WHERE subject = ? AND kind = ? AND id NOT IN (
 			SELECT id FROM tokens WHERE subject = ? AND kind = ?
-			ORDER BY created_at DESC LIMIT ?
+			ORDER BY created_at DESC, rowid DESC LIMIT ?
 		)`, subject, kind, subject, kind, keep)
 	if err != nil {
 		return 0, err

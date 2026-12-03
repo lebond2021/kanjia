@@ -137,4 +137,13 @@ route("/events", events.render);
 route("/cameras", cameras.render);
 route("/settings", settings.render);
 
+// Offline shell. Service workers only run in a secure context, so this is a
+// no-op on plain http://<lan-ip>; the app keeps working exactly as before and
+// the manifest simply stays inert until the instance sits behind TLS.
+if ("serviceWorker" in navigator) {
+  const tag = new URL(import.meta.url).searchParams.get("v") || "";
+  const url = "/sw.js" + (tag ? "?v=" + encodeURIComponent(tag) : "");
+  navigator.serviceWorker.register(url).catch(() => {});
+}
+
 boot();

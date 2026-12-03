@@ -650,6 +650,38 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   .btn.sm{min-height:34px}
 }
 
+/* ============================== 14. phone shell ============================== */
+/* Below 720px the top tab strip becomes a bottom bar: thumbs reach it, and the
+   header keeps only the brand, the connection dot and logout. Everything else
+   already collapses at 900/560, so this is purely about where the tabs live. */
+@media (max-width:720px){
+  .app{min-height:100dvh}
+  /* a filtered ancestor becomes the containing block for position:fixed, which
+     would park the bottom tab strip inside the header - so drop the blur here */
+  .topbar{gap:var(--sp-2);padding:var(--sp-2) var(--sp-3);
+    padding-top:calc(var(--sp-2) + env(safe-area-inset-top));
+    background:var(--surface-1);backdrop-filter:none;-webkit-backdrop-filter:none}
+  .brand{flex:1}
+  .tabs{position:fixed;left:0;right:0;bottom:0;z-index:40;display:grid;
+    grid-template-columns:repeat(7,minmax(0,1fr));gap:0;overflow:visible;
+    padding:4px 2px calc(4px + env(safe-area-inset-bottom));
+    background:var(--topbar-bg);backdrop-filter:blur(12px);border-top:1px solid var(--line);
+    -webkit-mask-image:none;mask-image:none}
+  .tabs a{flex-direction:column;justify-content:center;gap:2px;padding:6px 0;
+    border-radius:var(--r-sm);font-size:11px;line-height:1.1;min-height:46px}
+  .tabs a .ic{display:block;width:20px;height:20px;opacity:.8}
+  .tabs a.on{background:transparent;box-shadow:none;color:var(--text)}
+  .tabs a.on .ic{color:var(--ok)}
+  .tabs a span{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
+  .view{padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+  .toasts{bottom:calc(76px + env(safe-area-inset-bottom))}
+  #toasts{left:var(--sp-3);right:var(--sp-3)}
+  .modal-card{max-height:calc(100dvh - 32px)}
+  /* dialogs and the event detail panel are full-bleed on a phone */
+  .ev-detail{padding:var(--sp-3)}
+  .page-actions .btn{flex:1 1 auto}
+}
+
 /* ============================== 14. motion preferences ============================== */
 @media (prefers-reduced-motion:reduce){
   *,*:before,*:after{animation-duration:.001ms!important;animation-iteration-count:1!important;
