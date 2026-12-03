@@ -128,6 +128,24 @@ async function main() {
     await sleep(1500);
     check("clearing restores the list", (await cards()) > 0, await countText());
 
+    // A phrase is parsed into filters, and the page shows what it understood.
+    await evalJS(`(() => { const el = document.getElementById("evQ"); el.value = "\u8f66 \u4eca\u5929"; el.dispatchEvent(new Event("input")); return "typed"; })()`);
+    await sleep(1700);
+    const chips = (await evalJS(`(document.getElementById("evParsed").textContent || "").trim()`)).replace(/\s+/g, " ");
+    check("phrase shows what it understood", chips.indexOf("\u8f66") >= 0, `chips=${chips}`);
+    check("parsed row is visible", (await evalJS(`document.getElementById("evParsed").classList.contains("hide")`)) === false);
+    const c4 = await countText();
+    check("phrase keeps a real count", /^(\d+ \u6761|\d+ \/ \d+ \u6761)$/.test(c4), c4);
+
+    await evalJS(`(() => { const el = document.getElementById("evQ"); el.value = "\u6709\u5207\u7247"; el.dispatchEvent(new Event("input")); return "typed"; })()`);
+    await sleep(1700);
+    const clipChips = (await evalJS(`(document.getElementById("evParsed").textContent || "").trim()`)).replace(/\s+/g, " ");
+    check("clip word becomes a chip", clipChips.indexOf("\u5207\u7247") >= 0, clipChips);
+
+    await evalJS(`(() => { const el = document.getElementById("evQ"); el.value = ""; el.dispatchEvent(new Event("input")); return "cleared"; })()`);
+    await sleep(1500);
+    check("parsed row hides again", (await evalJS(`document.getElementById("evParsed").classList.contains("hide")`)) === true);
+
     check("no page errors", errors.length === 0, errors.join(" | "));
   } finally {
     try { ws && ws.close(); } catch (_) {}

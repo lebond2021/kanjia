@@ -6,7 +6,9 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"time"
 
+	"kanjia/internal/evsearch"
 	"kanjia/internal/store"
 )
 
@@ -40,7 +42,30 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 			f.PersonID = id
 		}
 	}
-	f.Query = strings.TrimSpace(q.Get("q"))
+	// The `q` box takes a short phrase, not just a substring: word-like pieces
+	// ("车", "昨天", "有切片") become filters, and whatever is left is matched
+	// against lens, person and rule names. Explicit query parameters always win
+	// over what the phrase implies.
+	phrase := strings.TrimSpace(q.Get("q"))
+	parsed := evsearch.Parse(phrase, time.Now())
+	if f.Type == "" && len(f.Types) == 0 && len(parsed.Types) > 0 {
+		f.Types = parsed.Types
+	}
+	if f.FromMS == 0 && parsed.FromMS > 0 {
+		f.FromMS = parsed.FromMS
+	}
+	if f.ToMS == 0 && parsed.ToMS > 0 {
+		f.ToMS = parsed.ToMS
+	}
+	if f.HasClip == nil && parsed.HasClip != nil {
+		f.HasClip = parsed.HasClip
+	}
+	f.Query = parsed.Text
+	if f.Query == "" && len(parsed.Types) == 0 && parsed.HasClip == nil && parsed.FromMS == 0 {
+		// Nothing recognisable and no leftover text: this is not a search, so
+		// do not let an empty Query drop into the name-matching SQL.
+		f.Query = ""
+	}
 	events, err := s.d.Store.ListEvents(r.Context(), f)
 	if err != nil {
 		writeErr(w, err)
@@ -66,7 +91,29 @@ func (s *Server) handleListEvents(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"events": events, "count": len(events), "total": total})
+	// Echo back how the phrase was understood so the UI can show the chips and
+	// nobody has to guess why a word narrowed the list.
+	types := parsed.Types
+	if types == nil {
+		types = []string{}
+	}
+	chips := parsed.Chips
+	if chips == nil {
+		chips = []string{}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"events": events,
+		"count":  len(events),
+		"total":  total,
+		"parsed": map[string]any{
+			"types": types,
+			"from":  parsed.FromMS,
+			"to":    parsed.ToMS,
+			"clip":  parsed.HasClip,
+			"text":  parsed.Text,
+			"chips": chips,
+		},
+	})
 }
 
 // handleEventStats aggregates the events table.

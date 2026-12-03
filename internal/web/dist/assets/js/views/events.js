@@ -66,7 +66,7 @@ export function render(root, query = {}) {
         ${TYPES.map((t) => `<button class="chip-btn ${t.k === state.type ? "on" : ""}" data-type="${t.k}">${t.label}</button>`).join("")}
       </div>
       <label class="toolbar-field grow"><span>搜索</span>
-        <input id="evQ" type="search" placeholder="人名 / 规则名 / 镜头名" autocomplete="off">
+        <input id="evQ" type="search" placeholder="车 昨天 / 人名 / 规则名" autocomplete="off">
       </label>
       <button class="chip-btn" id="evClip" title="只看已经生成切片的事件">有切片</button>
       <span class="chip-btn hide" id="evPersonChip" title="点击取消">
@@ -94,6 +94,8 @@ export function render(root, query = {}) {
         </select>
       </label>
     </div>
+
+    <div class="chips hide" id="evParsed" aria-live="polite"></div>
 
     <div class="card ev-density" id="evDensity">
       <div class="ev-den-head">
@@ -169,6 +171,7 @@ export function render(root, query = {}) {
       state.more = list.length === PAGE;
       state.total = typeof d.total === "number" ? d.total : state.items.length;
       renderGrid();
+      renderParsed(d.parsed);
       $("evCount").textContent = state.total === state.items.length
         ? `${state.total} 条`
         : `${state.items.length} / ${state.total} 条`;
@@ -178,6 +181,16 @@ export function render(root, query = {}) {
     } finally {
       state.loading = false;
     }
+  }
+
+  // Show what the phrase was understood as, so a word that narrowed the list
+  // is visible instead of mysterious.
+  function renderParsed(p) {
+    const box = $("evParsed");
+    if (!box) return;
+    const chips = (p && p.chips) || [];
+    box.innerHTML = chips.map((c) => `<span class="chip-btn on">${esc(c)}</span>`).join("");
+    box.classList.toggle("hide", chips.length === 0);
   }
 
   const skeleton = () => Array.from({ length: 8 }, () => `<div class="ev-card"><div class="skeleton" style="height:124px;border-radius:0"></div><div class="meta"><span class="skeleton" style="width:60%"></span></div></div>`).join("");
