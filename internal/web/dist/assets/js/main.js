@@ -8,6 +8,7 @@ import * as overview from "./views/overview.js";
 import * as live from "./views/live.js";
 import * as playback from "./views/playback.js";
 import * as events from "./views/events.js";
+import * as sync from "./views/sync.js";
 import * as cameras from "./views/cameras.js";
 import * as settings from "./views/settings.js";
 
@@ -131,6 +132,7 @@ $("logoutBtn").addEventListener("click", async () => {
 route("/overview", overview.render);
 route("/live", live.render);
 route("/playback", playback.render);
+route("/sync", sync.render);
 route("/events", events.render);
 route("/cameras", cameras.render);
 route("/settings", settings.render);

@@ -503,6 +503,16 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 .ev-face-btn:hover{color:var(--info)}
 .ev-rule{display:flex;align-items:center;gap:6px;padding:0 10px var(--sp-2) var(--sp-3);font-size:var(--fs-xs);color:var(--faint)}
 .ev-rule svg{width:12px;height:12px}
+.sync-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--sp-3);margin:var(--sp-3) 0}
+.sync-pane{position:relative;margin:0;background:var(--black);border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden}
+.sync-pane video{display:block;width:100%;aspect-ratio:16/9;background:#000;object-fit:contain}
+.sync-pane figcaption{display:flex;align-items:center;gap:var(--sp-2);padding:6px 10px;font-size:var(--fs-xs);color:var(--faint);border-top:1px solid var(--line)}
+.sync-pane figcaption b{color:var(--text);font-weight:500}
+.sync-pane .sync-off{position:absolute;inset:0;display:flex;align-items:center;justify-content:center;font-size:var(--fs-sm);color:var(--faint);background:#0b0f14}
+.sync-pane.off video{visibility:hidden}
+.sync-tl{padding:var(--sp-2) var(--sp-3)}
+.sync-tl canvas{display:block;width:100%;cursor:crosshair}
+
 #evPersonChip{gap:6px}
 #evPersonChip svg{width:12px;height:12px}
 .ev-detail{display:grid;grid-template-columns:minmax(0,1.6fr) minmax(0,1fr);gap:var(--sp-4);align-items:start}
