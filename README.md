@@ -51,6 +51,37 @@ Docker 方式只把二进制放进镜像，`data/`、`models/`、`lib/` 与 `con
 
 首次启动会在数据目录生成 `initial-admin.txt`（0600），日志里也打印一次初始口令；登录后请立刻改密并删掉该文件。
 
+## 接入摄像头（米家 / RTSP / ONVIF）
+
+三种来源共用同一套镜头模型：一个相机 → 若干通道（镜头），每个镜头有自己的录制、检测、排除区与区域规则。
+
+- **米家**：填设备 DID，走 MIoT 直连，不需要额外配置。
+- **RTSP**：任何能给出 RTSP 地址的摄像头（海康、大华、TP-Link、Frigate 转发，甚至本机回放服务）。地址里可以带用户名口令。
+- **ONVIF**：先在局域网里搜索，再向设备取流地址。
+
+添加时服务端会先用 ffprobe 探测一次，连不上就直接报错、不会写库：
+
+```bash
+curl -X POST http://HOST:8600/api/cameras \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"name":"门口","source":"rtsp","host":"rtsp://user:PW@192.168.1.64:554/stream1","quality":3}'
+# → 201 {"camera":{…},"stream":{"codec":"hevc","width":2560,"height":1440,"fps":25}}
+```
+
+ONVIF 设备先发现、再取流：
+
+```bash
+curl "http://HOST:8600/api/onvif/discover?timeout=3" -H "Authorization: Bearer $TOKEN"
+# → {"devices":[{"xaddr":"http://192.168.1.64/onvif/device_service","name":"…","hardware":"…"}]}
+
+curl -X POST http://HOST:8600/api/onvif/stream -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"xaddr":"http://192.168.1.64/onvif/device_service","username":"admin","password":"PW"}'
+# → {"uri":"rtsp://192.168.1.64:554/Streaming/Channels/101"}
+```
+
+RTSP 源不解码、不转码：`ffmpeg -c:v copy` 把原码流按访问单元切开，直接进录制与检测管线；H.264 与 H.265 都支持，参数集（SPS/PPS/VPS）随关键帧一起落盘。网页里「相机 → 添加相机 → 接入方式」选 RTSP 就能填地址，旁边的「搜索局域网 ONVIF 设备」会列出网段内的设备，点一下自动填好地址。
+
 ## 配置
 
 `<data_dir>/config.yaml`，也可用环境变量覆盖（`KANJIA_DATA_DIR`、`SEGMENT_SEC`、`RETAIN_DAYS` 等）。绝大多数项在设置页改，保存即生效：
@@ -82,7 +113,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 认证：`POST /api/auth/login|logout|password`、`GET /api/auth/status`、`GET /api/auth/totp`、`POST /api/auth/totp/setup|enable|disable`、`GET /api/auth/sessions`、`DELETE /api/auth/sessions/{id}`、`GET /api/health`、`GET /api/version`。
 
-相机与镜头：`GET|POST /api/cameras`、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
+相机与镜头：`GET|POST /api/cameras`（`source:"rtsp"` 走 RTSP 接入，返回探测到的 `stream`）、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`GET /api/onvif/discover`、`POST /api/onvif/stream`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
 
 录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`、`GET /api/export/plan`、`GET /api/export`。
 

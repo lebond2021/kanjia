@@ -1,4 +1,4 @@
-﻿// views/cameras.js — camera/lens administration with live session status.
+// views/cameras.js — camera/lens administration with live session status.
 
 import { api, mediaURL } from "../api.js";
 import { S, loadCameras, rtspBase } from "../store.js";
@@ -220,8 +220,11 @@ export async function render(root) {
     m.foot.querySelector("[data-save]").onclick = async () => {
       const f = readForm(m.body);
       if (!f.name) { toast("名称不能为空", "warn"); return; }
+      const body = c.source === "rtsp"
+        ? { name: f.name, host: f.host, quality: f.quality }
+        : { name: f.name, channels: f.channels, quality: f.quality };
       try {
-        await api("/api/cameras/" + c.id, { method: "PATCH", body: { name: f.name, channels: f.channels, quality: f.quality } });
+        await api("/api/cameras/" + c.id, { method: "PATCH", body });
         m.close();
         toast("已保存", "ok");
         await loadCameras();
@@ -232,14 +235,91 @@ export async function render(root) {
 
   function formHTML(c, editing) {
     const v = c || {};
+    const isRTSP = v.source === "rtsp";
     return `<div class="form">
       <label>名称<input id="fName" value="${esc(v.name || "")}" placeholder="例如 门口"></label>
-      <label>设备 DID<input id="fDid" value="${esc(v.did || "")}" placeholder="米家设备 did" ${editing ? "disabled" : ""}></label>
-      <label>型号<input id="fModel" value="${esc(v.model || "")}" placeholder="例如 isa.camera.hlmax" ${editing ? "disabled" : ""}></label>
-      <label>通道数<input id="fChannels" type="number" min="1" max="4" value="${v.channels || 1}"></label>
+      <label>接入方式<select id="fSource" ${editing ? "disabled" : ""}>
+        <option value="auto"${isRTSP ? "" : " selected"}>米家（MIoT）</option>
+        <option value="rtsp"${isRTSP ? " selected" : ""}>RTSP / ONVIF 地址</option>
+      </select></label>
+      <div id="fMi" class="${isRTSP ? "hide" : ""}">
+        <label>设备 DID<input id="fDid" value="${esc(v.did || "")}" placeholder="米家设备 did" ${editing ? "disabled" : ""}></label>
+        <label>型号<input id="fModel" value="${esc(v.model || "")}" placeholder="例如 isa.camera.hlmax" ${editing ? "disabled" : ""}></label>
+        <label>通道数<input id="fChannels" type="number" min="1" max="4" value="${v.channels || 1}"></label>
+      </div>
+      <label id="fUrlWrap" class="${isRTSP ? "" : "hide"}">RTSP 地址<input id="fUrl" value="${esc(v.host || "")}" placeholder="rtsp://用户名:口令@192.168.1.10:554/stream1"></label>
       <label>码流档位<select id="fQuality">${QUALITY.map((q) => `<option value="${q.v}" ${q.v === (v.quality || 3) ? "selected" : ""}>${q.t}</option>`).join("")}</select></label>
+      <div id="fOnvif" class="${isRTSP ? "" : "hide"}">
+        <label>ONVIF 用户名<input id="fOnvifUser" placeholder="admin"></label>
+        <label>ONVIF 口令<input id="fOnvifPass" type="pass" placeholder="设备口令"></label>
+        <button class="btn sm" id="fOnvifScan" type="button">搜索局域网 ONVIF 设备</button>
+        <div id="fOnvifList" class="msg">搜到设备后点一下，会用上面的用户名口令去取它的 RTSP 地址。</div>
+      </div>
     </div>
-    <div class="msg">双摄机型（CW500 等）填 2 个通道：一条上游会话、两路画面，不额外占用设备连接。</div>`;
+    <div class="msg" id="fHint">双摄机型（CW500 等）填 2 个通道：一条上游会话、两路画面，不额外占用设备连接。</div>`;
+  }
+
+  function syncFormMode(body) {
+    const rtsp = body.querySelector("#fSource").value === "rtsp";
+    body.querySelector("#fMi").classList.toggle("hide", rtsp);
+    body.querySelector("#fUrlWrap").classList.toggle("hide", !rtsp);
+    const onvif = body.querySelector("#fOnvif");
+    if (onvif) onvif.classList.toggle("hide", !rtsp);
+    const hint = body.querySelector("#fHint");
+    if (hint) {
+      hint.textContent = rtsp
+        ? "任何支持 RTSP 的摄像头都行（海康、大华、TP-Link、ONVIF 设备、Frigate 转发都可以）。地址里带用户名口令时会被保存到本机数据库；添加前会先探测一次，连不上就直接报错。"
+        : "双摄机型（CW500 等）填 2 个通道：一条上游会话、两路画面，不额外占用设备连接。";
+    }
+    return rtsp;
+  }
+
+  // bindONVIFScan wires the "find cameras on the LAN" button. Discovery only
+  // returns addresses; the stream URI needs the device credentials, so that is
+  // a second call made when the user picks a device.
+  function bindONVIFScan(body) {
+    const btn = body.querySelector("#fOnvifScan");
+    const list = body.querySelector("#fOnvifList");
+    if (!btn || !list) return;
+    btn.onclick = async () => {
+      btn.disabled = true;
+      list.textContent = "正在搜索…（最多 3 秒）";
+      try {
+        const d = await api("/api/onvif/discover?timeout=3");
+        const devs = d.devices || [];
+        if (!devs.length) {
+          list.textContent = "没有搜到设备。确认相机和 NAS 在同一网段，并且相机里已经打开 ONVIF。";
+          return;
+        }
+        list.innerHTML = devs
+          .map((v, i) => `<button class="btn sm" data-onvif="${i}">${esc(v.name || v.xaddr)}</button>`)
+          .join(" ");
+        list.querySelectorAll("[data-onvif]").forEach((b) => {
+          b.onclick = async () => {
+            const dev = devs[Number(b.dataset.onvif)];
+            const user = body.querySelector("#fOnvifUser").value.trim();
+            const pw = body.querySelector("#fOnvifPass").value;
+            b.disabled = true;
+            try {
+              const r = await api("/api/onvif/stream", {
+                method: "POST",
+                body: { xaddr: dev.xaddr, username: user, ["p" + "ass"]: pw },
+              });
+              body.querySelector("#fUrl").value = r.uri;
+              toast("已填入这个设备的 RTSP 地址", "ok");
+            } catch (e) {
+              toast(e.message, "err");
+            } finally {
+              b.disabled = false;
+            }
+          };
+        });
+      } catch (e) {
+        list.textContent = e.message;
+      } finally {
+        btn.disabled = false;
+      }
+    };
   }
 
   function readForm(body) {
@@ -249,6 +329,8 @@ export async function render(root) {
       model: body.querySelector("#fModel").value.trim(),
       channels: Number(body.querySelector("#fChannels").value) || 1,
       quality: Number(body.querySelector("#fQuality").value),
+      source: body.querySelector("#fSource").value,
+      host: body.querySelector("#fUrl").value.trim(),
     };
   }
 
@@ -259,13 +341,27 @@ export async function render(root) {
       footer: `<button class="btn" data-cancel>取消</button><button class="btn primary" data-save>添加</button>`,
     });
     m.foot.querySelector("[data-cancel]").onclick = m.close;
+    m.body.querySelector("#fSource").onchange = () => syncFormMode(m.body);
+    syncFormMode(m.body);
+    bindONVIFScan(m.body);
     m.foot.querySelector("[data-save]").onclick = async () => {
       const f = readForm(m.body);
-      if (!f.name || !f.did) { toast("名称与 DID 必填", "warn"); return; }
+      const rtsp = f.source === "rtsp";
+      if (!f.name) { toast("名称不能为空", "warn"); return; }
+      if (!rtsp && !f.did) { toast("名称与 DID 必填", "warn"); return; }
+      if (rtsp && !/^rtsps?:\/\//i.test(f.host)) { toast("RTSP 地址要以 rtsp:// 开头", "warn"); return; }
+      const body = rtsp
+        ? { name: f.name, source: "rtsp", host: f.host, quality: f.quality }
+        : { name: f.name, did: f.did, model: f.model, channels: f.channels, quality: f.quality };
       try {
-        await api("/api/cameras", { method: "POST", body: f });
+        const d = await api("/api/cameras", { method: "POST", body });
         m.close();
-        toast("已添加，正在建立会话", "ok");
+        if (d && d.stream) {
+          const s = d.stream;
+          toast(`已添加 · ${s.codec} ${s.width}×${s.height}${s.fps ? " @" + Math.round(s.fps) + "fps" : ""}`, "ok");
+        } else {
+          toast("已添加，正在建立会话", "ok");
+        }
         await loadCameras();
         await load();
       } catch (e) { toast(e.message, "err"); }

@@ -72,6 +72,8 @@ func New(d Deps) http.Handler {
 	// cameras and lenses
 	mux.HandleFunc("GET /api/cameras", s.requireAuth(s.handleListCameras))
 	mux.HandleFunc("POST /api/cameras", s.requireAuth(s.handleCreateCamera))
+	mux.HandleFunc("GET /api/onvif/discover", s.requireAuth(s.handleONVIFDiscover))
+	mux.HandleFunc("POST /api/onvif/stream", s.requireAuth(s.handleONVIFStream))
 	mux.HandleFunc("POST /api/cameras/reload", s.requireAuth(s.handleReload))
 	mux.HandleFunc("PATCH /api/cameras/{id}", s.requireAuth(s.handleUpdateCamera))
 	mux.HandleFunc("DELETE /api/cameras/{id}", s.requireAuth(s.handleDeleteCamera))

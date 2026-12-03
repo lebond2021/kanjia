@@ -9,6 +9,13 @@ import (
 	"time"
 )
 
+// Camera source kinds. "auto" is the default for Xiaomi bodies discovered over
+// the MIoT library; CameraSourceRTSP is a plain RTSP URL in Host.
+const (
+	CameraSourceAuto = "auto"
+	CameraSourceRTSP = "rtsp"
+)
+
 // Camera is one physical body. A dual-lens body carries two lenses but only one
 // upstream session.
 type Camera struct {

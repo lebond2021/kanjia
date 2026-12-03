@@ -24,6 +24,7 @@ import (
 	"kanjia/internal/mqttbridge"
 	"kanjia/internal/recorder"
 	"kanjia/internal/source/miotsource"
+	"kanjia/internal/source/rtspsource"
 	"kanjia/internal/store"
 	"kanjia/internal/xiaomi/miotspec"
 )
@@ -332,7 +333,9 @@ func (r *Runtime) Reload(ctx context.Context) error {
 }
 
 func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
-	if r.lib == nil {
+	// RTSP cameras bypass the MIoT library entirely; everything downstream
+	// (hub, recorder, motion, AI, events) only ever sees frames.
+	if c.Source != store.CameraSourceRTSP && r.lib == nil {
 		return errors.New("MIoT library not loaded")
 	}
 	lenses, err := r.st.ListLenses(ctx, c.ID)
@@ -384,7 +387,15 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 
 	// Every reconnect must build a fresh session: the hub closes the upstream it
 	// got, and a Source that has been closed cannot be reused.
-	newSource := func() *miotsource.Source {
+	newSource := func() hub.Upstream {
+		if c.Source == store.CameraSourceRTSP {
+			return rtspsource.New(rtspsource.Config{
+				URL:      c.Host,
+				Lens:     lensIDs[0],
+				Logger:   r.log,
+				OnStatus: r.setCameraStatus(c.ID),
+			})
+		}
 		return miotsource.New(miotsource.Config{
 			Lib:        r.lib,
 			DID:        c.DID,
@@ -394,15 +405,7 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 			Quality:    quality,
 			Audio:      audio,
 			LensPrefix: c.ID,
-			OnStatus: func(st int) {
-				r.log.Info("camera status", "camera", c.ID, "status", st)
-				r.mu.Lock()
-				if r.camStatus == nil {
-					r.camStatus = make(map[string]int)
-				}
-				r.camStatus[c.ID] = st
-				r.mu.Unlock()
-			},
+			OnStatus:   r.setCameraStatus(c.ID),
 		})
 	}
 
@@ -437,6 +440,21 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 	}()
 	r.log.Info("camera started", "camera", id, "did", c.DID, "channels", channels, "lenses", len(lensIDs))
 	return nil
+}
+
+// setCameraStatus returns a callback that records the connection state of one
+// camera. Both sources report the same codes: 4 while frames flow, 0 when the
+// session ends. Alerts treat anything but 4 as offline.
+func (r *Runtime) setCameraStatus(id string) func(int) {
+	return func(st int) {
+		r.log.Info("camera status", "camera", id, "status", st)
+		r.mu.Lock()
+		if r.camStatus == nil {
+			r.camStatus = make(map[string]int)
+		}
+		r.camStatus[id] = st
+		r.mu.Unlock()
+	}
 }
 
 func (r *Runtime) stopCamera(c *cameraRun) {

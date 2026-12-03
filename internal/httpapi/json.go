@@ -50,6 +50,12 @@ func errConflict(msg string) apiError {
 	return apiError{Status: http.StatusConflict, Code: "conflict", Msg: msg}
 }
 
+// errBadGateway reports a failure that came from something outside this
+// process: a camera, an ONVIF device, an upstream server.
+func errBadGateway(msg string) apiError {
+	return apiError{Status: http.StatusBadGateway, Code: "bad_gateway", Msg: msg}
+}
+
 // writeJSON writes v as JSON with the given status.
 func writeJSON(w http.ResponseWriter, status int, v any) {
 	w.Header().Set("Content-Type", "application/json; charset=utf-8")

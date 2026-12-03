@@ -17,6 +17,7 @@ import (
 	"kanjia/internal/hub"
 	"kanjia/internal/recorder"
 	"kanjia/internal/runtime"
+	"kanjia/internal/source/rtspsource"
 	"kanjia/internal/store"
 	"kanjia/internal/xiaomi/login"
 )
@@ -225,7 +226,33 @@ func (s *Server) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
-	if strings.TrimSpace(p.Name) == "" || strings.TrimSpace(p.DID) == "" {
+	if strings.TrimSpace(p.Name) == "" {
+		writeErr(w, errBadRequest("name is required"))
+		return
+	}
+	rtsp := p.Source == store.CameraSourceRTSP
+	var probe rtspsource.Info
+	if rtsp {
+		url := strings.TrimSpace(p.Host)
+		if !strings.HasPrefix(url, "rtsp://") && !strings.HasPrefix(url, "rtsps://") {
+			writeErr(w, errBadRequest("host must be an rtsp:// or rtsps:// URL"))
+			return
+		}
+		// Probing here is the difference between "added" and "added and works":
+		// a typo in the path or a wrong pass shows up now, with a reason,
+		// instead of an endless reconnect loop in the log.
+		ctx, cancel := context.WithTimeout(r.Context(), 15*time.Second)
+		info, err := rtspsource.Probe(ctx, "ffprobe", url)
+		cancel()
+		if err != nil {
+			writeErr(w, errBadRequest("cannot open this stream: "+err.Error()))
+			return
+		}
+		probe = info
+		p.Host = url
+		p.Channels = 1
+		p.DID = ""
+	} else if strings.TrimSpace(p.DID) == "" {
 		writeErr(w, errBadRequest("name and did are required"))
 		return
 	}
@@ -281,6 +308,20 @@ func (s *Server) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = s.d.Store.Audit(r.Context(), "admin", "camera.create", cam.ID+" "+cam.Name, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
 	s.reload(r.Context())
+	if rtsp {
+		// Hand back what the probe saw so the caller can confirm it is the
+		// stream it meant to add (wrong channel, wrong resolution).
+		writeJSON(w, http.StatusCreated, map[string]any{
+			"camera": cam,
+			"stream": map[string]any{
+				"codec":  probe.Codec.String(),
+				"width":  probe.Width,
+				"height": probe.Height,
+				"fps":    probe.FPS,
+			},
+		})
+		return
+	}
 	writeJSON(w, http.StatusCreated, cam)
 }
 
