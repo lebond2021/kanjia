@@ -58,8 +58,11 @@ type User struct {
 	// returned to the browser. TOTPEnabled gates the login prompt.
 	TOTPSecret  string `json:"-"`
 	TOTPEnabled bool   `json:"totp_enabled"`
-	CreatedAt   int64  `json:"created_at"`
-	UpdatedAt   int64  `json:"updated_at"`
+	// Role is "admin" or "viewer". Viewers may read everything but cannot
+	// change anything; the default keeps existing rows working.
+	Role      string `json:"role"`
+	CreatedAt int64  `json:"created_at"`
+	UpdatedAt int64  `json:"updated_at"`
 }
 
 // Token is a bearer credential (session, share link or rtsp login).
@@ -184,6 +187,7 @@ func (s *Store) migrate(ctx context.Context) error {
 	for _, c := range []struct{ table, column, ddl string }{
 		{"users", "totp_secret", `ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`},
 		{"users", "totp_enabled", `ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`},
+		{"users", "role", `ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'`},
 	} {
 		if err := ensureColumn(ctx, s.wdb, c.table, c.column, c.ddl); err != nil {
 			return err
@@ -245,11 +249,14 @@ func (s *Store) CreateUser(ctx context.Context, u User) error {
 		u.CreatedAt = now
 	}
 	u.UpdatedAt = now
+	if u.Role == "" {
+		u.Role = RoleAdmin
+	}
 	_, err := s.exec(ctx,
-		`INSERT INTO users(id, username, password_hash, must_change_password, totp_secret, totp_enabled, created_at, updated_at)
-		 VALUES (?,?,?,?,?,?,?,?)`,
+		`INSERT INTO users(id, username, password_hash, must_change_password, totp_secret, totp_enabled, role, created_at, updated_at)
+		 VALUES (?,?,?,?,?,?,?,?,?)`,
 		u.ID, u.Username, u.PasswordHash, boolToInt(u.MustChangePassword),
-		u.TOTPSecret, boolToInt(u.TOTPEnabled), u.CreatedAt, u.UpdatedAt)
+		u.TOTPSecret, boolToInt(u.TOTPEnabled), u.Role, u.CreatedAt, u.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("store: create user: %w", err)
 	}
@@ -261,9 +268,9 @@ func (s *Store) GetUserByName(ctx context.Context, name string) (User, error) {
 	var u User
 	var mustChange, totpOn int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, must_change_password, totp_secret, totp_enabled, created_at, updated_at
+		`SELECT id, username, password_hash, must_change_password, totp_secret, totp_enabled, role, created_at, updated_at
 		 FROM users WHERE username = ?`, name).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &mustChange, &u.TOTPSecret, &totpOn, &u.CreatedAt, &u.UpdatedAt)
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &mustChange, &u.TOTPSecret, &totpOn, &u.Role, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -296,6 +303,113 @@ func (s *Store) UpdatePassword(ctx context.Context, userID, hash string) error {
 		return fmt.Errorf("store: update password: %w", err)
 	}
 	return nil
+}
+
+// SetUserPassword replaces the hash and sets the change flag, for an admin
+// resetting someone else's account.
+func (s *Store) SetUserPassword(ctx context.Context, userID, hash string, mustChange bool) error {
+	_, err := s.exec(ctx,
+		`UPDATE users SET password_hash = ?, must_change_password = ?, updated_at = ? WHERE id = ?`,
+		hash, boolToInt(mustChange), time.Now().UnixMilli(), userID)
+	if err != nil {
+		return fmt.Errorf("store: set password: %w", err)
+	}
+	return nil
+}
+
+// Role names. A viewer reads everything and changes nothing; an admin does
+// both. Stored as text so an unknown value fails loudly at the API boundary
+// instead of silently becoming "admin" through an integer default.
+const (
+	RoleAdmin  = "admin"
+	RoleViewer = "viewer"
+)
+
+// ValidRole reports whether r is a role the API accepts.
+func ValidRole(r string) bool { return r == RoleAdmin || r == RoleViewer }
+
+// ListUsers returns every account, oldest first. Password hashes and TOTP
+// seeds are not selected, so the result is safe to hand to the browser.
+func (s *Store) ListUsers(ctx context.Context) ([]User, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, username, must_change_password, totp_enabled, role, created_at, updated_at
+		 FROM users ORDER BY created_at, id`)
+	if err != nil {
+		return nil, fmt.Errorf("store: list users: %w", err)
+	}
+	defer rows.Close()
+	var out []User
+	for rows.Next() {
+		var u User
+		var mustChange, totpOn int
+		if err := rows.Scan(&u.ID, &u.Username, &mustChange, &totpOn, &u.Role, &u.CreatedAt, &u.UpdatedAt); err != nil {
+			return nil, fmt.Errorf("store: scan user: %w", err)
+		}
+		u.MustChangePassword = mustChange != 0
+		u.TOTPEnabled = totpOn != 0
+		out = append(out, u)
+	}
+	return out, rows.Err()
+}
+
+// GetUserByID loads an account by id (no secrets).
+func (s *Store) GetUserByID(ctx context.Context, id string) (User, error) {
+	var u User
+	var mustChange, totpOn int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, username, must_change_password, totp_enabled, role, created_at, updated_at
+		 FROM users WHERE id = ?`, id).
+		Scan(&u.ID, &u.Username, &mustChange, &totpOn, &u.Role, &u.CreatedAt, &u.UpdatedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return u, ErrNotFound
+	}
+	if err != nil {
+		return u, fmt.Errorf("store: get user by id: %w", err)
+	}
+	u.MustChangePassword = mustChange != 0
+	u.TOTPEnabled = totpOn != 0
+	return u, nil
+}
+
+// SetUserRole changes an account's role.
+func (s *Store) SetUserRole(ctx context.Context, id, role string) error {
+	_, err := s.exec(ctx, `UPDATE users SET role = ?, updated_at = ? WHERE id = ?`,
+		role, time.Now().UnixMilli(), id)
+	if err != nil {
+		return fmt.Errorf("store: set role: %w", err)
+	}
+	return nil
+}
+
+// CountAdmins counts accounts that can still change things. Callers use it to
+// refuse demoting or deleting the last one.
+func (s *Store) CountAdmins(ctx context.Context) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(1) FROM users WHERE role = ?`, RoleAdmin).Scan(&n)
+	return n, err
+}
+
+// DeleteUser removes an account and the sessions it holds. The username is the
+// token subject, so leaving the tokens behind would keep a deleted user logged
+// in until they expired.
+func (s *Store) DeleteUser(ctx context.Context, id string) error {
+	u, err := s.GetUserByID(ctx, id)
+	if err != nil {
+		return err
+	}
+	return s.writeTx(ctx, "delete user", func(tx *sql.Tx) error {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM tokens WHERE subject = ?`, u.Username); err != nil {
+			return fmt.Errorf("store: delete user tokens: %w", err)
+		}
+		res, err := tx.ExecContext(ctx, `DELETE FROM users WHERE id = ?`, id)
+		if err != nil {
+			return fmt.Errorf("store: delete user: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n == 0 {
+			return ErrNotFound
+		}
+		return nil
+	})
 }
 
 // busyDelays is the backoff schedule for transient SQLITE_BUSY. WAL mode makes

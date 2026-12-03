@@ -55,6 +55,13 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/auth/totp/disable", s.requireAuth(s.handleTOTPDisable))
 	mux.HandleFunc("GET /api/auth/sessions", s.requireAuth(s.handleListSessions))
 	mux.HandleFunc("DELETE /api/auth/sessions/{id}", s.requireAuth(s.handleRevokeSession))
+
+	// Accounts. Listing and every change is admin-only; viewers hit read_only in
+	// requireAuth before reaching these.
+	mux.HandleFunc("GET /api/users", s.requireAuth(s.requireAdmin(s.handleListUsers)))
+	mux.HandleFunc("POST /api/users", s.requireAuth(s.requireAdmin(s.handleCreateUser)))
+	mux.HandleFunc("PATCH /api/users/{id}", s.requireAuth(s.requireAdmin(s.handlePatchUser)))
+	mux.HandleFunc("DELETE /api/users/{id}", s.requireAuth(s.requireAdmin(s.handleDeleteUser)))
 	mux.HandleFunc("GET /api/system/info", s.requireAuth(s.handleSystemInfo))
 
 	// Prometheus scraping. Authenticated on purpose: it exposes camera ids,

@@ -162,6 +162,15 @@ func (s *Server) requireAuth(next http.HandlerFunc) http.HandlerFunc {
 			})
 			return
 		}
+		// A viewer reads everything and changes nothing. Their own session and
+		// password stay writable, otherwise they could never fix a
+		// forced password change or log out.
+		if p.IsViewer() && !viewerPathAllowed(r) {
+			writeJSON(w, http.StatusForbidden, errorBody{
+				Error: "this account can only read", Code: "read_only",
+			})
+			return
+		}
 		next(w, r.WithContext(context.WithValue(r.Context(), ctxKeyPrincipal, p)))
 	}
 }

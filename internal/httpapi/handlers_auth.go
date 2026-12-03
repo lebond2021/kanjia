@@ -21,6 +21,7 @@ type loginResp struct {
 	Token              string `json:"token"`
 	Username           string `json:"username"`
 	MustChangePassword bool   `json:"must_change_password"`
+	Role               string `json:"role"`
 }
 
 type statusResp struct {
@@ -28,6 +29,9 @@ type statusResp struct {
 	Bootstrapped       bool   `json:"bootstrapped"`
 	Username           string `json:"username,omitempty"`
 	MustChangePassword bool   `json:"must_change_password"`
+	// Role lets the UI hide admin-only sections instead of showing buttons that
+	// answer 403.
+	Role string `json:"role,omitempty"`
 }
 
 type passwordReq struct {
@@ -45,6 +49,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		resp.Authenticated = true
 		resp.Username = p.Username
 		resp.MustChangePassword = p.MustChangePassword
+		resp.Role = p.Role
 	}
 	writeJSON(w, http.StatusOK, resp)
 }
@@ -95,6 +100,7 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		Token:              secret,
 		Username:           p.Username,
 		MustChangePassword: p.MustChangePassword,
+		Role:               p.Role,
 	})
 }
 

@@ -51,9 +51,15 @@ type Principal struct {
 	TokenID            string
 	Kind               string
 	MustChangePassword bool
+	// Role is "admin" or "viewer". Session callers get it from the users row;
+	// API keys are always admin and limited by Scopes instead.
+	Role string
 	// Scopes is only set for API-key callers ("read" or "write").
 	Scopes []string
 }
+
+// IsViewer reports whether the caller may only read.
+func (p Principal) IsViewer() bool { return p.Role == store.RoleViewer }
 
 // Service implements login, token issue/validation and password changes.
 type Service struct {
@@ -170,6 +176,7 @@ func (s *Service) Login(ctx context.Context, username, password, code, ip string
 		TokenID:            tok.ID,
 		Kind:               KindSession,
 		MustChangePassword: u.MustChangePassword,
+		Role:               u.Role,
 	}, nil
 }
 
@@ -194,10 +201,13 @@ func (s *Service) Validate(ctx context.Context, secret string) (Principal, error
 	if now-tok.LastUsedMs > touchEvery.Milliseconds() {
 		_ = s.st.TouchToken(ctx, tok.ID, now)
 	}
-	p := Principal{Username: tok.Subject, TokenID: tok.ID, Kind: tok.Kind}
+	p := Principal{Username: tok.Subject, TokenID: tok.ID, Kind: tok.Kind, Role: store.RoleAdmin}
 	if tok.Kind == KindSession {
 		if u, err := s.st.GetUserByName(ctx, tok.Subject); err == nil {
 			p.MustChangePassword = u.MustChangePassword
+			if u.Role != "" {
+				p.Role = u.Role
+			}
 		}
 	}
 	return p, nil

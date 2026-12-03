@@ -20,7 +20,7 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 | 人脸 | 人物库、从已识别的候选脸里挑选录入、按人通知、试照片识别；模型与特征都只在本机 |
 | 通知 | MQTT / Webhook / 邮件，按类型、分数、静默时段、冷却、指定人过滤；手机推送 ntfy / Telegram |
 | 告警 | 相机离线、录像中断、磁盘水位三条硬信号，折叠计数 + 确认 + 自动解除，不受事件过滤与静默时段限制 |
-| 安全 | 登录限流、两步验证（TOTP）、登录设备列表与单会话吊销、API 密钥与只读看板 |
+| 安全 | 登录限流、两步验证（TOTP）、多账号与只读角色、登录设备列表与单会话吊销、API 密钥与只读看板 |
 | 共享 | 免登录看板（只读、可换链、可停用/过期）、`kj_…` API 密钥（read/write scope） |
 | 运维 | 分时段计划、按类型保留、备份/恢复、诊断包（自动脱敏）、录像索引对账、切片补齐、存储巡检、`/metrics` 指标 |
 | 云台 | 预置位 / 校准 / 移动追踪（走 MIoT spec RPC；方向键未做） |
@@ -111,7 +111,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 ## 端点
 
-认证：`POST /api/auth/login|logout|password`、`GET /api/auth/status`、`GET /api/auth/totp`、`POST /api/auth/totp/setup|enable|disable`、`GET /api/auth/sessions`、`DELETE /api/auth/sessions/{id}`、`GET /api/health`、`GET /api/version`。
+认证：`POST /api/auth/login|logout|password`、`GET /api/auth/status`、`GET /api/auth/totp`、`POST /api/auth/totp/setup|enable|disable`、`GET /api/auth/sessions`、`DELETE /api/auth/sessions/{id}`、`GET|POST /api/users`、`PATCH|DELETE /api/users/{id}`、`GET /api/health`、`GET /api/version`。
 
 相机与镜头：`GET|POST /api/cameras`（`source:"rtsp"` 走 RTSP 接入，返回探测到的 `stream`）、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`GET /api/onvif/discover`、`POST /api/onvif/stream`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
 
@@ -273,6 +273,34 @@ curl -s -X POST "$BASE/api/alerts/12/ack" -H "Authorization: Bearer $TOKEN"
 登录时密码正确但账号开了两步验证，接口返回 `401 {"code":"totp_required"}`，页面会展开「动态验证码」输入框；码错了返回 `{"code":"totp_invalid"}`，都**不算**一次失败登录（真正输错密码才计入限流：5 次 / 10 分钟，锁 15 分钟）。验证码按 RFC 6238（SHA-1 / 30 秒 / 6 位）实现，接受前后各一个时间步的偏移。
 
 「登录设备」列出所有未过期会话（设备、登录时间、最近使用、当前会话标记），除当前会话外都能单独吊销；改密会一次性失效其它会话，每个账号最多保留 20 个会话（登录时自动裁掉最旧的）。
+
+## 账号与权限
+
+设置页「账号与安全 → 用户与权限」可以添加账号、改角色、重置别人的密码、删除账号。两个角色：
+
+| 角色 | 能做什么 |
+| --- | --- |
+| `admin` | 全部：改设置、加相机、删录像、管账号 |
+| `viewer` | 只能看：实时、回放、多镜头、事件、相机列表、系统信息；任何写操作返回 `403 {"code":"read_only"}` |
+
+几条规则，都是为了不把自己锁在门外：
+
+- **最后一个管理员不能降级或删除**（`409`）。要换管理员，先把另一个账号升成 `admin`。
+- **不能删除自己**（`409`），哪怕还有别的管理员。
+- 删除账号会**连带删掉它的所有会话**，已登录的浏览器下一个请求就是 `401`。
+- 新建账号和重置密码都要求对方**下次登录改密码**（`must_change_password`），管理员不必把长期口令交给别人。
+- 只读账号仍然可以退出登录、改自己的密码、开关自己的两步验证——否则强制改密时就没法自救。
+- 只读账号登录后，设置页不会显示「用户与权限」卡片（接口本来就 403，卡片直接隐藏，不给点不动的按钮）。
+
+```bash
+# 加一个只读账号
+curl -s -X POST "$BASE/api/users" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"username":"gran","password":"at-least-8-chars","role":"viewer"}'
+
+# 改成管理员
+curl -s -X PATCH "$BASE/api/users/<id>" -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"role":"admin"}'
+```
 
 ## 监控
 

@@ -1495,6 +1495,10 @@ export async function render(root) {
     <div class="card">
       <h3>登录设备</h3>
       <div id="ssBody"><div class="spin-row">读取中…</div></div>
+    </div>
+    <div class="card" id="usCard">
+      <h3>用户与权限</h3>
+      <div id="usBody"><div class="spin-row">读取中…</div></div>
     </div>`;
     saveBtn("#pSave", async () => {
       const oldP = body.querySelector("#pOld").value;
@@ -1599,6 +1603,100 @@ export async function render(root) {
       }
     }
     loadSessions();
+
+    // ---- users (admins only; a viewer gets 403 and the card stays hidden) ----
+    const ROLE_CN = { admin: "管理员", viewer: "只读" };
+    let usReset = "";       // id whose password is being reset
+    let usConfirmDel = "";  // id waiting for a second click
+    async function loadUsers() {
+      const card = body.querySelector("#usCard");
+      const box = body.querySelector("#usBody");
+      if (!box) return;
+      let d;
+      try {
+        d = await api("/api/users");
+      } catch (e) {
+        card.classList.add("hide");
+        return;
+      }
+      card.classList.remove("hide");
+      const rows = d.users || [];
+      const roles = d.roles || ["admin", "viewer"];
+      box.innerHTML = `<table class="tbl"><thead><tr><th>用户名</th><th>角色</th><th>两步验证</th><th>创建时间</th><th></th></tr></thead><tbody>
+          ${rows.map((u) => `<tr>
+            <td>${esc(u.username)}${u.username === d.me ? ` <span class="badge">我</span>` : ""}</td>
+            <td><select data-role="${esc(u.id)}">${roles.map((r) => `<option value="${esc(r)}"${r === u.role ? " selected" : ""}>${esc(ROLE_CN[r] || r)}</option>`).join("")}</select></td>
+            <td>${u.totp_enabled ? "已开启" : "—"}</td>
+            <td>${fmtDate(u.created_at)}</td>
+            <td class="right">
+              <button class="btn sm" data-reset="${esc(u.id)}">重置密码</button>
+              ${u.username === d.me ? "" : `<button class="btn sm" data-del="${esc(u.id)}">${usConfirmDel === u.id ? "确认删除" : "删除"}</button>`}
+            </td>
+          </tr>`).join("")}
+        </tbody></table>
+        ${usReset ? `<div class="set-grid mt-2">
+          <label class="set-field"><span>给 ${esc((rows.find((u) => u.id === usReset) || {}).username || "")} 设置新的初始密码（至少 8 位）</span><input id="usNewPass" type="password" autocomplete="new-password"></label>
+        </div>
+        <div class="row mt-2"><span class="msg grow">对方下次登录会被要求改密码。</span><button class="btn" id="usResetCancel">取消</button><button class="btn primary" id="usResetOk">保存</button></div>` : ""}
+        <div class="set-grid mt-2">
+          <label class="set-field"><span>用户名</span><input id="usName" placeholder="3-32 位字母数字，如 gran"></label>
+          <label class="set-field"><span>初始密码（至少 8 位）</span><input id="usPass" type="password" autocomplete="new-password"></label>
+          <label class="set-field"><span>角色</span><select id="usRole"><option value="viewer">只读（能看不能改）</option><option value="admin">管理员</option></select></label>
+        </div>
+        <div class="row mt-2"><span class="msg grow">只读账号能看实时、回放、事件，但改不了任何设置。新账号首次登录会被要求改密码。</span><button class="btn primary" id="usAdd">添加账号</button></div>`;
+
+      box.querySelectorAll("[data-role]").forEach((sel) => {
+        sel.onchange = async () => {
+          try {
+            await api("/api/users/" + encodeURIComponent(sel.dataset.role), { method: "PATCH", body: { role: sel.value } });
+            toast("角色已更新", "ok");
+            loadUsers();
+          } catch (e) {
+            toast(e.message, "err");
+            loadUsers();
+          }
+        };
+      });
+      box.querySelectorAll("[data-reset]").forEach((b) => {
+        b.onclick = () => { usReset = b.dataset.reset; usConfirmDel = ""; loadUsers(); };
+      });
+      box.querySelectorAll("[data-del]").forEach((b) => {
+        b.onclick = async () => {
+          const id = b.dataset.del;
+          if (usConfirmDel !== id) { usConfirmDel = id; loadUsers(); return; }
+          try {
+            await api("/api/users/" + encodeURIComponent(id), { method: "DELETE" });
+            toast("账号已删除", "ok");
+            usConfirmDel = "";
+            loadUsers();
+          } catch (e) { toast(e.message, "err"); }
+        };
+      });
+      const rc = box.querySelector("#usResetCancel");
+      if (rc) rc.onclick = () => { usReset = ""; loadUsers(); };
+      const ro = box.querySelector("#usResetOk");
+      if (ro) ro.onclick = async () => {
+        const v = box.querySelector("#usNewPass").value;
+        if (v.length < 8) { toast("初始密码至少 8 位", "warn"); return; }
+        try {
+          await api("/api/users/" + encodeURIComponent(usReset), { method: "PATCH", body: { password: v } });
+          toast("密码已重置", "ok");
+          usReset = "";
+          loadUsers();
+        } catch (e) { toast(e.message, "err"); }
+      };
+      box.querySelector("#usAdd").onclick = async () => {
+        const username = box.querySelector("#usName").value.trim();
+        const pass = box.querySelector("#usPass").value;
+        if (pass.length < 8) { toast("初始密码至少 8 位", "warn"); return; }
+        try {
+          await api("/api/users", { method: "POST", body: { username, password: pass, role: box.querySelector("#usRole").value } });
+          toast("账号已添加", "ok");
+          loadUsers();
+        } catch (e) { toast(e.message, "err"); }
+      };
+    }
+    loadUsers();
   }
 
   // ---------------- 9. about ----------------
