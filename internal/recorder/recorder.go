@@ -31,6 +31,32 @@ import (
 // enough).
 const Timescale = 90000
 
+// Recording modes. Continuous writes every frame that arrives; motion keeps
+// only the stretches around detected movement, taking its pre-roll from a
+// buffer that never touches the disk.
+const (
+	ModeContinuous = "continuous"
+	ModeMotion     = "motion"
+)
+
+// ValidMode reports whether mode names a known recording mode. The empty
+// string is valid and means "inherit".
+func ValidMode(mode string) bool {
+	switch mode {
+	case "", ModeContinuous, ModeMotion:
+		return true
+	}
+	return false
+}
+
+// NormalizeMode maps anything unknown onto continuous recording.
+func NormalizeMode(mode string) string {
+	if mode == ModeMotion {
+		return ModeMotion
+	}
+	return ModeContinuous
+}
+
 // SegmentInfo describes a finished segment.
 type SegmentInfo struct {
 	Lens      string  `json:"lens"`
@@ -57,6 +83,14 @@ type Options struct {
 	Logger    *slog.Logger
 	Now       func() time.Time
 	OnSegment func(SegmentInfo)
+
+	// Motion mode: how long the picture must stay quiet before the segment is
+	// closed, how much video is kept for pre-roll, and how many bytes that
+	// pre-roll buffer may hold. The keyframe that starts the buffer is always
+	// kept, so the pre-roll can be longer than Preroll.
+	MotionIdle time.Duration
+	Preroll    time.Duration
+	PrerollMax int64
 }
 
 func (o *Options) apply() {
@@ -65,6 +99,15 @@ func (o *Options) apply() {
 	}
 	if o.GapLimit <= 0 {
 		o.GapLimit = 15 * time.Second
+	}
+	if o.MotionIdle <= 0 {
+		o.MotionIdle = 20 * time.Second
+	}
+	if o.Preroll <= 0 {
+		o.Preroll = 6 * time.Second
+	}
+	if o.PrerollMax <= 0 {
+		o.PrerollMax = 16 << 20
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -81,6 +124,7 @@ type Manager struct {
 	mu      sync.Mutex
 	recs    map[string]*Recorder
 	enabled map[string]bool
+	modes   map[string]string
 	closed  bool
 }
 
@@ -88,7 +132,51 @@ type Manager struct {
 // explicitly disabled.
 func NewManager(opt Options) *Manager {
 	opt.apply()
-	return &Manager{opt: opt, recs: make(map[string]*Recorder), enabled: make(map[string]bool)}
+	return &Manager{
+		opt:     opt,
+		recs:    make(map[string]*Recorder),
+		enabled: make(map[string]bool),
+		modes:   make(map[string]string),
+	}
+}
+
+// SetLensMode switches a lens between continuous and motion recording. The open
+// segment is closed so the new mode starts on a clean boundary.
+func (m *Manager) SetLensMode(lens, mode string) {
+	mode = NormalizeMode(mode)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.modes[lens] == mode {
+		return
+	}
+	m.modes[lens] = mode
+	if r := m.recs[lens]; r != nil {
+		r.SetMode(mode)
+	}
+}
+
+// LensMode reports the configured mode of a lens.
+func (m *Manager) LensMode(lens string) string {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return NormalizeMode(m.modes[lens])
+}
+
+// NoteMotion tells the recorder of a lens that something moved. Motion mode
+// uses it to decide when a segment starts and when it may be closed.
+func (m *Manager) NoteMotion(lens string, at time.Time) {
+	m.mu.Lock()
+	r := m.recs[lens]
+	if r == nil && NormalizeMode(m.modes[lens]) == ModeMotion {
+		cam, idx := splitLens(lens)
+		r = NewRecorder(m.opt, lens, cam, idx)
+		r.mode = ModeMotion
+		m.recs[lens] = r
+	}
+	m.mu.Unlock()
+	if r != nil {
+		r.NoteMotion(at)
+	}
 }
 
 // SetLens enables or disables recording for a lens.
@@ -124,6 +212,7 @@ func (m *Manager) Write(f media.Frame) {
 	if r == nil {
 		cam, idx := splitLens(f.Lens)
 		r = NewRecorder(m.opt, f.Lens, cam, idx)
+		r.mode = NormalizeMode(m.modes[f.Lens])
 		m.recs[f.Lens] = r
 	}
 	m.mu.Unlock()
@@ -189,6 +278,8 @@ type RecorderStats struct {
 	Dropped    int64  `json:"dropped"`
 	LastError  string `json:"last_error,omitempty"`
 	WaitingKey bool   `json:"waiting_keyframe"`
+	Mode       string `json:"mode"`
+	Idle       int64  `json:"idle_frames"`
 }
 
 // Recorder writes the segments of a single lens. It is not safe for concurrent
@@ -204,6 +295,14 @@ type Recorder struct {
 	dropped  int64
 	lastErr  error
 	lastPTS  int64
+
+	// motion mode state
+	mode      string
+	armed     bool            // motion seen, waiting for the next frame to open
+	motionUS  int64           // last motion, microseconds
+	hold      []media.Frame   // pre-roll: frames since the last keyframe
+	holdBytes int64           //
+	idle      int64           // frames skipped while nothing moved
 }
 
 // NewRecorder creates a recorder for one lens.
@@ -214,8 +313,37 @@ func NewRecorder(opt Options, lens, cam, lensIdx string) *Recorder {
 // Lens returns the lens id.
 func (r *Recorder) Lens() string { return r.lens }
 
-// Write appends a frame, opening or rotating the segment as needed.
+// Write appends a frame, opening or rotating the segment as needed. In motion
+// mode frames that arrive while nothing moves only feed the pre-roll buffer.
 func (r *Recorder) Write(f media.Frame) error {
+	if r.seg != nil {
+		if gap := f.PTS - r.lastPTS; gap > r.opt.GapLimit.Microseconds() {
+			r.Close("gap")
+		}
+	}
+	if r.seg == nil && r.mode == ModeMotion {
+		if !r.armed {
+			r.buffer(f)
+			r.idle++
+			return nil
+		}
+		for _, held := range r.takeHold() {
+			if err := r.writeFrame(held); err != nil {
+				return err
+			}
+		}
+	}
+	if err := r.writeFrame(f); err != nil {
+		return err
+	}
+	if r.seg != nil && r.mode == ModeMotion && r.motionExpired(f.PTS) {
+		r.Close("idle")
+	}
+	return nil
+}
+
+// writeFrame is the continuous path: open on a keyframe, rotate on the target.
+func (r *Recorder) writeFrame(f media.Frame) error {
 	if r.seg != nil {
 		if gap := f.PTS - r.lastPTS; gap > r.opt.GapLimit.Microseconds() {
 			r.Close("gap")
@@ -245,6 +373,69 @@ func (r *Recorder) Write(f media.Frame) error {
 		return err
 	}
 	return nil
+}
+
+// SetMode switches the recorder between continuous and motion recording. An
+// open segment is closed so the next one starts under the new rules.
+func (r *Recorder) SetMode(mode string) {
+	mode = NormalizeMode(mode)
+	if r.mode == mode {
+		return
+	}
+	r.mode = mode
+	r.hold = nil
+	r.holdBytes = 0
+	r.armed = false
+	// The idle counter describes the current mode's waiting state; carrying a
+	// motion-mode count into continuous mode reads as "still buffering".
+	r.idle = 0
+	if r.seg != nil {
+		r.Close("mode")
+	}
+}
+
+// NoteMotion records that something moved at the given instant.
+func (r *Recorder) NoteMotion(at time.Time) {
+	if us := at.UnixMicro(); us > r.motionUS {
+		r.motionUS = us
+	}
+	r.armed = true
+}
+
+// motionExpired reports whether the picture has been quiet for too long.
+func (r *Recorder) motionExpired(pts int64) bool {
+	return pts-r.motionUS > r.opt.MotionIdle.Microseconds()
+}
+
+// buffer keeps the last frames since the most recent keyframe, so a segment
+// that starts on motion still has a few seconds of lead-in. The leading
+// keyframe is never dropped (a segment has to open decodable), which means the
+// pre-roll can run longer than Preroll when the keyframe interval does.
+func (r *Recorder) buffer(f media.Frame) {
+	if f.Keyframe && f.HasParams {
+		r.hold = append(r.hold[:0], f)
+		r.holdBytes = int64(len(f.Data))
+		return
+	}
+	if len(r.hold) == 0 {
+		return // nothing to pre-roll with until a keyframe shows up
+	}
+	r.hold = append(r.hold, f)
+	r.holdBytes += int64(len(f.Data))
+	for len(r.hold) > 2 &&
+		(f.PTS-r.hold[0].PTS > r.opt.Preroll.Microseconds() || r.holdBytes > r.opt.PrerollMax) {
+		r.holdBytes -= int64(len(r.hold[1].Data))
+		r.hold = append(r.hold[:1], r.hold[2:]...)
+	}
+}
+
+// takeHold hands the pre-roll over to the segment and disarms the recorder.
+func (r *Recorder) takeHold() []media.Frame {
+	held := r.hold
+	r.hold = nil
+	r.holdBytes = 0
+	r.armed = false
+	return held
 }
 
 func (r *Recorder) open(f media.Frame) error {
@@ -315,6 +506,8 @@ func (r *Recorder) Stats() RecorderStats {
 		Segments:   r.segments,
 		Dropped:    r.dropped,
 		WaitingKey: r.seg == nil,
+		Mode:       NormalizeMode(r.mode),
+		Idle:       r.idle,
 	}
 	if r.seg != nil {
 		st.Open = true

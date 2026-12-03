@@ -562,6 +562,9 @@ func (a *lensAI) attachTracks(dets []ai.Detection, now time.Time) []ai.Detection
 
 func (r *Runtime) recordAIEvent(a *lensAI, f decode.Frame, dets []ai.Detection) {
 	now := time.Now().UnixMilli()
+	// A detection is also a reason to keep recording in motion mode: a car can
+	// sit still enough that the grid never fires.
+	r.NoteMotion(a.lens, f.At)
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 

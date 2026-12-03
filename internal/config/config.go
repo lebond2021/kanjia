@@ -86,6 +86,10 @@ type Xiaomi struct {
 type Storage struct {
 	RecordingsDir   string `yaml:"recordings_dir"`
 	SegmentSec      int    `yaml:"segment_sec"`
+	// RecordMode is the default recording mode of every lens: "continuous"
+	// writes everything, "motion" keeps only the stretches around movement.
+	// A lens may override it.
+	RecordMode      string `yaml:"record_mode"`
 	RetainDays      int    `yaml:"retain_days"`
 	EventRetainDays int    `yaml:"event_retain_days"`
 	// EventRetainByType overrides EventRetainDays per event type (person,
@@ -216,6 +220,7 @@ func Default() Config {
 		},
 		Storage: Storage{
 			SegmentSec:      600,
+			RecordMode:      "continuous",
 			RetainDays:      10,
 			EventRetainDays: 30,
 			WaterPercent:    85,
@@ -409,6 +414,9 @@ func (c *Config) finalize() error {
 	}
 
 	c.Storage.SegmentSec = clampInt(c.Storage.SegmentSec, 60, 3600)
+	if c.Storage.RecordMode == "" {
+		c.Storage.RecordMode = "continuous"
+	}
 	c.Storage.RetainDays = clampInt(c.Storage.RetainDays, 0, 3650)
 	c.Storage.EventRetainDays = clampInt(c.Storage.EventRetainDays, 0, 3650)
 	c.Storage.EventRetainByType = normalizeTypeDays(c.Storage.EventRetainByType)
@@ -514,6 +522,11 @@ func (c Config) Validate() error {
 	}
 
 	checkInt("segment_sec", c.Storage.SegmentSec, 60, 3600)
+	switch c.Storage.RecordMode {
+	case "continuous", "motion":
+	default:
+		add("record_mode", "必须是 continuous 或 motion")
+	}
 	checkInt("retain_days", c.Storage.RetainDays, 0, 3650)
 	checkInt("event_retain_days", c.Storage.EventRetainDays, 0, 3650)
 	for t, days := range c.Storage.EventRetainByType {

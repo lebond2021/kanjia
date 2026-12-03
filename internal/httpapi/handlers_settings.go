@@ -13,6 +13,7 @@ import (
 // settingsPayload is the runtime-tunable subset exposed to the UI.
 type settingsPayload struct {
 	SegmentSec      int     `json:"segment_sec"`
+	RecordMode      string  `json:"record_mode"`
 	RetainDays      int     `json:"retain_days"`
 	EventRetainDays int     `json:"event_retain_days"`
 	// EventRetainByType overrides event_retain_days per type; 0 means inherit.
@@ -92,6 +93,7 @@ type settingsPayload struct {
 // used to zero out retain_days, which silently disabled retention.
 type settingsPatch struct {
 	SegmentSec      *int     `json:"segment_sec"`
+	RecordMode      *string  `json:"record_mode"`
 	RetainDays      *int     `json:"retain_days"`
 	EventRetainDays *int     `json:"event_retain_days"`
 	EventRetainByType *map[string]int `json:"event_retain_by_type"`
@@ -172,6 +174,7 @@ func (s *Server) settingsFrom(cfg config.Config) settingsPayload {
 	}
 	return settingsPayload{
 		SegmentSec:      cfg.Storage.SegmentSec,
+		RecordMode:      cfg.Storage.RecordMode,
 		RetainDays:      cfg.Storage.RetainDays,
 		EventRetainDays: cfg.Storage.EventRetainDays,
 		EventRetainByType: cfg.Storage.EventRetainByType,
@@ -274,6 +277,11 @@ func applySettingsPatch(cfg config.Config, p settingsPatch) config.Config {
 	}
 
 	setInt(&cfg.Storage.SegmentSec, p.SegmentSec)
+	// The value is checked by config.Validate, which turns a bad mode into a
+	// 400 before anything is written.
+	if p.RecordMode != nil && *p.RecordMode != "" {
+		cfg.Storage.RecordMode = *p.RecordMode
+	}
 	setInt(&cfg.Storage.RetainDays, p.RetainDays)
 	setInt(&cfg.Storage.EventRetainDays, p.EventRetainDays)
 	if p.EventRetainByType != nil {

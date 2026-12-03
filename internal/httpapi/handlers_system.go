@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"kanjia/internal/hub"
+	"kanjia/internal/recorder"
 	"kanjia/internal/runtime"
 	"kanjia/internal/version"
 )
@@ -58,6 +59,9 @@ type systemInfo struct {
 	Live         []hub.Stats          `json:"live,omitempty"`
 	Motion       []runtime.MotionStat `json:"motion,omitempty"`
 	Encoder      runtime.EncoderInfo  `json:"encoder"`
+	// Recorders answers "is this lens writing right now, and in which mode"
+	// without touching the filesystem.
+	Recorders []recorder.RecorderStats `json:"recorders,omitempty"`
 }
 
 // storeSegment mirrors store.SegmentStats for the dashboard.
@@ -109,6 +113,7 @@ func (s *Server) handleSystemInfo(w http.ResponseWriter, r *http.Request) {
 	if s.d.Live != nil {
 		info.Motion = s.d.Live.MotionStats()
 		info.Encoder = s.d.Live.Encoder()
+		info.Recorders = s.d.Live.RecorderStats()
 	}
 	writeJSON(w, http.StatusOK, info)
 }

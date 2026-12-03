@@ -443,6 +443,9 @@ func (r *Runtime) motionLoop(m *lensMotion) {
 				m.lastChanged.Store(int64(moved.Count()))
 				if fired {
 					m.events.Add(1)
+					// Motion mode records around movement, so the recorder has
+					// to hear about it before the segment decision is made.
+					r.NoteMotion(m.lens, f.At)
 					r.recordMotionEvent(m, f, score)
 				}
 			} else if n := m.frames.Load(); n%120 == 0 {

@@ -364,6 +364,7 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 		// has to be disabled here or it silently resumes recording after a
 		// daemon restart.
 		r.rec.SetLens(l.ID, l.Record && l.Enabled)
+		r.rec.SetLensMode(l.ID, r.lensRecordMode(l.RecordMode))
 		ov := ParseLensOverrides(l.Settings)
 		overrides[l.ID] = ov
 		rawSettings[l.ID] = l.Settings
@@ -578,6 +579,29 @@ func (r *Runtime) RecorderStats() []recorder.RecorderStats {
 func (r *Runtime) SetLensRecording(lensID string, on bool) {
 	if r.rec != nil {
 		r.rec.SetLens(lensID, on)
+	}
+}
+
+// SetLensRecordMode switches one lens between continuous and motion recording.
+func (r *Runtime) SetLensRecordMode(lensID, mode string) {
+	if r.rec != nil {
+		r.rec.SetLensMode(lensID, r.lensRecordMode(mode))
+	}
+}
+
+// lensRecordMode resolves the per-lens mode against the global default.
+func (r *Runtime) lensRecordMode(lensMode string) string {
+	if lensMode != "" {
+		return recorder.NormalizeMode(lensMode)
+	}
+	return recorder.NormalizeMode(r.cfg.Storage.RecordMode)
+}
+
+// NoteMotion tells the recorder that something moved in front of a lens. Motion
+// mode uses it to open and close segments.
+func (r *Runtime) NoteMotion(lensID string, at time.Time) {
+	if r.rec != nil {
+		r.rec.NoteMotion(lensID, at)
 	}
 }
 

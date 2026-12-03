@@ -38,6 +38,7 @@ type Live interface {
 	RestartCamera(ctx context.Context, cameraID string)
 	SetLensDetection(ctx context.Context, lensID string, motion, ai bool, settings string)
 	SetLensRecording(lensID string, on bool)
+	SetLensRecordMode(lensID, mode string)
 	SetToken(ctx context.Context, token string) error
 	SetTokenInfo(ctx context.Context, token, refresh string, expires time.Time) error
 	SetRefreshToken(ctx context.Context, refresh string) error
@@ -440,11 +441,12 @@ func (s *Server) reloadErr(ctx context.Context) error {
 // ---------- lenses ----------
 
 type lensPatch struct {
-	Record  *bool  `json:"record"`
-	Detect  *bool  `json:"detect"`
-	Enabled *bool  `json:"enabled"`
-	Name    string `json:"name"`
-	Quality *int   `json:"quality"`
+	Record     *bool   `json:"record"`
+	RecordMode *string `json:"record_mode"`
+	Detect     *bool   `json:"detect"`
+	Enabled    *bool   `json:"enabled"`
+	Name       string  `json:"name"`
+	Quality    *int    `json:"quality"`
 }
 
 func (s *Server) handlePatchLens(w http.ResponseWriter, r *http.Request) {
@@ -464,6 +466,20 @@ func (s *Server) handlePatchLens(w http.ResponseWriter, r *http.Request) {
 	}
 	if p.Quality != nil && *p.Quality > 0 && *p.Quality <= 3 {
 		lens.Quality = *p.Quality
+	}
+	if p.RecordMode != nil {
+		if !recorder.ValidMode(*p.RecordMode) {
+			writeErr(w, errBadRequest("record_mode 必须是 continuous 或 motion"))
+			return
+		}
+		lens.RecordMode = *p.RecordMode
+		if err := s.d.Store.SetLensRecordMode(r.Context(), id, *p.RecordMode); err != nil {
+			writeErr(w, err)
+			return
+		}
+		if s.d.Live != nil {
+			s.d.Live.SetLensRecordMode(id, *p.RecordMode)
+		}
 	}
 	if err := s.d.Store.SetLensFlags(r.Context(), id, p.Record, p.Detect); err != nil {
 		writeErr(w, err)

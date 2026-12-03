@@ -39,6 +39,9 @@ func (s *Server) collectInfo(ctx context.Context) map[string]any {
 		out["encoder"] = s.d.Live.Encoder()
 		out["live"] = s.d.Live.Stats()
 		out["motion"] = s.d.Live.MotionStats()
+		// The recorder block answers "is this lens writing right now, and in
+		// which mode" without reading the filesystem.
+		out["recorders"] = s.d.Live.RecorderStats()
 	}
 	return out
 }

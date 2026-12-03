@@ -116,6 +116,11 @@ export async function render(root) {
       <div class="lens-thumb"><img loading="lazy" src="${mediaURL("/api/preview?lens=" + encodeURIComponent(l.id))}" onerror="this.style.opacity=.15"></div>
       <div class="row tight mt-2">
         <label class="sw"><input type="checkbox" data-lens-record="${esc(l.id)}" ${l.record ? "checked" : ""}><span>录像</span></label>
+        <select data-lens-mode="${esc(l.id)}" class="select-sm" title="录像模式">
+          <option value="" ${!l.record_mode ? "selected" : ""}>跟随全局</option>
+          <option value="continuous" ${l.record_mode === "continuous" ? "selected" : ""}>连续</option>
+          <option value="motion" ${l.record_mode === "motion" ? "selected" : ""}>有动静时</option>
+        </select>
         <label class="sw"><input type="checkbox" data-lens-detect="${esc(l.id)}" ${l.detect ? "checked" : ""}><span>检测</span></label>
         <span class="grow"></span>
         <select data-lens-quality="${esc(l.id)}" class="select-sm">
@@ -179,6 +184,14 @@ export async function render(root) {
           await api("/api/lenses/" + encodeURIComponent(n.dataset.lensRecord), { method: "PATCH", body: { record: n.checked } });
           toast(n.checked ? "开始录像" : "停止录像", "ok");
         } catch (e) { toast(e.message, "err"); n.checked = !n.checked; }
+      };
+    });
+    listEl.querySelectorAll("[data-lens-mode]").forEach((n) => {
+      n.onchange = async () => {
+        try {
+          await api("/api/lenses/" + encodeURIComponent(n.dataset.lensMode), { method: "PATCH", body: { record_mode: n.value } });
+          toast(n.value === "motion" ? "改为：有动静时录像" : n.value === "continuous" ? "改为：连续录像" : "改为：跟随全局", "ok");
+        } catch (e) { toast(e.message, "err"); }
       };
     });
     listEl.querySelectorAll("[data-lens-detect]").forEach((n) => {

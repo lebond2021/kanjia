@@ -143,6 +143,14 @@ export async function render(root) {
             <span>缓存上限（GB，0 = 不限）</span>
             <input id="sCacheLimit" type="number" min="0" max="4096" value="${cfg.cache_limit_gb ?? 20}">
           </div>
+          <div class="set-field">
+            <span>默认录像模式</span>
+            <select id="sRecMode">
+              <option value="continuous" ${(cfg.record_mode || "continuous") === "continuous" ? "selected" : ""}>连续录制（全部保存）</option>
+              <option value="motion" ${cfg.record_mode === "motion" ? "selected" : ""}>仅在有动静时（省空间）</option>
+            </select>
+            <small>单个镜头可以在「相机」页覆盖。动静模式带几秒前摇，画面静止 20 秒后自动收尾；没人没车的时间不落盘。</small>
+          </div>
         </div>
         <div class="row mt-2">
           <button class="btn sm ghost" id="sCheckRec">检查录像目录</button>
@@ -238,6 +246,7 @@ export async function render(root) {
       recordings_dir: txt("#sRecDir"),
       cache_dir: txt("#sCacheDir"),
       cache_limit_gb: num("#sCacheLimit"),
+      record_mode: body.querySelector("#sRecMode") ? body.querySelector("#sRecMode").value : undefined,
       segment_sec: num("#sSeg"),
       retain_days: num("#sRetain"),
       event_retain_days: num("#sEvRetain"),

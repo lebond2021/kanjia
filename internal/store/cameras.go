@@ -42,9 +42,12 @@ type Lens struct {
 	Name     string `json:"name"`
 	Quality  int    `json:"quality"`
 	Record   bool   `json:"record"`
-	Detect   bool   `json:"detect"`
-	Enabled  bool   `json:"enabled"`
-	Settings string `json:"settings"`
+	// RecordMode is the per-lens recording mode; empty means "use the global
+	// storage.record_mode".
+	RecordMode string `json:"record_mode"`
+	Detect     bool   `json:"detect"`
+	Enabled    bool   `json:"enabled"`
+	Settings   string `json:"settings"`
 }
 
 // Segment is one recorded fMP4 file.
@@ -147,13 +150,13 @@ func (s *Store) DeleteCamera(ctx context.Context, id string) error {
 
 // ---------- lenses ----------
 
-const lensCols = `id, camera_id, channel, role, name, quality, record, detect, enabled, settings_json`
+const lensCols = `id, camera_id, channel, role, name, quality, record, detect, enabled, settings_json, record_mode`
 
 func scanLens(sc interface{ Scan(...any) error }) (Lens, error) {
 	var l Lens
 	var record, detect, enabled int
 	err := sc.Scan(&l.ID, &l.CameraID, &l.Channel, &l.Role, &l.Name, &l.Quality,
-		&record, &detect, &enabled, &l.Settings)
+		&record, &detect, &enabled, &l.Settings, &l.RecordMode)
 	l.Record, l.Detect, l.Enabled = record != 0, detect != 0, enabled != 0
 	return l, err
 }
@@ -208,13 +211,14 @@ func (s *Store) PutLens(ctx context.Context, l Lens) error {
 		l.Settings = "{}"
 	}
 	_, err := s.exec(ctx,
-		`INSERT INTO lenses(`+lensCols+`) VALUES (?,?,?,?,?,?,?,?,?,?)
+		`INSERT INTO lenses(`+lensCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   camera_id=excluded.camera_id, channel=excluded.channel, role=excluded.role,
 		   name=excluded.name, quality=excluded.quality, record=excluded.record,
-		   detect=excluded.detect, enabled=excluded.enabled, settings_json=excluded.settings_json`,
+		   detect=excluded.detect, enabled=excluded.enabled, settings_json=excluded.settings_json,
+		   record_mode=excluded.record_mode`,
 		l.ID, l.CameraID, l.Channel, l.Role, l.Name, l.Quality,
-		boolToInt(l.Record), boolToInt(l.Detect), boolToInt(l.Enabled), l.Settings)
+		boolToInt(l.Record), boolToInt(l.Detect), boolToInt(l.Enabled), l.Settings, l.RecordMode)
 	if err != nil {
 		return fmt.Errorf("store: put lens: %w", err)
 	}
@@ -232,6 +236,15 @@ func (s *Store) SetLensFlags(ctx context.Context, id string, record, detect *boo
 		if _, err := s.exec(ctx, `UPDATE lenses SET detect = ? WHERE id = ?`, boolToInt(*detect), id); err != nil {
 			return fmt.Errorf("store: set lens detect: %w", err)
 		}
+	}
+	return nil
+}
+
+// SetLensRecordMode stores the per-lens recording mode. An empty mode means
+// "inherit the global setting".
+func (s *Store) SetLensRecordMode(ctx context.Context, id, mode string) error {
+	if _, err := s.exec(ctx, `UPDATE lenses SET record_mode = ? WHERE id = ?`, mode, id); err != nil {
+		return fmt.Errorf("store: set lens record mode: %w", err)
 	}
 	return nil
 }
