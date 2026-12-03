@@ -307,7 +307,7 @@ export async function render(root) {
         <div class="set-grid">
           <label class="sw self-end"><input id="mOn" type="checkbox" ${cfg.motion_enabled ? "checked" : ""}><span>启用运动检测</span></label>
           <label class="set-field"><span>灵敏度阈值（越小越敏感）</span><input id="mTh" type="number" step="0.005" min="0.02" max="0.5" value="${cfg.motion_threshold}">
-            <small>画面切成 8×8 共 64 格，阈值 = 两帧之间「亮度变化超过 10 级」的格子占比。一格约 0.016：
+            <small>画面切成 8×8 共 64 格，阈值 = 两帧之间「亮度变化超过 6 级」的格子占比。一格约 0.016：
               0.02 极敏感（一两格就报）、0.03 常用、0.08 只抓大动作。</small></label>
           <label class="set-field"><span>采样间隔（毫秒）</span><input id="mIv" type="number" min="100" max="5000" step="100" value="${cfg.motion_interval_ms}">
             <small>越小越灵敏，CPU 越高（500ms = 2fps）。</small></label>
@@ -316,6 +316,13 @@ export async function render(root) {
           <label class="set-field"><span>连续确认帧数</span><input id="mCf" type="number" min="1" max="10" value="${cfg.motion_confirm_frames}"></label>
         </div>
         <div class="row mt-2"><span class="grow"></span><button class="btn primary" id="mSave">保存</button></div>
+      </div>
+
+      <div class="spacer"></div>
+      <div class="card">
+        <h3>实时运动量 <span class="sub">每秒刷新，用来判断「没事件」是画面没动还是检测坏了</span></h3>
+        <div class="table-wrap"><table><thead><tr><th>镜头</th><th>最近分数</th><th>变化格数</th><th>累计帧</th><th>最近触发</th></tr></thead><tbody id="mvBody"><tr><td colspan="5" class="dim">读取中…</td></tr></tbody></table></div>
+        <p class="field-help mt-2">分数 = 变化格子占未屏蔽格子的比例；变化格数 ≥ 阈值×64 才会触发。站到镜头前走动一下，这里的数字应该立刻跳起来。</p>
       </div>
 
       <div class="spacer"></div>
@@ -366,6 +373,25 @@ export async function render(root) {
       motion_cooldown_sec: num("#mCd"),
       motion_confirm_frames: num("#mCf"),
     }));
+
+    // Live motion readout: "no events" is ambiguous otherwise — the scene may be
+    // still, or the detector may be dead. This makes the difference visible.
+    const mvTimer = setInterval(async () => {
+      const tbody = document.getElementById("mvBody");
+      if (!tbody) { clearInterval(mvTimer); return; }
+      try {
+        const info = await api("/api/system/info");
+        const rows = (info.motion || []).map((m) => {
+          const pct = (m.last_score * 100).toFixed(1);
+          const fire = m.last_fire_ms ? fmtAgo(m.last_fire_ms) : "—";
+          return `<tr><td>${esc(lensName(m.lens))}</td><td class="num">${pct}%</td><td class="num">${m.last_changed || 0}</td><td class="num">${m.frames}</td><td>${fire}</td></tr>`;
+        });
+        tbody.innerHTML = rows.length ? rows.join("") : `<tr><td colspan="5" class="dim">没有正在解码的镜头</td></tr>`;
+      } catch {
+        tbody.innerHTML = `<tr><td colspan="5" class="dim">读取失败</td></tr>`;
+      }
+    }, 2000);
+    mvTimer.unref?.();
 
     // --- zones: pick cells on a live snapshot instead of a blind grid ---
     // The old editor was 64 anonymous squares, so "exclude the tree" meant

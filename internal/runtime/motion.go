@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"math/bits"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +40,8 @@ type lensMotion struct {
 	lastFire  atomic.Int64 // unix ms
 	frames    atomic.Int64
 	events    atomic.Int64
-	lastScore atomic.Uint64 // math.Float64bits
+	lastScore   atomic.Uint64 // math.Float64bits
+	lastChanged atomic.Int64  // popcount of the last moved mask
 	lastFrame atomic.Pointer[frameSnap]
 	closed    atomic.Bool
 }
@@ -58,6 +60,10 @@ type MotionStat struct {
 	Events     int64   `json:"events"`
 	LastScore  float64 `json:"last_score"`
 	LastFireMS int64   `json:"last_fire_ms"`
+	// LastChanged is how many unmasked cells moved on the last sample. A score
+	// of 0 with a live frame count means "nothing is moving", not "detector is
+	// dead"; the two look identical in the UI otherwise.
+	LastChanged int `json:"last_changed"`
 }
 
 // motionConfig converts the user configuration into a detector config.
@@ -423,16 +429,20 @@ func (r *Runtime) motionLoop(m *lensMotion) {
 		var moved uint64
 		gated := m.motionOn.Load() && planAllows(m.planMotion.Load())
 		if gated {
-			if gray := decode.Gray(f.RGB, f.W, f.H, 160, 90); len(gray) > 0 {
+			gray := decode.Gray(f.RGB, f.W, f.H, 160, 90)
+			if len(gray) > 0 {
 				cells := motion.Cells(gray, 160, 90)
 				luma := motion.Luma(gray)
 				fired, score := m.det.Update(cells, luma, f.At)
 				m.lastScore.Store(math.Float64bits(score))
 				moved = m.det.Changed()
+				m.lastChanged.Store(int64(bits.OnesCount64(moved)))
 				if fired {
 					m.events.Add(1)
 					r.recordMotionEvent(m, f, score)
 				}
+			} else if n := m.frames.Load(); n%120 == 0 {
+				r.log.Warn("motion: gray is empty", "lens", m.lens, "rgb", len(f.RGB), "w", f.W, "h", f.H)
 			}
 		}
 		if m.ai != nil && planAllows(m.planAI.Load()) {
@@ -629,7 +639,8 @@ func (r *Runtime) MotionStats() []MotionStat {
 				Lens:       m.lens,
 				Frames:     m.frames.Load(),
 				Events:     m.events.Load(),
-				LastScore:  math.Float64frombits(m.lastScore.Load()),
+				LastScore:   math.Float64frombits(m.lastScore.Load()),
+				LastChanged: int(m.lastChanged.Load()),
 				LastFireMS: m.lastFire.Load(),
 			})
 		}
@@ -648,3 +659,18 @@ func (r *Runtime) RestartCamera(ctx context.Context, cameraID string) {
 	r.log.Info("camera session needs a rebuild, restarting daemon", "camera", cameraID)
 	r.restartSoon("camera session rebuild: " + cameraID)
 }
+
+
+// sigOf is a debug fingerprint of a frame buffer: it tells duplicated frames
+// apart from slow-changing ones.
+func sigOf(rgb []byte) uint32 {
+	var h uint32 = 2166136261
+	for i := 0; i < len(rgb); i += 4096 {
+		h ^= uint32(rgb[i])
+		h *= 16777619
+	}
+	return h
+}
+
+
+

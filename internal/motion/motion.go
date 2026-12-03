@@ -1,4 +1,4 @@
-package motion
+﻿package motion
 
 import (
 	"image"
@@ -21,7 +21,7 @@ type Config struct {
 
 // Default returns a usable configuration.
 func Default() Config {
-	return Config{Threshold: 0.03, ConfirmFrames: 2, Cooldown: 30 * time.Second, MinLuma: 18, MinDelta: 10}
+	return Config{Threshold: 0.03, ConfirmFrames: 2, Cooldown: 30 * time.Second, MinLuma: 18, MinDelta: 6}
 }
 
 // Grid is the 8x8 cell means of one frame, row-major from the top-left.
@@ -90,7 +90,7 @@ func New(cfg Config) *Detector {
 		cfg.Cooldown = 30 * time.Second
 	}
 	if cfg.MinDelta <= 0 {
-		cfg.MinDelta = 10
+		cfg.MinDelta = 6
 	}
 	if cfg.MinDelta > 64 {
 		cfg.MinDelta = 64
@@ -151,7 +151,7 @@ func Luma(gray []byte) float64 {
 // counted flipped bits: a person walking through only flips the cells that
 // cross the average, so the "score" sat near 0.02 and no threshold in the UI
 // range ever fired. Comparing cell means directly makes the number mean what
-// the settings page says it means — the share of the frame that moved.
+// the settings page says it means 鈥?the share of the frame that moved.
 func Cells(gray []byte, w, h int) Grid {
 	var g Grid
 	if w <= 0 || h <= 0 || len(gray) < w*h {
