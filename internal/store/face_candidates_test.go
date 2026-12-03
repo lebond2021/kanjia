@@ -98,3 +98,35 @@ func TestFaceCandidateRejectsEmptyVector(t *testing.T) {
 		t.Fatal("expected an error for a missing vector")
 	}
 }
+
+// A long event is recognised again on every detection burst. Each burst wrote
+// the same crop file, so the picker showed the same face six times.
+func TestFaceCandidateIgnoresRepeatedCrop(t *testing.T) {
+	st := openTemp(t)
+	ctx := context.Background()
+
+	c := FaceCandidate{EventID: 9, LensID: "cam#1", ThumbPath: "/tmp/e9-0.jpg",
+		Vec: candidateVec(0.4), Score: 0.83}
+	if _, err := st.InsertFaceCandidate(ctx, c); err != nil {
+		t.Fatalf("first insert: %v", err)
+	}
+	if _, err := st.InsertFaceCandidate(ctx, c); err != nil {
+		t.Fatalf("second insert must not fail: %v", err)
+	}
+	n, err := st.CountFaceCandidates(ctx)
+	if err != nil {
+		t.Fatalf("count: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("want 1 candidate, got %d", n)
+	}
+
+	// A different crop of the same event is still a separate face.
+	c.ThumbPath = "/tmp/e9-1.jpg"
+	if _, err := st.InsertFaceCandidate(ctx, c); err != nil {
+		t.Fatalf("third insert: %v", err)
+	}
+	if n, _ := st.CountFaceCandidates(ctx); n != 2 {
+		t.Fatalf("want 2 candidates, got %d", n)
+	}
+}

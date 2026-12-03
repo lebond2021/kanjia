@@ -33,7 +33,7 @@ func (s *Store) InsertFaceCandidate(ctx context.Context, c FaceCandidate) (int64
 		c.CreatedAt = nowMS()
 	}
 	res, err := s.exec(ctx, `
-		INSERT INTO face_candidates(event_id, lens_id, thumb_path, vec, score, person_id, name, created_at)
+		INSERT OR IGNORE INTO face_candidates(event_id, lens_id, thumb_path, vec, score, person_id, name, created_at)
 		VALUES (?,?,?,?,?,?,?,?)`,
 		c.EventID, c.LensID, c.ThumbPath, c.Vec, c.Score, c.PersonID, c.Name, c.CreatedAt)
 	if err != nil {

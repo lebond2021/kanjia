@@ -1,4 +1,4 @@
-﻿package runtime
+package runtime
 
 import (
 	"bytes"
@@ -84,7 +84,7 @@ func (r *Runtime) ResetFaceEngine() { r.resetFaceEngine() }
 // recognizeEvent runs face detection on the event frame, matches the vectors
 // against the local library and stores the result. It never fails the caller.
 func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, dets []ai.Detection) {
-	if !r.cfg.Face.Enabled || !hasPersonDet(dets) {
+	if !r.cfg.Face.Enabled || len(dets) == 0 {
 		return
 	}
 	eng, err := r.faceEngine()
@@ -114,13 +114,14 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 		return
 	}
 	rows := make([]store.EventFace, 0, len(cands))
+	persons := personPixels(dets, f)
 	for i, c := range cands {
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
 		// Keep a crop so the UI can show who was seen without re-decoding the
 		// original segment. Every candidate gets one: the enrolment picker lets
 		// the operator name a face that was never matched to anybody.
 		thumb := r.saveFaceThumb(eventID, i, f, c.Face.Box)
-		if goodCandidate(c) {
+		if why := rejectReason(c, persons, f); why == "" {
 			cand := store.FaceCandidate{
 				EventID:   eventID,
 				LensID:    lens,
@@ -135,6 +136,9 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 			if _, err := r.st.InsertFaceCandidate(ctx, cand); err != nil {
 				r.log.Debug("face: candidate store failed", "event", eventID, "err", err)
 			}
+		} else {
+			r.log.Info("face: candidate rejected", "event", eventID, "lens", lens, "why", why,
+				"score", round3(c.Face.Score), "side", math.Round(math.Min(c.Face.Box.W, c.Face.Box.H)))
 		}
 		if !ok && !r.cfg.Face.KeepUnknown {
 			continue
@@ -184,12 +188,18 @@ func (r *Runtime) detectFaces(eng *face.Engine, f decode.Frame, dets []ai.Detect
 			rgb, w, h = c, ccw, cch
 		}
 	}
-	regions := personRegions(dets, w, h)
-	if len(regions) == 0 {
-		regions = []face.Box{{X: 0, Y: 0, W: float64(w), H: float64(h)}}
-	}
 	var out []face.Candidate
-	for _, reg := range regions {
+	// Whole frame first, raw pixels — no letterbox trim. contentRect is only
+	// needed to line person boxes up with a letterboxed canvas; running it over
+	// the whole frame is how real faces got lost, because a dark room reads as
+	// bars and the trim can shave a third off the width, which is exactly where
+	// a person standing on the left of the picture is.
+	if got, err := eng.DetectAndEmbed(f.RGB, f.W, f.H); err == nil {
+		out = append(out, got...)
+	} else {
+		r.log.Debug("face: frame detect failed", "err", err)
+	}
+	for _, reg := range personRegions(dets, w, h) {
 		crop, cw2, ch2 := face.CropRGB(rgb, w, h, reg)
 		if crop == nil || cw2 < 32 || ch2 < 32 {
 			continue
@@ -248,7 +258,7 @@ func contentRect(rgb []byte, w, h int) (x0, y0, cw, ch int) {
 				mx = v
 			}
 		}
-		return sum/w < 8 && mx-mn < 12
+		return sum/w < 6 && mx-mn < 6
 	}
 	colDark := func(x int) bool {
 		sum, mn, mx := 0, 255, 0
@@ -263,20 +273,20 @@ func contentRect(rgb []byte, w, h int) (x0, y0, cw, ch int) {
 				mx = v
 			}
 		}
-		return sum/h < 8 && mx-mn < 12
+		return sum/h < 6 && mx-mn < 6
 	}
-	for y0 < h/3 && rowDark(y0) {
+	for y0 < h/4 && rowDark(y0) {
 		y0++
 	}
 	y1 := h
-	for y1 > h*2/3 && rowDark(y1-1) {
+	for y1 > h*3/4 && rowDark(y1-1) {
 		y1--
 	}
-	for x0 < w/3 && colDark(x0) {
+	for x0 < w/4 && colDark(x0) {
 		x0++
 	}
 	x1 := w
-	for x1 > w*2/3 && colDark(x1-1) {
+	for x1 > w*3/4 && colDark(x1-1) {
 		x1--
 	}
 	if y1-y0 < h/4 || x1-x0 < w/4 {
@@ -286,15 +296,127 @@ func contentRect(rgb []byte, w, h int) (x0, y0, cw, ch int) {
 }
 
 // A candidate is only worth showing in the picker when the detector is sure and
-// the crop is big enough to recognise: a 10-pixel face upscaled four times is
-// mush, and a picker full of mush is worse than an empty one.
+// the face is big enough *in the original frame*.
+//
+// The size test used to run in crop coordinates, which made upscaling defeat
+// it: a 40 px wide "person" on a TV screen got enlarged four times, so its
+// 10-pixel face passed as 40 px and filled the picker while real faces in the
+// room were dropped for scoring 0.70–0.78. Measuring the box after it has been
+// mapped back to frame pixels is what separates a face on the wall-mounted TV
+// (≈12 px) from a person standing in the room (34–82 px measured here).
 const (
-	candidateMinScore = 0.80
-	candidateMinSide  = 40.0
+	candidateMinScore    = 0.62
+	candidateMinSidePx   = 24.0
+	candidateMinSideFrac = 0.028
 )
 
-func goodCandidate(c face.Candidate) bool {
-	return c.Face.Score >= candidateMinScore && math.Min(c.Face.Box.W, c.Face.Box.H) >= candidateMinSide
+func goodCandidate(c face.Candidate, w, h int) bool {
+	if c.Face.Score < candidateMinScore {
+		return false
+	}
+	side := math.Min(c.Face.Box.W, c.Face.Box.H)
+	if side < candidateMinSidePx {
+		return false
+	}
+	short := float64(w)
+	if float64(h) < short {
+		short = float64(h)
+	}
+	return side >= candidateMinSideFrac*short
+}
+
+// Faces that are not attached to a person the detector actually saw are almost
+// always something else wearing a face: a wall clock, a photograph, a poster.
+// Requiring the face centre to sit inside a person box removed every one of
+// those on this camera, and the minimum width keeps a figure printed on a TV
+// screen (a 40 px "person" in a 960 px frame) from qualifying.
+const (
+	personMinWidthFrac = 0.06
+	faceMinLuma        = 38.0
+)
+
+// personPixels converts the detections of one frame into frame pixels. Boxes
+// are normalised to the video area, which excludes letterbox bars, so the
+// content offset has to be added back before they can be compared with a face
+// box that is already in frame coordinates.
+func personPixels(dets []ai.Detection, f decode.Frame) []face.Box {
+	x0, y0, cw, ch := contentRect(f.RGB, f.W, f.H)
+	out := make([]face.Box, 0, len(dets))
+	for _, d := range dets {
+		if ai.Kind(d.Class) != "person" {
+			continue
+		}
+		b := d.Box
+		norm := b.X <= 1.5 && b.Y <= 1.5 && b.W <= 1.5 && b.H <= 1.5
+		if norm {
+			b = ai.Box{X: b.X * float64(cw), Y: b.Y * float64(ch), W: b.W * float64(cw), H: b.H * float64(ch)}
+		}
+		out = append(out, face.Box{X: float64(x0) + b.X, Y: float64(y0) + b.Y, W: b.W, H: b.H})
+	}
+	return out
+}
+
+func insidePerson(b face.Box, persons []face.Box, frameW int) bool {
+	cx, cy := b.X+b.W/2, b.Y+b.H/2
+	minW := personMinWidthFrac * float64(frameW)
+	for _, p := range persons {
+		if p.W < minW {
+			continue
+		}
+		if cx >= p.X && cx <= p.X+p.W && cy >= p.Y && cy <= p.Y+p.H {
+			return true
+		}
+	}
+	return false
+}
+
+// faceLuma is the mean brightness of the face box. Night frames score 0.67–0.88
+// on pure sensor noise, and those crops are useless for recognition, so a dark
+// box is dropped before it reaches the picker.
+func faceLuma(rgb []byte, w, h int, b face.Box) float64 {
+	x0 := int(math.Max(0, b.X))
+	y0 := int(math.Max(0, b.Y))
+	x1 := int(math.Min(float64(w), b.X+b.W))
+	y1 := int(math.Min(float64(h), b.Y+b.H))
+	if x1 <= x0 || y1 <= y0 {
+		return 0
+	}
+	var sum, n int
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i := (y*w + x) * 3
+			sum += (int(rgb[i]) + int(rgb[i+1]) + int(rgb[i+2])) / 3
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return float64(sum) / float64(n)
+}
+
+// keepFace is the single gate both the live pipeline and the re-scan use.
+func keepFace(c face.Candidate, persons []face.Box, f decode.Frame) bool {
+	return rejectReason(c, persons, f) == ""
+}
+
+// rejectReason names the gate that dropped a candidate, or "" when it passes.
+// Without it "no faces" is indistinguishable from "a face was there and got
+// thrown away", which is exactly the question this pipeline kept raising.
+func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame) string {
+	if c.Face.Score < candidateMinScore {
+		return "low_score"
+	}
+	if !goodCandidate(c, f.W, f.H) {
+		return "too_small"
+	}
+	if !insidePerson(c.Face.Box, persons, f.W) {
+		return "no_person"
+	}
+	if faceLuma(f.RGB, f.W, f.H, c.Face.Box) < faceMinLuma {
+		return "too_dark"
+	}
+	return ""
 }
 
 // personRegions returns padded boxes around person detections. Faces sit near
@@ -482,6 +604,16 @@ func (r *Runtime) TestFace(ctx context.Context, img []byte) ([]FaceProbe, error)
 	if err != nil {
 		return nil, err
 	}
+	// Run the same object detector the live pipeline uses, so the probe can say
+	// whether a detected face would actually be kept as a candidate. Without
+	// this the test card happily reports the wall clock as a face.
+	var persons []face.Box
+	if r.aiDet != nil {
+		if dets, derr := detectFrame(r.aiDet, rgb, w, h); derr == nil {
+			persons = personPixels(dets, decode.Frame{RGB: rgb, W: w, H: h})
+		}
+	}
+	frame := decode.Frame{RGB: rgb, W: w, H: h}
 	out := make([]FaceProbe, 0, len(cands))
 	for _, c := range cands {
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
@@ -492,6 +624,7 @@ func (r *Runtime) TestFace(ctx context.Context, img []byte) ([]FaceProbe, error)
 			PersonID: m.PersonID,
 			Match:    round3(m.Score),
 			Matched:  ok,
+			Rejected: rejectReason(c, persons, frame),
 		})
 	}
 	return out, nil
@@ -536,13 +669,6 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 	}
 	cands := r.detectFaces(eng, fr, dets)
 	if len(cands) == 0 {
-		// No person box to crop from: try the whole frame once.
-		cands, err = eng.DetectAndEmbed(rgb, w, h)
-		if err != nil {
-			return 0, err
-		}
-	}
-	if len(cands) == 0 {
 		return 0, nil
 	}
 	known, err := r.st.KnownFaces(ctx)
@@ -550,8 +676,11 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 		return 0, err
 	}
 	stored := 0
+	persons := personPixels(dets, fr)
 	for i, c := range cands {
-		if !goodCandidate(c) {
+		if why := rejectReason(c, persons, fr); why != "" {
+			r.log.Info("face: scan rejected", "event", eventID, "why", why,
+				"score", round3(c.Face.Score), "side", math.Round(math.Min(c.Face.Box.W, c.Face.Box.H)))
 			continue
 		}
 		// Offset the crop index so a re-scan never overwrites the crops the
@@ -614,6 +743,11 @@ type FaceProbe struct {
 	PersonID int64    `json:"person_id,omitempty"`
 	Match    float64  `json:"match"`
 	Matched  bool     `json:"matched"`
+	// Rejected names the gate that would drop this face before it could become
+	// a candidate (low_score/too_small/no_person/too_dark); empty means it would
+	// be kept. The probe reports detections, so the UI must say which ones the
+	// pipeline would throw away.
+	Rejected string `json:"rejected,omitempty"`
 }
 
 // FaceStatus reports why recognition is or is not running.

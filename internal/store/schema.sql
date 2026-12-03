@@ -197,3 +197,10 @@ CREATE TABLE IF NOT EXISTS face_candidates (
     created_at INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_face_candidates_created ON face_candidates(created_at DESC);
+-- One crop per (event, file): a long event is recognised again every time the
+-- detector fires, and without this the picker filled up with the same face
+-- copied six times. The delete runs first because the unique index cannot be
+-- created over rows that already collide; it is a no-op once they are gone.
+DELETE FROM face_candidates
+ WHERE id NOT IN (SELECT MIN(id) FROM face_candidates GROUP BY event_id, thumb_path);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_face_candidates_event_thumb ON face_candidates(event_id, thumb_path);

@@ -1495,6 +1495,11 @@ export async function render(root) {
             <input id="ftFile" type="file" accept="image/*">
             <button class="btn" id="ftGo">${icon("search")}开始识别</button>
           </div>
+          <div class="chips mt-2">
+            <select id="ftLens">${lenses().map(({ cam, lens }) => `<option value="${esc(lens.id)}">${esc(cam.name)} · ${esc(lensName(lens.id))}</option>`).join("")}</select>
+            <button class="btn" id="ftLive">${icon("video")}用当前画面试一次</button>
+          </div>
+          <p class="field-help mt-2">「用当前画面试一次」会抓这个镜头此刻的一帧来跑识别，站着别动、脸对着镜头最容易出结果。它不写入人物库，只告诉你现在能不能认出人。</p>
           <div id="ftOut" class="mt-3"></div>
         </div>
       </div>`;
@@ -1599,7 +1604,7 @@ export async function render(root) {
             return;
           }
           if (!list.length) {
-            grid.innerHTML = `<div class="empty">${icon("user")}<b>还没有可挑选的人脸</b>只保留看得清的正脸（分数 ≥ 0.80、脸宽 ≥ 40 像素）。等人走近镜头后点「扫描最近事件」，或展开下面的上传。</div>`;
+            grid.innerHTML = `<div class="empty">${icon("user")}<b>还没有可挑选的人脸</b>只收正对镜头、看得清的脸（检测分 ≥ 0.62、脸宽 ≥ 24 像素、脸必须落在人身上、不能太暗）。电视里的人、墙上挂钟这类固定画面会被丢掉。让人站到镜头前正对镜头，再点「扫描最近事件」；也可以先在下面「用当前画面试一次」看看现在能不能认出来。</div>`;
             return;
           }
           grid.innerHTML = list.map((c) => `<button type="button" class="face-item" data-cid="${c.id}" title="${fmtDate(c.created_at)} · 分数 ${c.score}">
@@ -1719,6 +1724,21 @@ export async function render(root) {
       };
     });
 
+    const rejectText = { low_score: "分数不够", too_small: "脸太小", no_person: "不在人身上", too_dark: "太暗" };
+    const drawFaces = (out, faces, hint) => {
+      if (!faces.length) {
+        out.innerHTML = `<div class="empty">${icon("alert")}<b>没有检测到人脸</b>${esc(hint)}</div>`;
+        return;
+      }
+      const kept = faces.filter((f) => !f.rejected).length;
+      out.innerHTML = `<div class="table-wrap"><table><thead><tr><th>结果</th><th>检测分</th><th>匹配分</th><th>人脸尺寸</th><th>会进候选</th></tr></thead><tbody>${
+        faces.map((f) => `<tr><td>${f.matched ? `<span class="badge ok">${esc(f.name)}</span>` : `<span class="badge">陌生人</span>`}</td>
+          <td class="num">${f.score}</td><td class="num">${f.matched ? f.match : "—"}</td>
+          <td class="num">${Math.round(f.box.w)}×${Math.round(f.box.h)}</td>
+          <td>${f.rejected ? `<span class="badge warn">不会 · ${esc(rejectText[f.rejected] || f.rejected)}</span>` : `<span class="badge ok">会</span>`}</td></tr>`).join("")}</tbody></table></div>
+        <p class="field-help mt-2">${kept ? `其中 ${kept} 张会被收进候选池。` : "这张画面里的脸都不会被收进候选池——真人正对镜头、光线够亮、人框够大时才会。"}</p>`;
+    };
+
     body.querySelector("#ftGo").onclick = async (e) => {
       const btn = e.currentTarget;
       const file = body.querySelector("#ftFile").files[0];
@@ -1728,13 +1748,28 @@ export async function render(root) {
       out.innerHTML = `<div class="spin-row">识别中…</div>`;
       try {
         const r = await upload("/api/faces/test", file);
-        const faces = r.faces || [];
-        out.innerHTML = faces.length
-          ? `<div class="table-wrap"><table><thead><tr><th>结果</th><th>检测分</th><th>匹配分</th><th>人脸尺寸</th></tr></thead><tbody>${
-            faces.map((f) => `<tr><td>${f.matched ? `<span class="badge ok">${esc(f.name)}</span>` : `<span class="badge">陌生人</span>`}</td>
-              <td class="num">${f.score}</td><td class="num">${f.matched ? f.match : "—"}</td>
-              <td class="num">${Math.round(f.box.w)}×${Math.round(f.box.h)}</td></tr>`).join("")}</tbody></table></div>`
-          : `<div class="empty">${icon("alert")}<b>没有检测到人脸</b>换一张更正面、光线更好的照片试试。</div>`;
+        drawFaces(out, r.faces || [], "换一张更正面、光线更好的照片试试。");
+      } catch (err) {
+        out.innerHTML = `<div class="msg err">${esc(err.message)}</div>`;
+      }
+      btn.disabled = false;
+    };
+
+    body.querySelector("#ftLive").onclick = async (e) => {
+      const btn = e.currentTarget;
+      const lens = body.querySelector("#ftLens").value;
+      const out = body.querySelector("#ftOut");
+      btn.disabled = true;
+      out.innerHTML = `<div class="spin-row">抓取画面并识别…</div>`;
+      try {
+        const res = await fetch(mediaURL(`/api/preview?lens=${encodeURIComponent(lens)}&t=${Date.now()}`), {
+          headers: { Authorization: `Bearer ${token()}` },
+        });
+        if (!res.ok) throw new Error(`取不到画面（HTTP ${res.status}）：这个镜头现在没有解码，先确认它的「检测」是开着的`);
+        const blob = await res.blob();
+        const file = new File([blob], "live.jpg", { type: blob.type || "image/jpeg" });
+        const r = await upload("/api/faces/test", file);
+        drawFaces(out, r.faces || [], "站到镜头前、正面对着镜头、别背光，再点一次。");
       } catch (err) {
         out.innerHTML = `<div class="msg err">${esc(err.message)}</div>`;
       }
