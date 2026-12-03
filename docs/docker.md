@@ -53,6 +53,20 @@ docker exec kanjia cat /proc/1/stat | awk '{print "nice=" $19}'   # nice=-5
 
 升级只需要换 `bin/kanjiad` 再 `docker compose up -d --build`，数据不受影响。
 
+仓库里有一条命令做完这件事（上传二进制 → 同步 compose 文件 → 重新构建 → 重启 →
+等健康检查 → 打印版本和日志尾）：
+
+```powershell
+.\scripts\build.ps1                                        # 产出 dist/kanjiad-linux-amd64
+py -3 .\scripts\deploy.py --password <ssh密码> --docker      # 镜像 tag 默认 latest
+py -3 .\scripts\deploy.py --password <ssh密码> --docker --tag v0.1.8   # 想留版本 tag 时
+py -3 .\scripts\deploy.py --password <ssh密码> --docker --restart      # 二进制没变也要重启容器
+```
+
+它会把 `.dockerignore` 装到**安装根目录**（`/vol5/1000/kanjia/.dockerignore`）：构建
+上下文是 `..`，而 Docker 只读上下文根目录下的 ignore 文件，放在 `docker/` 里不生效，
+构建就会把 73 GB 录像打包进去。
+
 ## 回滚
 
 ```bash

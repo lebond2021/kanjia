@@ -4,10 +4,13 @@
 Usage:
     py -3 scripts/deploy.py --host 192.168.50.20 --user nick \
         --binary dist/kanjiad-linux-amd64 --password <pw> [--restart]
+    py -3 scripts/deploy.py --password <pw> --docker [--tag v0.1.8]
 
 It copies the binary to <remote>/bin/kanjiad, writes a default config when
-missing, (re)starts the process with setsid+nohup and then curls the health,
-version and login endpoints from the NAS itself.
+missing, then starts it one of three ways: --docker rebuilds the Compose image
+and restarts the container, --service uses the systemd unit, and the default
+runs it with setsid+nohup. Finally it waits for /api/health and prints the
+version plus the log tail, curl'ed from the NAS itself.
 """
 
 from __future__ import annotations
@@ -55,6 +58,44 @@ def run(ssh, cmd: str, sudo: bool = False, timeout: int = 120, reconnect=None):
     return code, stdout.strip(), stderr.strip()
 
 
+def install_docker_files(ssh, rc) -> int:
+    """Put the compose files on the host.
+
+    The build context is the install root, so `.dockerignore` belongs there
+    (Docker only reads the ignore file at the context root) while the compose
+    file and Dockerfile live in <root>/docker.
+    """
+    here = os.path.dirname(os.path.abspath(__file__))
+    local_dir = os.path.abspath(os.path.join(here, "..", "deploy", "docker"))
+    remote_dir = f"{REMOTE_ROOT}/docker"
+    code, out, err = run(ssh, f"mkdir -p {remote_dir}", sudo=True, reconnect=rc)
+    if code != 0:
+        print("mkdir docker dir failed:", out, err, file=sys.stderr)
+        return 1
+
+    sftp = ssh.open_sftp()
+    for name in ("Dockerfile", "docker-compose.yml", ".dockerignore", "entrypoint.sh"):
+        sftp.put(os.path.join(local_dir, name), f"/tmp/kj-{name}")
+    sftp.close()
+
+    code, out, err = run(
+        ssh,
+        f"install -m 0644 /tmp/kj-Dockerfile {remote_dir}/Dockerfile && "
+        f"install -m 0644 /tmp/kj-docker-compose.yml {remote_dir}/docker-compose.yml && "
+        f"install -m 0755 /tmp/kj-entrypoint.sh {remote_dir}/entrypoint.sh && "
+        # Docker only reads the ignore file at the build-context root, and the
+        # context here is the install root (context: .. next to the compose file).
+        f"install -m 0644 /tmp/kj-.dockerignore {REMOTE_ROOT}/.dockerignore && "
+        "rm -f /tmp/kj-Dockerfile /tmp/kj-docker-compose.yml /tmp/kj-entrypoint.sh /tmp/kj-.dockerignore",
+        sudo=True, reconnect=rc,
+    )
+    if code != 0:
+        print("install docker files failed:", out, err, file=sys.stderr)
+        return 1
+    print("compose files ->", remote_dir)
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="192.168.50.20")
@@ -64,6 +105,8 @@ def main() -> int:
     ap.add_argument("--restart", action="store_true")
     ap.add_argument("--skip-upload", action="store_true")
     ap.add_argument("--service", action="store_true", help="install/enable the systemd unit and use it to run")
+    ap.add_argument("--docker", action="store_true", help="rebuild the image and restart the compose service")
+    ap.add_argument("--tag", default="latest", help="image tag for --docker (default: latest)")
     args = ap.parse_args()
 
     if not args.password:
@@ -115,7 +158,25 @@ def main() -> int:
             return 1
         print("wrote", REMOTE_CONF)
 
-    if args.service:
+    if args.docker:
+        if install_docker_files(ssh, rc) != 0:
+            return 1
+        # systemd and compose would fight for :8600.
+        run(ssh, "systemctl stop kanjia.service 2>/dev/null || true", sudo=True, reconnect=rc)
+        run(ssh, "systemctl disable kanjia.service 2>/dev/null || true", sudo=True, reconnect=rc)
+        cmd = f"cd {REMOTE_ROOT}/docker && KANJIA_TAG={args.tag} docker compose up -d --build"
+        if args.restart:
+            cmd += " --force-recreate"
+        print("building image and restarting the service (this takes a few minutes)")
+        code, out, err = run(ssh, cmd, sudo=True, timeout=900, reconnect=rc)
+        tail = "\n".join((out + "\n" + err).strip().splitlines()[-12:])
+        print(tail)
+        if code != 0:
+            print("compose up failed:", code, file=sys.stderr)
+            return 1
+        code, out, err = run(ssh, f"cd {REMOTE_ROOT}/docker && docker compose ps", sudo=True, reconnect=rc)
+        print("compose ps:\n" + (out or err))
+    elif args.service:
         unit_local = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "deploy", "kanjia.service")
         sftp = ssh.open_sftp()
         sftp.put(os.path.abspath(unit_local), "/tmp/kanjia.service")
@@ -159,11 +220,23 @@ def main() -> int:
         pass
     ssh = rc()
     time.sleep(1.5)
+    healthy = False
+    for _ in range(20):
+        code, out, err = run(ssh, "curl -sS --max-time 3 http://127.0.0.1:8600/api/health", reconnect=rc)
+        if code == 0 and '"ok"' in out:
+            healthy = True
+            break
+        time.sleep(1.5)
+    if not healthy:
+        print("health check did not come up; logs follow", file=sys.stderr)
     for path in ("/api/health", "/api/version"):
         code, out, err = run(ssh, f"curl -sS --max-time 5 http://127.0.0.1:8600{path}", reconnect=rc)
         print(f"GET {path} -> {out or err}")
 
-    code, out, _ = run(ssh, f"tail -n 25 {REMOTE_LOG}", reconnect=rc)
+    if args.docker:
+        code, out, _ = run(ssh, "docker logs --tail 25 kanjia 2>&1", sudo=True, reconnect=rc)
+    else:
+        code, out, _ = run(ssh, f"tail -n 25 {REMOTE_LOG}", reconnect=rc)
     print("--- log tail ---")
     print(out)
 

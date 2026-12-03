@@ -40,7 +40,7 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 py -3 .\scripts\deploy.py --password <ssh密码> --service
 
 # B. Docker Compose（飞牛 fnOS / 任何装了 Docker 的机器）
-scp -r dist deploy/docker <user>@<host>:/vol5/1000/kanjia/   # 见 docs/docker.md
+py -3 .\scripts\deploy.py --password <ssh密码> --docker
 ```
 
 Docker 方式只把二进制放进镜像，`data/`、`models/`、`lib/` 与 `config.yaml` 仍留
