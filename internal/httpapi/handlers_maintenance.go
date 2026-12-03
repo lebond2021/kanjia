@@ -124,3 +124,33 @@ func (s *Server) handleBackfillClips(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": rep})
 }
 
+// handleArchive copies (or moves) segments that aged past archive_after_days to
+// the archive directory. It refuses when archiving is off instead of pretending
+// to have done something.
+func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request) {
+	if s.d.Live == nil {
+		writeErr(w, fmt.Errorf("runtime is not available"))
+		return
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+	defer cancel()
+	rep, err := s.d.Live.ArchiveNow(ctx)
+	if err != nil {
+		if errors.Is(err, runtime.ErrArchiveOff) {
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"ok":    false,
+				"error": "归档没有开启：先在设置里填归档目录，并把「多少天前的录像归档」设成大于 0",
+				"code":  "archive_off",
+			})
+			return
+		}
+		writeStorageErr(w, err)
+		return
+	}
+	_ = s.d.Store.Audit(r.Context(), "admin", "recordings.archive",
+		fmt.Sprintf("dir=%s candidates=%d copied=%d moved=%d present=%d failed=%d bytes=%d",
+			rep.Dir, rep.Candidates, rep.Copied, rep.Moved, rep.Present, rep.Failed, rep.Bytes),
+		clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": rep})
+}
+

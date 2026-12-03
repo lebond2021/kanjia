@@ -189,6 +189,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"users", "totp_enabled", `ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`},
 		{"users", "role", `ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'`},
 		{"lenses", "record_mode", `ALTER TABLE lenses ADD COLUMN record_mode TEXT NOT NULL DEFAULT ''`},
+		{"segments", "archived_at", `ALTER TABLE segments ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0`},
 	} {
 		if err := ensureColumn(ctx, s.wdb, c.table, c.column, c.ddl); err != nil {
 			return err

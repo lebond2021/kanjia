@@ -152,9 +152,29 @@ export async function render(root) {
             <small>单个镜头可以在「相机」页覆盖。动静模式带几秒前摇，画面静止 20 秒后自动收尾；没人没车的时间不落盘。</small>
           </div>
         </div>
+          <div class="set-field">
+            <span>归档目录（绝对路径，留空 = 不归档）</span>
+            <input id="sArchDir" value="${esc(cfg.archive_dir || "")}" placeholder="/vol1/backup/kanjia-recordings">
+            <small>第二块盘或网络挂载。归档只复制（或搬走）老段，正在录的不动。</small>
+          </div>
+          <div class="set-field">
+            <span>多少天前的录像归档（0 = 关闭）</span>
+            <input id="sArchDays" type="number" min="0" max="3650" value="${cfg.archive_after_days ?? 0}">
+            <small>必须小于保留天数，否则段还没归档就被删了。每小时自动跑一次。</small>
+          </div>
+          <div class="set-field">
+            <span>归档方式</span>
+            <label class="row gap-2 fs-13" style="align-items:center">
+              <input id="sArchMove" type="checkbox" ${cfg.archive_move ? "checked" : ""}>
+              <span>复制后删除本地文件（只留归档那一份）</span>
+            </label>
+            <small>不勾＝本地和归档各留一份；勾上＝把录像搬到归档盘，本地盘腾出空间。</small>
+          </div>
+        </div>
         <div class="row mt-2">
           <button class="btn sm ghost" id="sCheckRec">检查录像目录</button>
           <button class="btn sm ghost" id="sCheckCache">检查缓存目录</button>
+          <button class="btn sm ghost" id="sArchNow">立即归档一次</button>
           <span class="grow"></span>
           <span class="dim fs-12" id="sDirMsg"></span>
         </div>
@@ -242,11 +262,33 @@ export async function render(root) {
     };
     saveBtn("#sCheckRec", () => check(txt("#sRecDir"), "#sCheckRec"));
     saveBtn("#sCheckCache", () => check(txt("#sCacheDir"), "#sCheckCache"));
+    // Manual archive pass: reports what the sweep actually did, so "0 copied"
+    // reads as "nothing was old enough" rather than "the button is broken".
+    saveBtn("#sArchNow", async () => {
+      const msg = body.querySelector("#sDirMsg");
+      msg.className = "dim";
+      msg.textContent = "归档中…";
+      try {
+        const r = await api("/api/maintenance/archive", { method: "POST", body: {} });
+        const x = r.result || {};
+        const parts = [`候选 ${x.candidates || 0}`, `复制 ${x.copied || 0}`, `跳过 ${x.present || 0}`, `失败 ${x.failed || 0}`, fmtB(x.bytes || 0)];
+        if (x.moved) parts.push(`已搬走 ${x.moved}`);
+        msg.textContent = parts.join(" · ");
+        toast(x.failed ? "归档完成，有失败项" : "归档完成", x.failed ? "err" : "ok");
+      } catch (e) {
+        msg.className = "err";
+        msg.textContent = e.message;
+        toast(e.message, "err");
+      }
+    });
     saveBtn("#sSave", () => save({
       recordings_dir: txt("#sRecDir"),
       cache_dir: txt("#sCacheDir"),
       cache_limit_gb: num("#sCacheLimit"),
       record_mode: body.querySelector("#sRecMode") ? body.querySelector("#sRecMode").value : undefined,
+      archive_dir: txt("#sArchDir"),
+      archive_after_days: num("#sArchDays"),
+      archive_move: body.querySelector("#sArchMove") ? body.querySelector("#sArchMove").checked : undefined,
       segment_sec: num("#sSeg"),
       retain_days: num("#sRetain"),
       event_retain_days: num("#sEvRetain"),

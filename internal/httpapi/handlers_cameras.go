@@ -39,6 +39,9 @@ type Live interface {
 	SetLensDetection(ctx context.Context, lensID string, motion, ai bool, settings string)
 	SetLensRecording(lensID string, on bool)
 	SetLensRecordMode(lensID, mode string)
+	// ArchiveNow copies or moves old segments to storage.archive_dir and
+	// reports what the pass did.
+	ArchiveNow(ctx context.Context) (runtime.ArchiveReport, error)
 	SetToken(ctx context.Context, token string) error
 	SetTokenInfo(ctx context.Context, token, refresh string, expires time.Time) error
 	SetRefreshToken(ctx context.Context, refresh string) error

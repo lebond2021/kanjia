@@ -15,7 +15,7 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 |---|---|
 | 实时 | 多路 MSE 直播（默认 720p H.264，1.2 Mbps）、HLS、RTSP（TCP interleaved）、原画 HEVC 直通 |
 | 回放 | 时间轴 + 段列表 + 检测索引（5 分钟分桶密度条，按类型筛，`n`/`p` 跳上一条）；区间无损导出；**多镜头同步**：一条时钟驱动最多 4 路，没录像的镜头会明确标注 |
-| 录制 | 原码流直存不转码；连续录制或「有动静才录」（内存前摇 6 秒、静止 20 秒收尾，静止时盘上不落空段）；按类型保留与容量上限 |
+| 录制 | 原码流直存不转码；连续录制或「有动静才录」（内存前摇 6 秒、静止 20 秒收尾，静止时盘上不落空段）；老录像可归档到第二块盘/网络挂载；按类型保留与容量上限 |
 | 事件 | 运动 / person / vehicle / pet / 越线 / 停留事件、带框缩略图、pre/post 切片、批量删除、已处理标记；按人名 / 规则名 / 镜头名搜索，按人筛选，只看有切片，显示真实总数 |
 | 检测 | 运动与 AI 各自「镜头 → 相机 → 全局」三层三态开关；16×16 检测网格 + 8×8 排除区（在真实画面上涂选）；固定目标抑制；运动门控；按类型阈值；目标跟踪（每个对象一个 `track_id`，只上报连续两帧都存在的目标）；兴趣区 / 越线 / 停留三类区域规则 |
 | 人脸 | 人物库、从已识别的候选脸里挑选录入、按人通知、试照片识别；模型与特征都只在本机 |
@@ -126,7 +126,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 共享与接入：`GET|POST /api/boards`、`PATCH|DELETE /api/boards/{id}`、`POST /api/boards/{id}/rotate`、`GET /share/<token>`、`GET /api/share/<token>/…`、`GET|POST /api/apikeys`、`DELETE /api/apikeys/{id}`。
 
-维护：`GET /api/backup`、`POST /api/backup/restore`、`GET /api/diagnostics`、`GET|POST /api/maintenance/reconcile`、`POST /api/maintenance/clips`、`GET /api/maintenance/patrol?days=7`、`GET /api/cache`、`POST /api/cache/purge`、`GET /api/alerts`、`POST /api/alerts/{id}/ack`。
+维护：`GET /api/backup`、`POST /api/backup/restore`、`GET /api/diagnostics`、`GET|POST /api/maintenance/reconcile`、`POST /api/maintenance/clips`、`POST /api/maintenance/archive`、`GET /api/maintenance/patrol?days=7`、`GET /api/cache`、`POST /api/cache/purge`、`GET /api/alerts`、`POST /api/alerts/{id}/ack`。
 
 监控：`GET /metrics`（Prometheus 文本格式，需要认证）。
 
@@ -184,6 +184,35 @@ curl -X PATCH http://HOST:8600/api/lenses/14e50f073c83a0d2%231 \
 ```
 
 `record_mode` 传空串表示「跟随全局」。取值只有 `continuous` / `motion`，别的返回 400。
+
+## 远程存储（归档）
+
+录像盘写满是最常见的「夜里就不录了」。把老录像复制到第二块盘或网络挂载，就能让录像盘只保留最近这一段。
+
+```yaml
+storage:
+  archive_dir: /vol1/backup/kanjia        # 空 = 不归档
+  archive_after_days: 7                   # 0 = 不归档
+  archive_move: false                     # true = 复制后删本地
+```
+
+- **只处理已关闭、且结束时间早于 `archive_after_days` 的段**，正在写的那段永远不动。
+- 目录结构在归档侧原样保留（`<lens>/<ch>/<日期>/<时间>.mp4`），所以归档盘上的文件可以直接用播放器打开，也不依赖本项目的数据库。
+- `archive_move: true` 时先复制、校验大小，再把数据库里的 `path` 指向归档位置，最后才删本地文件——中途断电最多多留一份，不会丢。
+- 每小时自动跑一次，一次最多 200 段；也可以随时点设置页的「立即归档一次」，返回这一轮复制了几段、多少字节。
+- 归档状态记在 `segments.archived_at`，已归档的段不会被重复复制；每次重启后进度不会归零。
+- `archive_after_days` 必须小于 `retain_days`，否则段还没等到归档就被保留策略删了。
+
+手动归档并看结果：
+
+```bash
+curl -X POST http://HOST:8600/api/maintenance/archive \
+  -H "Authorization: Bearer TOKEN"
+# {"ok":true,"result":{"dir":"/vol1/backup/kanjia","candidates":200,"copied":200,
+#  "moved":0,"present":0,"failed":0,"bytes":3566005787}}
+```
+
+归档没开启时这个接口返回 400 `archive_off`，不会假装做完了。
 
 ## 手机与 PWA
 

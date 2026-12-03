@@ -473,3 +473,64 @@ func (s *Store) SegmentsBefore(ctx context.Context, cutMS int64, limit int) ([]S
 	}
 	return out, rows.Err()
 }
+
+// SegmentsToArchive lists closed segments that ended before cutMS and have not
+// been archived yet, oldest first. Segments without a file (path empty) are
+// skipped: there is nothing to copy.
+func (s *Store) SegmentsToArchive(ctx context.Context, cutMS int64, limit int) ([]Segment, error) {
+	if limit <= 0 {
+		limit = 200
+	}
+	rows, err := s.query(ctx,
+		`SELECT `+segmentCols+` FROM segments
+		 WHERE archived_at = 0 AND closed = 1 AND path <> '' AND end_ms < ?
+		 ORDER BY start_ms ASC LIMIT ?`, cutMS, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: segments to archive: %w", err)
+	}
+	defer rows.Close()
+	out := make([]Segment, 0, limit)
+	for rows.Next() {
+		seg, err := scanSegment(rows)
+		if err != nil {
+			return nil, fmt.Errorf("store: scan segment: %w", err)
+		}
+		out = append(out, seg)
+	}
+	return out, rows.Err()
+}
+
+// MarkSegmentArchived records that a copy exists in the archive dir. The row
+// keeps pointing at the local file, so playback is unaffected.
+func (s *Store) MarkSegmentArchived(ctx context.Context, id, atMS int64) error {
+	if _, err := s.wdb.ExecContext(ctx, `UPDATE segments SET archived_at = ? WHERE id = ?`, atMS, id); err != nil {
+		return fmt.Errorf("store: mark archived: %w", err)
+	}
+	return nil
+}
+
+// MoveSegmentPath repoints a segment at the archive copy and marks it archived.
+// Used by archive_move, where the local file is deleted after the copy checks out.
+func (s *Store) MoveSegmentPath(ctx context.Context, id int64, path string, atMS int64) error {
+	res, err := s.wdb.ExecContext(ctx,
+		`UPDATE segments SET path = ?, archived_at = ? WHERE id = ?`, path, atMS, id)
+	if err != nil {
+		return fmt.Errorf("store: move segment: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// ArchivedBytes reports how many bytes live in the archive, for the storage card.
+func (s *Store) ArchivedBytes(ctx context.Context) (int64, int, error) {
+	var bytes int64
+	var count int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT COALESCE(SUM(bytes), 0), COUNT(*) FROM segments WHERE archived_at > 0`).Scan(&bytes, &count)
+	if err != nil {
+		return 0, 0, fmt.Errorf("store: archived bytes: %w", err)
+	}
+	return bytes, count, nil
+}

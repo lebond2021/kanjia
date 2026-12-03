@@ -99,6 +99,16 @@ type Storage struct {
 	CacheDir        string `yaml:"cache_dir"`
 	CacheLimitGB    int    `yaml:"cache_limit_gb"`
 	MinFreeGB       int    `yaml:"min_free_gb"`
+	// ArchiveDir is a second location (another disk, an NFS/SMB mount) that
+	// closed segments are copied to once they are ArchiveAfterDays old.
+	// Empty disables archiving.
+	ArchiveDir string `yaml:"archive_dir"`
+	// ArchiveAfterDays is how old a segment must be before it is archived.
+	// 0 disables archiving even when ArchiveDir is set.
+	ArchiveAfterDays int `yaml:"archive_after_days"`
+	// ArchiveMove deletes the local copy after a verified archive, freeing the
+	// fast disk. Off by default: the archive is a second copy, not a migration.
+	ArchiveMove bool `yaml:"archive_move"`
 }
 
 // Motion controls the frame-differencing detector.
@@ -226,6 +236,7 @@ func Default() Config {
 			WaterPercent:    85,
 			CacheLimitGB:    20,
 			MinFreeGB:       20,
+			ArchiveAfterDays: 0,
 		},
 		Motion: Motion{
 			Enabled: true,
@@ -529,6 +540,13 @@ func (c Config) Validate() error {
 	}
 	checkInt("retain_days", c.Storage.RetainDays, 0, 3650)
 	checkInt("event_retain_days", c.Storage.EventRetainDays, 0, 3650)
+	checkInt("archive_after_days", c.Storage.ArchiveAfterDays, 0, 3650)
+	if c.Storage.ArchiveDir != "" && !filepath.IsAbs(c.Storage.ArchiveDir) {
+		add("archive_dir", "必须是绝对路径")
+	}
+	if c.Storage.ArchiveDir != "" && samePath(c.Storage.ArchiveDir, c.Storage.RecordingsDir) {
+		add("archive_dir", "不能和 recordings_dir 相同")
+	}
 	for t, days := range c.Storage.EventRetainByType {
 		if !validEventType(t) {
 			add("event_retain_by_type", "未知的事件类型："+t)
@@ -694,6 +712,17 @@ func resolveUnder(base, p string) string {
 		return filepath.Clean(p)
 	}
 	return filepath.Join(base, p)
+}
+
+// samePath reports whether two paths point at the same directory, tolerating
+// a trailing slash or a redundant "..". Symlinks are not resolved: a mount
+// that aliases the recording dir would still slip through, and the archiver
+// refuses to copy a file onto itself anyway.
+func samePath(a, b string) bool {
+	if a == "" || b == "" {
+		return false
+	}
+	return filepath.Clean(a) == filepath.Clean(b)
 }
 
 func clampInt(v, lo, hi int) int {

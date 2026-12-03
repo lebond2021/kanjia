@@ -51,6 +51,9 @@ type Runtime struct {
 	stopping atomic.Bool
 	stopOnce sync.Once
 
+	// archiveBusy guards against two archive passes copying the same files.
+	archiveBusy atomic.Bool
+
 	refreshToken     string
 	tokenDevice      string
 	passToken        string
@@ -651,6 +654,9 @@ func (r *Runtime) retentionLoop() {
 				rcancel()
 			}
 			if tick%12 == 0 {
+				// Archive before retention so a segment that is about to age out
+				// still gets its copy when archive_after_days < retain_days.
+				r.archiveLoopTick(r.ctx)
 				ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
 				if err := r.st.Maintain(ctx); err != nil {
 					r.log.Warn("store maintenance failed", "err", err)

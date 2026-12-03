@@ -21,6 +21,9 @@ type settingsPayload struct {
 	WaterPercent    int     `json:"water_percent"`
 	MinFreeGB       int     `json:"min_free_gb"`
 	RecordingsDir   string  `json:"recordings_dir"`
+	ArchiveDir      string  `json:"archive_dir"`
+	ArchiveAfterDays int    `json:"archive_after_days"`
+	ArchiveMove     bool    `json:"archive_move"`
 	CacheDir        string  `json:"cache_dir"`
 	CacheLimitGB    int     `json:"cache_limit_gb"`
 	MotionEnabled   bool    `json:"motion_enabled"`
@@ -100,6 +103,9 @@ type settingsPatch struct {
 	WaterPercent    *int     `json:"water_percent"`
 	MinFreeGB       *int     `json:"min_free_gb"`
 	RecordingsDir   *string  `json:"recordings_dir"`
+	ArchiveDir      *string  `json:"archive_dir"`
+	ArchiveAfterDays *int    `json:"archive_after_days"`
+	ArchiveMove     *bool    `json:"archive_move"`
 	CacheDir        *string  `json:"cache_dir"`
 	CacheLimitGB    *int     `json:"cache_limit_gb"`
 	MotionEnabled   *bool    `json:"motion_enabled"`
@@ -181,6 +187,9 @@ func (s *Server) settingsFrom(cfg config.Config) settingsPayload {
 		WaterPercent:    cfg.Storage.WaterPercent,
 		MinFreeGB:       cfg.Storage.MinFreeGB,
 		RecordingsDir:   cfg.Storage.RecordingsDir,
+		ArchiveDir:      cfg.Storage.ArchiveDir,
+		ArchiveAfterDays: cfg.Storage.ArchiveAfterDays,
+		ArchiveMove:     cfg.Storage.ArchiveMove,
 		CacheDir:        cfg.Storage.CacheDir,
 		CacheLimitGB:    cfg.Storage.CacheLimitGB,
 		MotionEnabled:   cfg.Motion.Enabled,
@@ -296,6 +305,9 @@ func applySettingsPatch(cfg config.Config, p settingsPatch) config.Config {
 	setInt(&cfg.Storage.WaterPercent, p.WaterPercent)
 	setInt(&cfg.Storage.MinFreeGB, p.MinFreeGB)
 	setString(&cfg.Storage.RecordingsDir, p.RecordingsDir)
+	setString(&cfg.Storage.ArchiveDir, p.ArchiveDir)
+	setInt(&cfg.Storage.ArchiveAfterDays, p.ArchiveAfterDays)
+	setBool(&cfg.Storage.ArchiveMove, p.ArchiveMove)
 	setString(&cfg.Storage.CacheDir, p.CacheDir)
 	setInt(&cfg.Storage.CacheLimitGB, p.CacheLimitGB)
 	setBool(&cfg.Motion.Enabled, p.MotionEnabled)
