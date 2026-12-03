@@ -35,6 +35,9 @@ type settingsPayload struct {
 	MinScore        float64 `json:"ai_min_score"`
 	AIFPS           float64 `json:"ai_fps"`
 	AIEventGapSec   int     `json:"ai_event_gap_sec"`
+	AIProvider      string  `json:"ai_provider"`
+	AIThreads       int     `json:"ai_threads"`
+	AIOpenVINODev   string  `json:"ai_openvino_device"`
 	AIClasses       []int   `json:"ai_classes"`
 	// AIClassMinScore is the per-kind detector threshold: a cat is far smaller
 	// than a car, so one global cut either misses pets or floods on lanterns.
@@ -117,6 +120,9 @@ type settingsPatch struct {
 	MinScore        *float64 `json:"ai_min_score"`
 	AIFPS           *float64 `json:"ai_fps"`
 	AIEventGapSec   *int     `json:"ai_event_gap_sec"`
+	AIProvider      *string  `json:"ai_provider"`
+	AIThreads       *int     `json:"ai_threads"`
+	AIOpenVINODev   *string  `json:"ai_openvino_device"`
 	AIClasses       *[]int   `json:"ai_classes"`
 	// AIClassMinScore replaces the whole map: send {} to fall back to
 	// ai_min_score for every kind.
@@ -201,6 +207,9 @@ func (s *Server) settingsFrom(cfg config.Config) settingsPayload {
 		MinScore:        cfg.AI.MinScore,
 		AIFPS:           cfg.AI.FPS,
 		AIEventGapSec:   cfg.AI.EventGapSec,
+		AIProvider:      cfg.AI.Provider,
+		AIThreads:       cfg.AI.Threads,
+		AIOpenVINODev:   cfg.AI.OpenVINODevice,
 		AIClasses:       classes,
 		AIClassMinScore: cfg.AI.ClassMinScore,
 		LiveHeight:      cfg.Stream.LiveHeight,
@@ -322,6 +331,9 @@ func applySettingsPatch(cfg config.Config, p settingsPatch) config.Config {
 	}
 	setFloat(&cfg.AI.FPS, p.AIFPS)
 	setInt(&cfg.AI.EventGapSec, p.AIEventGapSec)
+	setString(&cfg.AI.Provider, p.AIProvider)
+	setInt(&cfg.AI.Threads, p.AIThreads)
+	setString(&cfg.AI.OpenVINODevice, p.AIOpenVINODev)
 	if p.AIClasses != nil {
 		cfg.AI.Classes = append([]int(nil), (*p.AIClasses)...)
 	}

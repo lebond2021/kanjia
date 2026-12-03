@@ -471,3 +471,22 @@ MSE 延迟 1–2 秒，够用但拖动镜头、看门口来人时能感觉到。
 
 **验证**：`scripts/_ui_webrtc.js` 9 项（按钮渲染、协商、`videoWidth>0`、`srcObject` 存在、`/api/webrtc/viewers` 计数、切走后会话归零、无页面异常）；`scripts/_shot_webrtc.js` 抓一帧和 MSE 对比确认画面正确；`_hold_rtc.js` + `runs/cgroup_cpu.py` 实测一路 HEVC 观看者约多花 20% 单核。
 
+## 推理后端：把插头接好，但没假装通电（P2，2026-12-04）
+
+计划里写的是「OpenVINO 推理加速」。做之前先量了一眼现状：三路 1080p、yolo11n 640 输入、两线程，单帧 **40–55 ms**，而检测只在运动网格有变化时才跑，夜间大部分帧根本不进模型。也就是说推理不是这台机器的瓶颈。
+
+再看配套的 `libonnxruntime.so`：`strings -a libonnxruntime.so | grep -c -i openvino` 返回 **0**。官方发布的 ONNX Runtime 是 CPU 构建，不带 OpenVINO 执行后端；要真用上，得自己编一份带 EP 的库、镜像里再装 OpenVINO 运行时（几百 MB），而且 EP 对 dynamic shape 的模型行为要和这里逐帧验证过。
+
+所以这一版做的是**接好插头，并在插不通时明说**：
+
+- `ai.provider` / `ai.openvino_device` / `ai.threads` 三个配置项，设置页里也有对应控件。
+- `ai.threads` 立刻有用：它是 intra-op 线程数，直接进 session options，改完重启进程即生效（实测 4 线程时 `/api/ai/status` 报 `threads: 4`）。
+- `ai.provider: openvino` 会真的去 `AppendExecutionProviderOpenVINO`。库不支持时**第一步就失败**（`SessionOptionsAppendExecutionProvider_OpenVINO_V2: Failed to load shared library`）。
+
+**这里踩了一个自己挖的坑**：最初只把「会话创建失败」当成可回落的条件，而 EP 挂载失败发生在更早的 `AppendExecutionProviderOpenVINO` 里，于是错误直接冒到 `New`、`aiDet` 为 nil，检测**整条链路变哑**——配置里写个 openvino 就成了「看家不报事」。现在的顺序是：先用目标 provider 建 options，失败就记一条 `ai: openvino unavailable, falling back to cpu` 再用 CPU 重建，之后才建 session。会话创建本身再失败才算真失败。
+
+`/api/ai/status` 里的 `provider`、`threads` 取的是 **Detector 实际建成的那一组**，不是配置回显——否则「配了 openvino、跑在 cpu」这种情况在界面上看不出来。
+
+**验证**：`scripts/_ai_ep_check.py` 14 项（provider 初始 cpu、线程 4 生效且落盘、openvino 回落 cpu 且 `ready: true`、未知后端 400、恢复 cpu/2）；`scripts/_ui_ai.js` 8 项（下拉两个后端、值与配置一致、线程框与运行时一致、回落说明在字段旁、无页面异常）；日志里能看到 `level=WARN msg="ai: openvino unavailable, falling back to cpu"` 紧跟下一行 `provider=cpu`。
+
+**没做的**：没有自己编带 OpenVINO EP 的 onnxruntime，也没有做模型 IR 转换——这两步要占用一份镜像体积，收益在当前场景下量不出来。

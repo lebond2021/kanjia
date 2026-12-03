@@ -135,6 +135,14 @@ type AI struct {
 	ClassMinScore map[string]float64 `yaml:"class_min_score"`
 	// EventGapSec merges repeated hits of the same kind into one open event row.
 	EventGapSec int `yaml:"event_gap_sec"`
+	// Provider picks where inference runs: "cpu" (default) or "openvino".
+	// OpenVINO needs a libonnxruntime built with that execution provider;
+	// with a stock library the daemon logs a warning and stays on CPU.
+	Provider string `yaml:"provider"`
+	// OpenVINODevice is the device_type for that provider ("CPU", "GPU", "AUTO").
+	OpenVINODevice string `yaml:"openvino_device"`
+	// Threads is the ONNX Runtime intra-op thread count. 0 means 2.
+	Threads int `yaml:"threads"`
 }
 
 // Face controls the local face library (YuNet detection + SFace embeddings).
@@ -255,6 +263,8 @@ func Default() Config {
 			Concurrency: 1,
 			FPS:         2,
 			EventGapSec: 20,
+			Provider:    "cpu",
+			Threads:     2,
 			// Vehicles are large and unambiguous; pets are often a handful of
 			// pixels, so they get a lower bar instead of never appearing.
 			ClassMinScore: map[string]float64{"person": 0.45, "vehicle": 0.50, "pet": 0.35},
@@ -442,6 +452,13 @@ func (c *Config) finalize() error {
 	c.AI.Concurrency = clampInt(c.AI.Concurrency, 1, 8)
 	c.AI.FPS = clampFloat(c.AI.FPS, 0.1, 10)
 	c.AI.EventGapSec = clampInt(c.AI.EventGapSec, 0, 3600)
+	c.AI.Threads = clampInt(c.AI.Threads, 0, 16)
+	if c.AI.Provider == "" {
+		c.AI.Provider = "cpu"
+	}
+	if c.AI.OpenVINODevice == "" {
+		c.AI.OpenVINODevice = "CPU"
+	}
 	c.Face.MinScore = clampFloat(c.Face.MinScore, 0.3, 0.99)
 	c.Face.MatchThreshold = clampFloat(c.Face.MatchThreshold, 0.1, 0.99)
 	c.Face.MatchMargin = clampFloat(c.Face.MatchMargin, 0, 0.5)
@@ -572,6 +589,15 @@ func (c Config) Validate() error {
 	checkFloat("ai_min_score", c.AI.MinScore, 0.1, 0.99)
 	checkFloat("ai_fps", c.AI.FPS, 0.1, 10)
 	checkInt("ai_event_gap_sec", c.AI.EventGapSec, 0, 3600)
+	checkInt("ai_threads", c.AI.Threads, 0, 16)
+	if c.AI.Provider != "" && c.AI.Provider != "cpu" && c.AI.Provider != "openvino" {
+		add("ai_provider", "只接受 cpu 或 openvino")
+	}
+	switch strings.ToUpper(c.AI.OpenVINODevice) {
+	case "", "CPU", "GPU", "AUTO", "NPU":
+	default:
+		add("ai_openvino_device", "只接受 CPU、GPU、AUTO 或 NPU")
+	}
 	for kind, v := range c.AI.ClassMinScore {
 		if kind == "motion" || !validEventType(kind) {
 			add("ai_class_min_score."+kind, "只接受 person、vehicle、pet、object")

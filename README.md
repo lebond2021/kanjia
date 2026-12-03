@@ -420,6 +420,21 @@ scrape_configs:
 
 接口本身一直很快——同一台机器上 `/api/events?limit=50` 约 8 ms、`/api/detections` 约 4 ms、`/api/preview` 约 16 ms（loopback 实测）。
 
+### 推理后端与线程
+
+设置 → AI 检测里有两项直接作用于 ONNX Runtime 会话：
+
+```yaml
+ai:
+  provider: cpu          # cpu | openvino
+  openvino_device: CPU   # CPU | GPU | AUTO | NPU（只对 openvino 有意义）
+  threads: 2             # 0 表示默认 2
+```
+
+- **`threads`** 是 intra-op 线程数。三路 1080p、yolo11n 640 输入在这台 N100 上一帧约 **40–55 ms**（2 线程）；线程越多单帧越快，但会和录像、界面抢同一批核心，所以默认只给两个。
+- **`provider: openvino`** 只在推理库带 OpenVINO 执行后端时才生效。仓库配套的 `libonnxruntime.so` 是官方 CPU 构建，没有这个后端——选它时日志会写一行 `ai: openvino unavailable, falling back to cpu`，检测照常工作，不会因此变哑。要用上它，得换一份带 OpenVINO EP 的 onnxruntime（镜像里还要装 OpenVINO 运行时），换完 `/api/ai/status` 的 `provider` 会显示 `openvino`。
+- `/api/ai/status` 的 `provider`、`threads` 报的是**实际生效**的值，不是配置里写的那个。
+
 ### 目标跟踪
 
 检测器每帧只给出一串框，帧与帧之间没有对应关系。`internal/track` 补上这层身份：同一路镜头上，每个对象拿到一个自增的 `track_id`，写进事件的 `detections` JSON：

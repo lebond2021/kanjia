@@ -1152,6 +1152,14 @@ export async function render(root) {
             <small>与运动检测共用同一条解码管道。</small></label>
           <label class="set-field"><span>同类事件合并窗口（秒）</span><input id="aGap" type="number" min="0" max="3600" value="${cfg.ai_event_gap_sec ?? 20}">
             <small>窗口内重复命中只延长同一条事件。</small></label>
+          <label class="set-field"><span>推理后端</span>
+            <select id="aProv">
+              <option value="cpu" ${(cfg.ai_provider || "cpu") === "cpu" ? "selected" : ""}>CPU（ONNX Runtime）</option>
+              <option value="openvino" ${cfg.ai_provider === "openvino" ? "selected" : ""}>OpenVINO（需带该后端的推理库）</option>
+            </select>
+            <small>OpenVINO 需要替换成带该执行后端的 libonnxruntime；库不支持时自动回落到 CPU 并在日志里说明。</small></label>
+          <label class="set-field"><span>推理线程数</span><input id="aThr" type="number" min="0" max="16" value="${cfg.ai_threads ?? 2}">
+            <small>0 表示默认 2。线程越多单帧越快，但会和录制、界面抢 CPU。</small></label>
         </div>
       </div>
 
@@ -1204,6 +1212,8 @@ export async function render(root) {
         ai_min_score: num("#aSc"),
         ai_fps: num("#aFps"),
         ai_event_gap_sec: num("#aGap"),
+      ai_provider: document.querySelector("#aProv") ? document.querySelector("#aProv").value : undefined,
+      ai_threads: num("#aThr"),
         ai_classes: picked,
         ai_class_min_score: {
           person: num("#aTp"),

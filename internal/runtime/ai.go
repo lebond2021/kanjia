@@ -314,6 +314,8 @@ type AIStatus struct {
 	MinScore    float64  `json:"min_score"`
 	FPS         float64  `json:"fps"`
 	EventGapSec int      `json:"event_gap_sec"`
+	Provider    string   `json:"provider"`
+	Threads     int      `json:"threads"`
 	Classes     []string `json:"classes"`
 	Lenses      []AIStat `json:"lenses"`
 	LastInferMS int64    `json:"last_infer_ms"`
@@ -334,6 +336,9 @@ func (r *Runtime) aiConfig() ai.Options {
 		MaxItems:  32,
 		Classes:   classes,
 		Logger:    r.log,
+		Provider:      r.cfg.AI.Provider,
+		OpenVINODevice: r.cfg.AI.OpenVINODevice,
+		Threads:       r.cfg.AI.Threads,
 	}
 }
 
@@ -711,6 +716,14 @@ func (r *Runtime) AIStatus() AIStatus {
 		MinScore:    r.cfg.AI.MinScore,
 		FPS:         r.cfg.AI.FPS,
 		EventGapSec: r.cfg.AI.EventGapSec,
+		Provider:    ai.NormalizeProvider(r.cfg.AI.Provider),
+		Threads:     r.cfg.AI.Threads,
+	}
+	if r.aiDet != nil {
+		// Report where inference really runs, not what the config asked for:
+		// an unavailable OpenVINO provider silently lands on CPU.
+		st.Provider = r.aiDet.Provider()
+		st.Threads = r.aiDet.Threads()
 	}
 	switch {
 	case !r.cfg.AI.Enabled:

@@ -9,6 +9,8 @@ import (
 	"log/slog"
 	"os"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 
 	ort "github.com/yalue/onnxruntime_go"
@@ -46,6 +48,17 @@ type Options struct {
 	// that keeps cars quiet silently drops every pet.
 	PerKind map[string]float64
 	Logger  *slog.Logger
+	// Provider picks where inference runs: "cpu" (default) or "openvino".
+	// OpenVINO only works when the libonnxruntime on disk was built with the
+	// OpenVINO execution provider; New falls back to CPU and says so loudly
+	// rather than leaving detection dead.
+	Provider string
+	// OpenVINODevice is the device_type handed to that provider ("CPU",
+	// "GPU", "AUTO"). Empty means "CPU".
+	OpenVINODevice string
+	// Threads is the intra-op thread count. 0 keeps the conservative default
+	// of 2, which suits a NAS shared with the recorder and the UI.
+	Threads int
 }
 
 // minFor returns the score threshold that applies to one COCO class.
@@ -69,7 +82,33 @@ func (o *Options) fill() {
 	if o.Logger == nil {
 		o.Logger = slog.Default()
 	}
+	o.Provider = NormalizeProvider(o.Provider)
+	if o.OpenVINODevice == "" {
+		o.OpenVINODevice = "CPU"
+	}
+	if o.Threads < 0 {
+		o.Threads = 0
+	}
+	if o.Threads > 16 {
+		o.Threads = 16
+	}
 }
+
+// NormalizeProvider maps a configured name onto the two providers this build
+// knows how to ask for. Unknown names mean CPU: a typo must not disable
+// detection.
+func NormalizeProvider(p string) string {
+	if strings.EqualFold(strings.TrimSpace(p), ProviderOpenVINO) {
+		return ProviderOpenVINO
+	}
+	return ProviderCPU
+}
+
+// Provider names accepted in the config.
+const (
+	ProviderCPU      = "cpu"
+	ProviderOpenVINO = "openvino"
+)
 
 var (
 	envOnce sync.Once
@@ -108,6 +147,9 @@ type Detector struct {
 	in   *ort.Tensor[float32]
 	out  *ort.Tensor[float32]
 
+	provider string
+	threads  int
+
 	mu sync.Mutex
 }
 
@@ -134,41 +176,100 @@ func New(opt Options) (*Detector, error) {
 		in.Destroy()
 		return nil, fmt.Errorf("ai: output tensor: %w", err)
 	}
-	// Keep inference cheap and predictable on a shared NAS CPU: two intra-op
-	// threads, one inter-op thread, and no spin-waiting between runs (the ORT
-	// default spins worker threads, which shows up as several busy cores).
-	so, err := ort.NewSessionOptions()
+	// Keep inference cheap and predictable on a shared NAS CPU: the intra-op
+	// thread count is configurable (default two), one inter-op thread, and no
+	// spin-waiting between runs (the ORT default spins worker threads, which
+	// shows up as several busy cores).
+	provider := opt.Provider
+	so, err := newSessionOptions(provider, opt)
+	if err != nil && provider == ProviderOpenVINO {
+		// The OpenVINO provider is a build-time option of libonnxruntime: a
+		// stock build refuses to even attach it ("failed to load shared
+		// library"). Dropping to CPU beats turning detection off because of a
+		// settings value.
+		opt.Logger.Warn("ai: openvino unavailable, falling back to cpu", "err", err)
+		provider = ProviderCPU
+		so, err = newSessionOptions(provider, opt)
+	}
 	if err != nil {
 		in.Destroy()
 		out.Destroy()
-		return nil, fmt.Errorf("ai: session options: %w", err)
-	}
-	defer so.Destroy()
-	for k, v := range map[string]string{
-		"session.intra_op.thread_num":     "2",
-		"session.inter_op.thread_num":     "1",
-		"session.intra_op.allow_spinning": "0",
-		"session.inter_op.allow_spinning": "0",
-	} {
-		if err := so.AddSessionConfigEntry(k, v); err != nil {
-			in.Destroy()
-			out.Destroy()
-			return nil, fmt.Errorf("ai: session option %s: %w", k, err)
-		}
+		return nil, err
 	}
 	sess, err := ort.NewAdvancedSession(opt.ModelPath,
 		[]string{inputs[0].Name}, []string{outputs[0].Name},
 		[]ort.Value{in}, []ort.Value{out}, so)
+	so.Destroy()
+	if err != nil && provider == ProviderOpenVINO {
+		// The OpenVINO provider is a build-time option of libonnxruntime. A
+		// stock build answers "no such provider", and dropping to CPU is far
+		// better than turning detection off because of a settings value.
+		opt.Logger.Warn("ai: openvino unavailable, falling back to cpu", "err", err)
+		provider = ProviderCPU
+		so, oerr := newSessionOptions(provider, opt)
+		if oerr == nil {
+			sess, err = ort.NewAdvancedSession(opt.ModelPath,
+				[]string{inputs[0].Name}, []string{outputs[0].Name},
+				[]ort.Value{in}, []ort.Value{out}, so)
+			so.Destroy()
+		}
+	}
 	if err != nil {
 		in.Destroy()
 		out.Destroy()
 		return nil, fmt.Errorf("ai: session: %w", err)
 	}
+	threads := opt.Threads
+	if threads <= 0 {
+		threads = defaultThreads
+	}
 	opt.Logger.Info("ai: model loaded", "model", opt.ModelPath, "size", n, "min_score", opt.MinScore,
 		"person_min", opt.minFor(0), "vehicle_min", opt.minFor(2), "pet_min", opt.minFor(16),
-		"runtime", ort.GetVersion())
-	return &Detector{opt: opt, sess: sess, in: in, out: out}, nil
+		"runtime", ort.GetVersion(), "provider", provider, "threads", threads)
+	return &Detector{opt: opt, sess: sess, in: in, out: out, provider: provider, threads: threads}, nil
 }
+
+// defaultThreads matches the pre-config behaviour.
+const defaultThreads = 2
+
+// newSessionOptions builds one set of options for the given provider. The
+// caller owns the result and must Destroy it.
+func newSessionOptions(provider string, opt Options) (*ort.SessionOptions, error) {
+	so, err := ort.NewSessionOptions()
+	if err != nil {
+		return nil, fmt.Errorf("ai: session options: %w", err)
+	}
+	threads := opt.Threads
+	if threads <= 0 {
+		threads = defaultThreads
+	}
+	for k, v := range map[string]string{
+		"session.intra_op.thread_num":     strconv.Itoa(threads),
+		"session.inter_op.thread_num":     "1",
+		"session.intra_op.allow_spinning": "0",
+		"session.inter_op.allow_spinning": "0",
+	} {
+		if err := so.AddSessionConfigEntry(k, v); err != nil {
+			so.Destroy()
+			return nil, fmt.Errorf("ai: session option %s: %w", k, err)
+		}
+	}
+	if provider == ProviderOpenVINO {
+		if err := so.AppendExecutionProviderOpenVINO(map[string]string{
+			"device_type": opt.OpenVINODevice,
+		}); err != nil {
+			so.Destroy()
+			return nil, fmt.Errorf("ai: openvino provider: %w", err)
+		}
+	}
+	return so, nil
+}
+
+// Provider reports where inference actually runs ("cpu" or "openvino").
+func (d *Detector) Provider() string { return d.provider }
+
+// Threads reports the intra-op thread count the session was built with.
+func (d *Detector) Threads() int { return d.threads }
 
 // Close releases the session and tensors.
 func (d *Detector) Close() {
