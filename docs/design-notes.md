@@ -274,3 +274,17 @@ README 只留“怎么用”；这里保留每个里程碑为什么这么做、�
 **会话上限 20。** 每个脚本、每台设备登录都会留一个 30 天有效的 token，跑了两天脚本库里就积了 100 个。`issue()` 在插入后调 `TrimTokens(subject, kind, 20)` 保留最新 20 个；`retentionLoop` 每小时再顺手 `DeleteExpiredTokens`（这个函数以前存在但**从没被调用过**，等于过期 token 永远不删）。改密会一次性吊销其它会话，这是最省事也最有效的「疑似泄露」处置。
 
 验收：`scripts/_totp_check.py` 17 项全过（开启、密码单独登录被拒 `totp_required`、错码 `totp_invalid`、带码登录、会话列表、吊销后 401、关掉恢复）；`scripts/_ui_p0.js` 13 项全过（告警卡与空态、刷新、TOTP 卡、设备列表 20 行、ntfy/Telegram 字段、无页面异常）；`POST /api/alerts/999999/ack` 返回 404。
+
+## `/metrics`：给「看不见的坏」留个出口（P0-3，2026-12-03）
+
+**为什么要它。** 前面所有排查（检测没触发、排除区没生效、两小时没事件、VAAPI 失效）都是「界面上看着正常、实际不对」，只能靠人点进去发现。指标端点把这些状态变成可被外部抓取的数字：`kanjia_camera_status{camera} != 4` 持续五分钟就该响，而不是等人打开相机页才发现掉线一小时。
+
+**为什么要求认证。** 它会暴露相机 id、录像目录、事件与推理计数——对一个没有公网需求的本地 NVR 来说，把这一坨摊在无认证的路径上不划算。Prometheus 抓取时带同一个 bearer token 就行，成本只是多一个 `authorization` 段。
+
+**为什么手写 exposition 而不引 client_golang。** 只需要十来组 gauge/counter，`fmt.Fprintf` 拼文本就够；引一个库等于为了十几行输出多背一棵依赖树，还得跟着它的生命周期管理注册表。代价是自己负责转义——`labelEsc` 处理 `\`、`"`、换行三件事，其它（包括中文镜头名）原样输出；`sortedKeys` 手写插入排序，保证两次抓取的顺序稳定，diff 时才看得见真正变化的行。
+
+**指标口径。** 计数器（`*_total`）用运行时自己的累计值，进程重启归零，所以告警规则要用 `rate()` 而不是绝对值；`motion_score` / `ai_latency_ms` / `storage_free_bytes` 是瞬时 gauge，直接比阈值。`ai_dropped_static_total` 与 `ai_dropped_still_total` 是这次误报治理的两道闸，放在这里是为了「抑制太狠」能被看出来——真人走过却一直是 0，就该怀疑门控。
+
+**没有 Live 也要能渲染。** `router_test` 的 harness 只给配置和存储，不给运行时；`handleMetrics` 把四段 `Live` 调用包在 `if live := s.d.Live; live != nil` 里，进程级指标（版本、uptime、存储、未解除告警）照常输出。测试就靠这个空实现验证「端点能渲染、每行都有值、未认证 401」。
+
+验收：`curl -H "Authorization: Bearer $TOKEN" /metrics` 返回 200、`text/plain; version=0.0.4`、约 5 KB；三路 `camera_status` 全 4、`recordings_segments 3303`、`recordings_bytes 75448433057`、`storage_free_bytes 897948803072`、`alerts_open 0`；未认证 401。`internal/httpapi/metrics_test.go` 覆盖 401、认证后的必备序列、`labelEsc` 与 `sortedKeys`。

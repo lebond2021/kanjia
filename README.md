@@ -22,7 +22,7 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 | 告警 | 相机离线、录像中断、磁盘水位三条硬信号，折叠计数 + 确认 + 自动解除，不受事件过滤与静默时段限制 |
 | 安全 | 登录限流、两步验证（TOTP）、登录设备列表与单会话吊销、API 密钥与只读看板 |
 | 共享 | 免登录看板（只读、可换链、可停用/过期）、`kj_…` API 密钥（read/write scope） |
-| 运维 | 分时段计划、按类型保留、备份/恢复、诊断包（自动脱敏）、录像索引对账、切片补齐、存储巡检 |
+| 运维 | 分时段计划、按类型保留、备份/恢复、诊断包（自动脱敏）、录像索引对账、切片补齐、存储巡检、`/metrics` 指标 |
 | 云台 | 预置位 / 校准 / 移动追踪（走 MIoT spec RPC；方向键未做） |
 
 ## 快速开始
@@ -95,6 +95,8 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 共享与接入：`GET|POST /api/boards`、`PATCH|DELETE /api/boards/{id}`、`POST /api/boards/{id}/rotate`、`GET /share/<token>`、`GET /api/share/<token>/…`、`GET|POST /api/apikeys`、`DELETE /api/apikeys/{id}`。
 
 维护：`GET /api/backup`、`POST /api/backup/restore`、`GET /api/diagnostics`、`GET|POST /api/maintenance/reconcile`、`POST /api/maintenance/clips`、`GET /api/maintenance/patrol?days=7`、`GET /api/cache`、`POST /api/cache/purge`、`GET /api/alerts`、`POST /api/alerts/{id}/ack`。
+
+监控：`GET /metrics`（Prometheus 文本格式，需要认证）。
 
 `PUT /api/settings` 是部分更新（只改请求里出现的字段）。保存后守护进程会重启一次（约 3–5 秒）——MIoT 库的 CS2 线程在同进程内重建会踩到已释放内存（实测 SIGSEGV），所以宁可重启。
 
@@ -174,6 +176,35 @@ curl -s -X POST "$BASE/api/alerts/12/ack" -H "Authorization: Bearer $TOKEN"
 登录时密码正确但账号开了两步验证，接口返回 `401 {"code":"totp_required"}`，页面会展开「动态验证码」输入框；码错了返回 `{"code":"totp_invalid"}`，都**不算**一次失败登录（真正输错密码才计入限流：5 次 / 10 分钟，锁 15 分钟）。验证码按 RFC 6238（SHA-1 / 30 秒 / 6 位）实现，接受前后各一个时间步的偏移。
 
 「登录设备」列出所有未过期会话（设备、登录时间、最近使用、当前会话标记），除当前会话外都能单独吊销；改密会一次性失效其它会话，每个账号最多保留 20 个会话（登录时自动裁掉最旧的）。
+
+## 监控
+
+`GET /metrics` 输出 Prometheus 文本格式（`text/plain; version=0.0.4`），和界面用的是同一份运行时状态：
+
+| 指标 | 含义 |
+|---|---|
+| `kanjia_build_info{version,commit,go}` | 正在跑的版本 |
+| `kanjia_uptime_seconds` | 进程存活秒数 |
+| `kanjia_camera_status{camera}` | 小米状态码，`4` 表示在流 |
+| `kanjia_motion_frames_total` / `motion_events_total` / `motion_score` / `motion_changed_cells` | 每路运动检测的帧数、事件数、最近分数、变化格数（0–256） |
+| `kanjia_ai_frames_total` / `ai_events_total` / `ai_skipped_still_total` / `ai_dropped_static_total` / `ai_dropped_still_total` / `ai_latency_ms` | 推理帧数、事件数、静止跳过、固定目标抑制、运动门控丢弃、最近耗时 |
+| `kanjia_recorder_segments_total` / `recorder_bytes` / `recorder_dropped_total` / `recorder_open` | 录像段数、写入字节、丢帧、是否正在写 |
+| `kanjia_storage_total_bytes{path="recordings"}` / `storage_free_bytes` / `recordings_bytes` / `recordings_segments` | 盘容量、可用空间、已入库字节与段数 |
+| `kanjia_alerts_open` | 未解除的告警数 |
+
+这个端点**要求认证**（它会暴露相机 id、存储路径和计数），Prometheus 抓取时带上同一个 token 即可：
+
+```yaml
+scrape_configs:
+  - job_name: kanjia
+    scrape_interval: 30s
+    authorization:
+      credentials_file: /etc/prometheus/kanjia.token   # 内容是一行 Bearer token
+    static_configs:
+      - targets: ["192.168.50.20:8600"]
+```
+
+值得配的告警规则：`kanjia_camera_status != 4` 持续 5 分钟、`kanjia_alerts_open > 0`、`kanjia_storage_free_bytes / kanjia_storage_total_bytes < 0.05`、`rate(kanjia_ai_events_total[1h]) == 0`（白天没事件通常意味着检测链路断了）。
 
 ## 性能
 

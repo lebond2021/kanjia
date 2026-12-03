@@ -51,6 +51,9 @@ type Live interface {
 	Stats() []hub.Stats
 	RecorderStats() []recorder.RecorderStats
 	MotionStats() []runtime.MotionStat
+	// CameraStatuses reports the last MIoT status code per camera, for alerts
+	// and for /metrics.
+	CameraStatuses() map[string]int
 	PreviewJPEG(lens string) ([]byte, error)
 	AIStatus() runtime.AIStatus
 	DetectPreview(ctx context.Context, lens string) ([]ai.Detection, []byte, int64, error)

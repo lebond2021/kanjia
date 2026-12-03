@@ -56,6 +56,11 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/auth/sessions", s.requireAuth(s.handleListSessions))
 	mux.HandleFunc("DELETE /api/auth/sessions/{id}", s.requireAuth(s.handleRevokeSession))
 	mux.HandleFunc("GET /api/system/info", s.requireAuth(s.handleSystemInfo))
+
+	// Prometheus scraping. Authenticated on purpose: it exposes camera ids,
+	// storage paths and counters, and a scraper can send a bearer token just as
+	// easily as the UI can.
+	mux.HandleFunc("GET /metrics", s.requireAuth(s.handleMetrics))
 	mux.HandleFunc("POST /api/system/xiaomi", s.requireAuth(s.handleSetToken))
 	mux.HandleFunc("GET /api/system/xiaomi", s.requireAuth(s.handleTokenStatus))
 	mux.HandleFunc("POST /api/system/xiaomi/refresh", s.requireAuth(s.handleTokenRefresh))
