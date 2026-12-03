@@ -204,3 +204,20 @@ CREATE INDEX IF NOT EXISTS idx_face_candidates_created ON face_candidates(create
 DELETE FROM face_candidates
  WHERE id NOT IN (SELECT MIN(id) FROM face_candidates GROUP BY event_id, thumb_path);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_face_candidates_event_thumb ON face_candidates(event_id, thumb_path);
+
+-- Operational alerts. One open row per (kind, subject): the checker refreshes
+-- last_ms and count instead of inserting a row every tick, so the list stays
+-- readable and the notifier only pages when a row is created.
+CREATE TABLE IF NOT EXISTS alerts (
+    id          INTEGER PRIMARY KEY AUTOINCREMENT,
+    kind        TEXT NOT NULL,
+    subject     TEXT NOT NULL DEFAULT '',
+    detail      TEXT NOT NULL DEFAULT '',
+    first_ms    INTEGER NOT NULL,
+    last_ms     INTEGER NOT NULL,
+    count       INTEGER NOT NULL DEFAULT 1,
+    ack_ms      INTEGER NOT NULL DEFAULT 0,
+    resolved_ms INTEGER NOT NULL DEFAULT 0
+);
+CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_open ON alerts(kind, subject) WHERE resolved_ms = 0;
+CREATE INDEX IF NOT EXISTS idx_alerts_last ON alerts(last_ms DESC);

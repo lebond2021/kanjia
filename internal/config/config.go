@@ -180,6 +180,15 @@ type Notify struct {
 	// Persons is an allowlist of face names: when non-empty, an event only
 	// alerts if one of these people was recognised.
 	Persons []string `yaml:"persons"`
+
+	// Push channels for operational alerts (camera offline, disk, recording
+	// gap). ntfy takes the message as the request body with metadata in
+	// headers; Telegram needs a bot token and a chat id. Both are skipped when
+	// the fields are empty, so they cost nothing until configured.
+	NtfyURL        string `yaml:"ntfy_url"`
+	NtfyToken      string `yaml:"ntfy_token"`
+	TelegramToken  string `yaml:"telegram_token"`
+	TelegramChatID string `yaml:"telegram_chat_id"`
 }
 
 // MQTT controls the broker bridge.

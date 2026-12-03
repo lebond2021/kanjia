@@ -78,6 +78,9 @@ type Live interface {
 	ReconcileRecordings(ctx context.Context, dryRun bool) (runtime.ReconcileReport, error)
 	LastReconcile() *runtime.ReconcileReport
 	BackfillClips(ctx context.Context, limit int, dryRun bool) (runtime.BackfillReport, error)
+	// Alerts: the operational watchdog (offline cameras, disk, record gaps).
+	Alerts(ctx context.Context, open bool, limit int) ([]store.Alert, error)
+	AckAlert(ctx context.Context, id int64) error
 	PatrolStorage(ctx context.Context, days int) (runtime.PatrolReport, error)
 	FaceStatus(ctx context.Context) runtime.FaceStatus
 	ResetFaceEngine()

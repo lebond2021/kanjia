@@ -58,6 +58,13 @@ export async function api(path, opts = {}) {
   if (text) { try { data = JSON.parse(text); } catch { data = text; } }
 
   if (res.status === 401) {
+    // The login endpoint answers 401 for "password ok, code needed" too. That
+    // is not an expired session: nobody was signed in yet, and kicking the
+    // caller back to the login screen would swallow the reason.
+    const code = (data && data.code) || "";
+    if (code === "totp_required" || code === "totp_invalid") {
+      throw new ApiError((data && data.error) || "需要动态验证码", 401, code);
+    }
     // A request issued before a fresh login can land after it; only the token
     // that actually failed is allowed to clear the session.
     if (token() === t) {

@@ -89,16 +89,32 @@ $("loginForm").addEventListener("submit", async (ev) => {
   try {
     const d = await api("/api/auth/login", {
       method: "POST",
-      body: { username: $("loginUser").value.trim(), password: $("loginPass").value },
+      body: {
+        username: $("loginUser").value.trim(),
+        password: $("loginPass").value,
+        code: ($("loginCode") ? $("loginCode").value.trim() : ""),
+      },
     });
     setToken(d.token);
     $("loginPass").value = "";
+    if ($("loginCode")) $("loginCode").value = "";
+    $("loginCodeWrap").classList.add("hide");
     msg.textContent = "";
     await boot();
     if (location.hash) window.dispatchEvent(new HashChangeEvent("hashchange"));
   } catch (e) {
-    msg.className = "msg err";
-    msg.textContent = e.status === 429 ? "尝试过于频繁，请稍后再试" : (e.message || "登录失败");
+    // The password was accepted but the account has an authenticator enrolled:
+    // show the code field instead of an error, and keep the password so a
+    // second submit is one keystroke away.
+    if (e.code === "totp_required" || e.code === "totp_invalid") {
+      $("loginCodeWrap").classList.remove("hide");
+      $("loginCode").focus();
+      msg.className = e.code === "totp_invalid" ? "msg err" : "msg";
+      msg.textContent = e.code === "totp_invalid" ? "动态验证码不正确" : "请输入验证器里的 6 位验证码";
+    } else {
+      msg.className = "msg err";
+      msg.textContent = e.status === 429 ? "尝试过于频繁，请稍后再试" : (e.message || "登录失败");
+    }
   } finally {
     btn.disabled = false;
   }

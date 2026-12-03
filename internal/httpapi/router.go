@@ -1,4 +1,4 @@
-﻿package httpapi
+package httpapi
 
 import (
 	"log/slog"
@@ -49,6 +49,12 @@ func New(d Deps) http.Handler {
 	// authenticated
 	mux.HandleFunc("POST /api/auth/logout", s.requireAuth(s.handleLogout))
 	mux.HandleFunc("POST /api/auth/password", s.requireAuth(s.handleChangePassword))
+	mux.HandleFunc("GET /api/auth/totp", s.requireAuth(s.handleTOTPStatus))
+	mux.HandleFunc("POST /api/auth/totp/setup", s.requireAuth(s.handleTOTPSetup))
+	mux.HandleFunc("POST /api/auth/totp/enable", s.requireAuth(s.handleTOTPEnable))
+	mux.HandleFunc("POST /api/auth/totp/disable", s.requireAuth(s.handleTOTPDisable))
+	mux.HandleFunc("GET /api/auth/sessions", s.requireAuth(s.handleListSessions))
+	mux.HandleFunc("DELETE /api/auth/sessions/{id}", s.requireAuth(s.handleRevokeSession))
 	mux.HandleFunc("GET /api/system/info", s.requireAuth(s.handleSystemInfo))
 	mux.HandleFunc("POST /api/system/xiaomi", s.requireAuth(s.handleSetToken))
 	mux.HandleFunc("GET /api/system/xiaomi", s.requireAuth(s.handleTokenStatus))
@@ -125,6 +131,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/export", s.requireAuth(s.handleExport))
 	mux.HandleFunc("GET /api/settings", s.requireAuth(s.handleGetSettings))
 	mux.HandleFunc("PUT /api/settings", s.requireAuth(s.handlePutSettings))
+	mux.HandleFunc("GET /api/alerts", s.requireAuth(s.handleListAlerts))
+	mux.HandleFunc("POST /api/alerts/{id}/ack", s.requireAuth(s.handleAckAlert))
 	mux.HandleFunc("POST /api/notify/test", s.requireAuth(s.handleNotifyTest))
 	mux.HandleFunc("GET /api/live/{lens}", s.requireAuth(s.handleLiveMP4))
 

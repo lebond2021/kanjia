@@ -38,6 +38,10 @@ const (
 // SessionTTL is how long a browser session token stays valid.
 const SessionTTL = 30 * 24 * time.Hour
 
+// maxSessions is how many live sessions one account keeps. Older ones are
+// dropped on the next login so the device list stays useful.
+const maxSessions = 20
+
 // touchEvery throttles last_used_ms writes.
 const touchEvery = 60 * time.Second
 
@@ -114,8 +118,11 @@ func (s *Service) Bootstrap(ctx context.Context, initialFile string) (username, 
 	return username, password, true, nil
 }
 
-// Login verifies credentials and issues a session token.
-func (s *Service) Login(ctx context.Context, username, password, ip string) (string, Principal, error) {
+// Login verifies credentials and issues a session token. When the account has
+// an authenticator app enrolled, code must carry the current six-digit value;
+// a missing code returns ErrTOTPRequired (not a failure, the UI asks for it)
+// and a wrong one counts against the rate limiter.
+func (s *Service) Login(ctx context.Context, username, password, code, ip string) (string, Principal, error) {
 	key := "login:" + ip
 	if ok, wait := s.lim.Allow(key); !ok {
 		return "", Principal{}, fmt.Errorf("%w: retry in %s", ErrLocked, wait.Round(time.Second))
@@ -139,6 +146,19 @@ func (s *Service) Login(ctx context.Context, username, password, ip string) (str
 		return "", Principal{}, ErrInvalidCredentials
 	}
 	s.lim.Reset(key)
+
+	// The password is right at this point. A missing code is not a failure: the
+	// browser gets ErrTOTPRequired and asks for it on the same screen.
+	if u.TOTPEnabled {
+		if strings.TrimSpace(code) == "" {
+			return "", Principal{}, ErrTOTPRequired
+		}
+		if !VerifyTOTP(u.TOTPSecret, code, s.now()) {
+			s.lim.Fail(key)
+			_ = s.st.Audit(ctx, u.Username, "login.failed", "bad totp code", ip)
+			return "", Principal{}, ErrTOTPInvalid
+		}
+	}
 
 	secret, tok, err := s.issue(ctx, KindSession, u.Username, SessionTTL)
 	if err != nil {
@@ -226,6 +246,99 @@ func (s *Service) ChangePassword(ctx context.Context, username, oldPassword, new
 	return nil
 }
 
+// TOTPStatus reports whether the account has an authenticator enrolled and
+// whether a not-yet-confirmed seed is waiting.
+func (s *Service) TOTPStatus(ctx context.Context, username string) (enabled, pending bool, err error) {
+	u, err := s.st.GetUserByName(ctx, username)
+	if err != nil {
+		return false, false, err
+	}
+	return u.TOTPEnabled, u.TOTPSecret != "" && !u.TOTPEnabled, nil
+}
+
+// TOTPBegin generates a seed and stores it in the pending state. Login is not
+// affected until TOTPEnable confirms the first code, so a half-finished setup
+// cannot lock the operator out.
+func (s *Service) TOTPBegin(ctx context.Context, username, issuer string) (secret, uri string, err error) {
+	u, err := s.st.GetUserByName(ctx, username)
+	if err != nil {
+		return "", "", err
+	}
+	secret, err = NewTOTPSecret()
+	if err != nil {
+		return "", "", err
+	}
+	if err := s.st.SetUserTOTP(ctx, u.ID, secret, false); err != nil {
+		return "", "", err
+	}
+	return secret, TOTPURL(issuer, username, secret), nil
+}
+
+// TOTPEnable verifies the first code and switches the second factor on.
+func (s *Service) TOTPEnable(ctx context.Context, username, code string) error {
+	u, err := s.st.GetUserByName(ctx, username)
+	if err != nil {
+		return err
+	}
+	if u.TOTPSecret == "" {
+		return errors.New("auth: no pending totp secret")
+	}
+	if !VerifyTOTP(u.TOTPSecret, code, s.now()) {
+		return ErrTOTPInvalid
+	}
+	if err := s.st.SetUserTOTP(ctx, u.ID, u.TOTPSecret, true); err != nil {
+		return err
+	}
+	_ = s.st.Audit(ctx, username, "totp.enable", "", "")
+	return nil
+}
+
+// TOTPDisable removes the second factor. It requires the password: losing the
+// phone must not be enough for someone who walked up to an unlocked browser.
+func (s *Service) TOTPDisable(ctx context.Context, username, password string) error {
+	u, err := s.st.GetUserByName(ctx, username)
+	if err != nil {
+		return err
+	}
+	ok, err := VerifyPassword(u.PasswordHash, password)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrInvalidCredentials
+	}
+	if err := s.st.SetUserTOTP(ctx, u.ID, "", false); err != nil {
+		return err
+	}
+	_ = s.st.Audit(ctx, username, "totp.disable", "", "")
+	return nil
+}
+
+// Sessions lists the account's live sessions so the operator can see every
+// browser that still has a token.
+func (s *Service) Sessions(ctx context.Context, username string) ([]store.Token, error) {
+	return s.st.ListTokens(ctx, username, KindSession, 100)
+}
+
+// RevokeSession drops one session token, refusing to drop the caller's own (the
+// UI has a separate "log out" for that).
+func (s *Service) RevokeSession(ctx context.Context, username, id, keepID string) error {
+	if id == keepID {
+		return errors.New("auth: refusing to revoke the current session")
+	}
+	all, err := s.Sessions(ctx, username)
+	if err != nil {
+		return err
+	}
+	for _, t := range all {
+		if t.ID == id {
+			_ = s.st.Audit(ctx, username, "session.revoke", id, "")
+			return s.st.DeleteToken(ctx, id)
+		}
+	}
+	return store.ErrNotFound
+}
+
 func (s *Service) revokeSessions(ctx context.Context, username, keep string) error {
 	rows, err := s.st.DB().QueryContext(ctx, `SELECT id FROM tokens WHERE kind = ? AND subject = ?`, KindSession, username)
 	if err != nil {
@@ -268,6 +381,13 @@ func (s *Service) issue(ctx context.Context, kind, subject string, ttl time.Dura
 	}
 	if err := s.st.InsertToken(ctx, tok); err != nil {
 		return "", store.Token{}, err
+	}
+	// Keep the device list readable: browsers and scripts open a session per
+	// login, and the newest twenty are plenty.
+	if kind == KindSession {
+		if _, err := s.st.TrimTokens(ctx, subject, kind, maxSessions); err != nil {
+			s.log.Warn("trim sessions failed", "err", err)
+		}
 	}
 	return secret, tok, nil
 }

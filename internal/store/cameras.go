@@ -311,6 +311,19 @@ func (s *Store) SegmentsBetween(ctx context.Context, fromMS, toMS int64) ([]Segm
 	return out, rows.Err()
 }
 
+// LastSegmentEnd returns the end of the newest segment for a lens, or 0 when
+// the lens has never recorded. The alert loop uses it to spot a recorder that
+// stopped writing.
+func (s *Store) LastSegmentEnd(ctx context.Context, lensID string) (int64, error) {
+	var end sql.NullInt64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT MAX(end_ms) FROM segments WHERE lens_id = ?`, lensID).Scan(&end)
+	if err != nil {
+		return 0, fmt.Errorf("store: last segment end: %w", err)
+	}
+	return end.Int64, nil
+}
+
 func (s *Store) ListSegments(ctx context.Context, r SegmentRange) ([]Segment, error) {
 	q := `SELECT ` + segmentCols + ` FROM segments WHERE 1=1`
 	args := []any{}

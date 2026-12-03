@@ -18,7 +18,9 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 | 事件 | 运动 / person / vehicle / pet 事件、带框缩略图、pre/post 切片、批量删除、已处理标记 |
 | 检测 | 运动与 AI 各自「镜头 → 相机 → 全局」三层三态开关；16×16 检测网格 + 8×8 排除区（在真实画面上涂选）；固定目标抑制；运动门控；按类型阈值 |
 | 人脸 | 人物库、从已识别的候选脸里挑选录入、按人通知、试照片识别；模型与特征都只在本机 |
-| 通知 | MQTT / Webhook / 邮件，按类型、分数、静默时段、冷却、指定人过滤 |
+| 通知 | MQTT / Webhook / 邮件，按类型、分数、静默时段、冷却、指定人过滤；手机推送 ntfy / Telegram |
+| 告警 | 相机离线、录像中断、磁盘水位三条硬信号，折叠计数 + 确认 + 自动解除，不受事件过滤与静默时段限制 |
+| 安全 | 登录限流、两步验证（TOTP）、登录设备列表与单会话吊销、API 密钥与只读看板 |
 | 共享 | 免登录看板（只读、可换链、可停用/过期）、`kj_…` API 密钥（read/write scope） |
 | 运维 | 分时段计划、按类型保留、备份/恢复、诊断包（自动脱敏）、录像索引对账、切片补齐、存储巡检 |
 | 云台 | 预置位 / 校准 / 移动追踪（走 MIoT spec RPC；方向键未做） |
@@ -78,7 +80,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 ## 端点
 
-认证：`POST /api/auth/login|logout|password`、`GET /api/auth/status`、`GET /api/health`、`GET /api/version`。
+认证：`POST /api/auth/login|logout|password`、`GET /api/auth/status`、`GET /api/auth/totp`、`POST /api/auth/totp/setup|enable|disable`、`GET /api/auth/sessions`、`DELETE /api/auth/sessions/{id}`、`GET /api/health`、`GET /api/version`。
 
 相机与镜头：`GET|POST /api/cameras`、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`。
 
@@ -92,7 +94,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 共享与接入：`GET|POST /api/boards`、`PATCH|DELETE /api/boards/{id}`、`POST /api/boards/{id}/rotate`、`GET /share/<token>`、`GET /api/share/<token>/…`、`GET|POST /api/apikeys`、`DELETE /api/apikeys/{id}`。
 
-维护：`GET /api/backup`、`POST /api/backup/restore`、`GET /api/diagnostics`、`GET|POST /api/maintenance/reconcile`、`POST /api/maintenance/clips`、`GET /api/maintenance/patrol?days=7`、`GET /api/cache`、`POST /api/cache/purge`。
+维护：`GET /api/backup`、`POST /api/backup/restore`、`GET /api/diagnostics`、`GET|POST /api/maintenance/reconcile`、`POST /api/maintenance/clips`、`GET /api/maintenance/patrol?days=7`、`GET /api/cache`、`POST /api/cache/purge`、`GET /api/alerts`、`POST /api/alerts/{id}/ack`。
 
 `PUT /api/settings` 是部分更新（只改请求里出现的字段）。保存后守护进程会重启一次（约 3–5 秒）——MIoT 库的 CS2 线程在同进程内重建会踩到已释放内存（实测 SIGSEGV），所以宁可重启。
 
@@ -145,6 +147,33 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 同一事件同一张裁剪只入库一次（`face_candidates(event_id, thumb_path)` 唯一索引）。被挡掉的候选会写日志 `face: candidate rejected … why=low_score|too_small|no_person|too_dark`，所以「没有候选」能分清是没检出脸还是被规则挡了。
 
 设置页「人脸识别 → 试一张照片」里还有**用当前画面试一次**：抓这个镜头此刻的一帧直接跑识别，不写入人物库，用来现场确认「现在这个位置、这个光线能不能认出人」。
+
+## 运行告警
+
+事件是「画面里发生了什么」，告警是「这套系统自己出问题了」。三条信号由 `internal/runtime/alerts.go` 每 30 秒检查一次，跟事件过滤完全无关（不看类型、不看分数、不看静默时段）：
+
+| 类型 | 触发条件 | 解除条件 |
+|---|---|---|
+| `camera_offline` | 相机状态码不是 4 且持续 60 秒（含「自启动以来没连上」） | 状态码回到 4 |
+| `record_gap` | 相机在线，但该镜头最后一个录像段在 15 分钟前就结束了 | 有新段写入 |
+| `disk_low` | 录像盘可用空间低于 5% | 空间回到 5% 以上 |
+
+同类型同对象的告警会**折叠成一条**（`count` 累加、`detail` 刷新），由 `alerts(kind, subject) WHERE resolved_ms = 0` 唯一索引保证。恢复后自动置 `resolved_ms`，不会一直挂在列表里；30 天前的行自动清理。
+
+设置页「备份与诊断 → 运行告警」能看到未处理项，点「确认」打 `ack_ms`（只是标记已读，不影响解除）。推送渠道在「通知与 MQTT → 手机推送」填 ntfy 地址（可选 token）或 Telegram Bot Token + Chat ID，只发告警不发事件。
+
+```bash
+curl -s "$BASE/api/alerts?open=1" -H "Authorization: Bearer $TOKEN"
+curl -s -X POST "$BASE/api/alerts/12/ack" -H "Authorization: Bearer $TOKEN"
+```
+
+## 两步验证
+
+设置页「账号与安全 → 两步验证（TOTP）」：点开启会给出 Base32 密钥和 `otpauth://` 链接（Issuer 是 `看家 kanjia`），用任意认证器 App 扫入，再填当前 6 位码确认；关闭需要当前密码。
+
+登录时密码正确但账号开了两步验证，接口返回 `401 {"code":"totp_required"}`，页面会展开「动态验证码」输入框；码错了返回 `{"code":"totp_invalid"}`，都**不算**一次失败登录（真正输错密码才计入限流：5 次 / 10 分钟，锁 15 分钟）。验证码按 RFC 6238（SHA-1 / 30 秒 / 6 位）实现，接受前后各一个时间步的偏移。
+
+「登录设备」列出所有未过期会话（设备、登录时间、最近使用、当前会话标记），除当前会话外都能单独吊销；改密会一次性失效其它会话，每个账号最多保留 20 个会话（登录时自动裁掉最旧的）。
 
 ## 性能
 

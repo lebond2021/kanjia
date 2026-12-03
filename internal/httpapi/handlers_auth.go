@@ -12,6 +12,9 @@ import (
 type loginReq struct {
 	Username string `json:"username"`
 	Password string `json:"password"`
+	// Code is the six-digit authenticator value; only needed when the account
+	// has TOTP enabled.
+	Code string `json:"code"`
 }
 
 type loginResp struct {
@@ -60,11 +63,17 @@ func (s *Server) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ip := clientIP(r, s.d.Cfg.HTTP.TrustProxy)
-	secret, p, err := s.d.Auth.Login(r.Context(), req.Username, req.Password, ip)
+	secret, p, err := s.d.Auth.Login(r.Context(), req.Username, req.Password, req.Code, ip)
 	if err != nil {
 		switch {
 		case errors.Is(err, auth.ErrLocked):
 			writeJSON(w, http.StatusTooManyRequests, errorBody{Error: err.Error(), Code: "locked"})
+		case errors.Is(err, auth.ErrTOTPRequired):
+			// Password was right; the browser shows the code field instead of
+			// an error message.
+			writeJSON(w, http.StatusUnauthorized, errorBody{Error: "需要动态验证码", Code: "totp_required"})
+		case errors.Is(err, auth.ErrTOTPInvalid):
+			writeJSON(w, http.StatusUnauthorized, errorBody{Error: "动态验证码不正确", Code: "totp_invalid"})
 		case errors.Is(err, auth.ErrInvalidCredentials):
 			writeErr(w, errUnauthorized("invalid username or password"))
 		default:

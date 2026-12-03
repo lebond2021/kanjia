@@ -91,6 +91,11 @@ type Runtime struct {
 
 	login loginState
 
+	// camStatus holds the last MIoT status code per camera id. The alert loop
+	// reads it to tell "offline" from "never connected".
+	camStatus map[string]int
+	alerts    alertWatch
+
 	ctx        context.Context
 	httpClient *http.Client
 	cancel     context.CancelFunc
@@ -108,7 +113,8 @@ type cameraRun struct {
 
 // New creates the supervisor. Nothing is opened until Start.
 func New(cfg config.Config, st *store.Store, log *slog.Logger) *Runtime {
-	return &Runtime{cfg: cfg, st: st, log: log, cams: make(map[string]*cameraRun), httpClient: &http.Client{Timeout: 10 * time.Second}}
+	return &Runtime{cfg: cfg, st: st, log: log, cams: make(map[string]*cameraRun),
+		camStatus: make(map[string]int), httpClient: &http.Client{Timeout: 10 * time.Second}}
 }
 
 // Start opens the MIoT library, starts every enabled camera and launches the
@@ -199,6 +205,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 	go r.hlsSweeper()
 	r.wg.Add(1)
 	go r.tokenLoop()
+	r.wg.Add(1)
+	go r.alertsLoop()
 	return nil
 }
 
@@ -386,6 +394,12 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 			LensPrefix: c.ID,
 			OnStatus: func(st int) {
 				r.log.Info("camera status", "camera", c.ID, "status", st)
+				r.mu.Lock()
+				if r.camStatus == nil {
+					r.camStatus = make(map[string]int)
+				}
+				r.camStatus[c.ID] = st
+				r.mu.Unlock()
 			},
 		})
 	}
@@ -596,6 +610,13 @@ func (r *Runtime) retentionLoop() {
 				ctx, cancel := context.WithTimeout(r.ctx, time.Minute)
 				if err := r.st.Maintain(ctx); err != nil {
 					r.log.Warn("store maintenance failed", "err", err)
+				}
+				// Sessions pile up every time a client logs in; expired rows are
+				// dead weight and show up in the "登录设备" list.
+				if n, err := r.st.DeleteExpiredTokens(ctx, time.Now().UnixMilli()); err != nil {
+					r.log.Warn("token prune failed", "err", err)
+				} else if n > 0 {
+					r.log.Info("tokens pruned", "count", n)
 				}
 				cancel()
 				r.sweepCache(r.ctx)

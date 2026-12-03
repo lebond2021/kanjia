@@ -54,8 +54,12 @@ type User struct {
 	Username           string `json:"username"`
 	PasswordHash       string `json:"-"`
 	MustChangePassword bool   `json:"must_change_password"`
-	CreatedAt          int64  `json:"created_at"`
-	UpdatedAt          int64  `json:"updated_at"`
+	// TOTPSecret is the base32 seed for the authenticator app; it is never
+	// returned to the browser. TOTPEnabled gates the login prompt.
+	TOTPSecret  string `json:"-"`
+	TOTPEnabled bool   `json:"totp_enabled"`
+	CreatedAt   int64  `json:"created_at"`
+	UpdatedAt   int64  `json:"updated_at"`
 }
 
 // Token is a bearer credential (session, share link or rtsp login).
@@ -173,6 +177,55 @@ func (s *Store) migrate(ctx context.Context) error {
 	case err != nil:
 		return fmt.Errorf("store: read schema_version: %w", err)
 	}
+
+	// schema.sql only creates missing tables; a column added to an existing
+	// table needs an explicit ALTER. PRAGMA tells us what the live table has,
+	// so this is idempotent and safe to run on every start.
+	for _, c := range []struct{ table, column, ddl string }{
+		{"users", "totp_secret", `ALTER TABLE users ADD COLUMN totp_secret TEXT NOT NULL DEFAULT ''`},
+		{"users", "totp_enabled", `ALTER TABLE users ADD COLUMN totp_enabled INTEGER NOT NULL DEFAULT 0`},
+	} {
+		if err := ensureColumn(ctx, s.wdb, c.table, c.column, c.ddl); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// ensureColumn adds a column when PRAGMA table_info does not list it yet.
+func ensureColumn(ctx context.Context, db *sql.DB, table, column, ddl string) error {
+	rows, err := db.QueryContext(ctx, `PRAGMA table_info(`+table+`)`)
+	if err != nil {
+		return fmt.Errorf("store: pragma %s: %w", table, err)
+	}
+	found := false
+	for rows.Next() {
+		var (
+			cid     int
+			name    string
+			typ     string
+			notNull int
+			dflt    sql.NullString
+			pk      int
+		)
+		if err := rows.Scan(&cid, &name, &typ, &notNull, &dflt, &pk); err != nil {
+			rows.Close()
+			return fmt.Errorf("store: pragma scan %s: %w", table, err)
+		}
+		if name == column {
+			found = true
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	if found {
+		return nil
+	}
+	if _, err := db.ExecContext(ctx, ddl); err != nil {
+		return fmt.Errorf("store: add column %s.%s: %w", table, column, err)
+	}
 	return nil
 }
 
@@ -193,9 +246,10 @@ func (s *Store) CreateUser(ctx context.Context, u User) error {
 	}
 	u.UpdatedAt = now
 	_, err := s.exec(ctx,
-		`INSERT INTO users(id, username, password_hash, must_change_password, created_at, updated_at)
-		 VALUES (?,?,?,?,?,?)`,
-		u.ID, u.Username, u.PasswordHash, boolToInt(u.MustChangePassword), u.CreatedAt, u.UpdatedAt)
+		`INSERT INTO users(id, username, password_hash, must_change_password, totp_secret, totp_enabled, created_at, updated_at)
+		 VALUES (?,?,?,?,?,?,?,?)`,
+		u.ID, u.Username, u.PasswordHash, boolToInt(u.MustChangePassword),
+		u.TOTPSecret, boolToInt(u.TOTPEnabled), u.CreatedAt, u.UpdatedAt)
 	if err != nil {
 		return fmt.Errorf("store: create user: %w", err)
 	}
@@ -205,11 +259,11 @@ func (s *Store) CreateUser(ctx context.Context, u User) error {
 // GetUserByName loads an account by username.
 func (s *Store) GetUserByName(ctx context.Context, name string) (User, error) {
 	var u User
-	var mustChange int
+	var mustChange, totpOn int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, username, password_hash, must_change_password, created_at, updated_at
+		`SELECT id, username, password_hash, must_change_password, totp_secret, totp_enabled, created_at, updated_at
 		 FROM users WHERE username = ?`, name).
-		Scan(&u.ID, &u.Username, &u.PasswordHash, &mustChange, &u.CreatedAt, &u.UpdatedAt)
+		Scan(&u.ID, &u.Username, &u.PasswordHash, &mustChange, &u.TOTPSecret, &totpOn, &u.CreatedAt, &u.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return u, ErrNotFound
 	}
@@ -217,7 +271,20 @@ func (s *Store) GetUserByName(ctx context.Context, name string) (User, error) {
 		return u, fmt.Errorf("store: get user: %w", err)
 	}
 	u.MustChangePassword = mustChange != 0
+	u.TOTPEnabled = totpOn != 0
 	return u, nil
+}
+
+// SetUserTOTP stores the authenticator seed and switches the second factor on
+// or off. An empty secret with enabled=false disables it completely.
+func (s *Store) SetUserTOTP(ctx context.Context, userID, secret string, enabled bool) error {
+	_, err := s.exec(ctx,
+		`UPDATE users SET totp_secret = ?, totp_enabled = ?, updated_at = ? WHERE id = ?`,
+		secret, boolToInt(enabled), time.Now().UnixMilli(), userID)
+	if err != nil {
+		return fmt.Errorf("store: set totp: %w", err)
+	}
+	return nil
 }
 
 // UpdatePassword replaces the password hash and clears the change flag.
@@ -371,6 +438,32 @@ func (s *Store) TouchToken(ctx context.Context, id string, at int64) error {
 	return err
 }
 
+// ListTokens returns a subject's tokens of one kind, newest first. The session
+// list uses it; the hash column is never selected, so the caller cannot leak a
+// usable secret.
+func (s *Store) ListTokens(ctx context.Context, subject, kind string, limit int) ([]Token, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 100
+	}
+	rows, err := s.query(ctx,
+		`SELECT id, kind, subject, label, expires_ms, last_used_ms, created_at
+		 FROM tokens WHERE subject = ? AND kind = ? ORDER BY created_at DESC LIMIT ?`,
+		subject, kind, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list tokens: %w", err)
+	}
+	defer rows.Close()
+	var out []Token
+	for rows.Next() {
+		var t Token
+		if err := rows.Scan(&t.ID, &t.Kind, &t.Subject, &t.Label, &t.ExpiresMs, &t.LastUsedMs, &t.CreatedAt); err != nil {
+			return nil, err
+		}
+		out = append(out, t)
+	}
+	return out, rows.Err()
+}
+
 // DeleteToken removes one token.
 func (s *Store) DeleteToken(ctx context.Context, id string) error {
 	_, err := s.exec(ctx, `DELETE FROM tokens WHERE id = ?`, id)
@@ -381,6 +474,23 @@ func (s *Store) DeleteToken(ctx context.Context, id string) error {
 func (s *Store) DeleteExpiredTokens(ctx context.Context, now int64) (int64, error) {
 	res, err := s.exec(ctx,
 		`DELETE FROM tokens WHERE expires_ms > 0 AND expires_ms < ?`, now)
+	if err != nil {
+		return 0, err
+	}
+	return res.RowsAffected()
+}
+
+// TrimTokens keeps only the newest keep tokens of one kind for a subject.
+// Every login opens a session, so without this the device list grows forever.
+func (s *Store) TrimTokens(ctx context.Context, subject, kind string, keep int) (int64, error) {
+	if keep <= 0 {
+		return 0, nil
+	}
+	res, err := s.exec(ctx, `DELETE FROM tokens
+		WHERE subject = ? AND kind = ? AND id NOT IN (
+			SELECT id FROM tokens WHERE subject = ? AND kind = ?
+			ORDER BY created_at DESC LIMIT ?
+		)`, subject, kind, subject, kind, keep)
 	if err != nil {
 		return 0, err
 	}

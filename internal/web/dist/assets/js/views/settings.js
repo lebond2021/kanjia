@@ -1051,6 +1051,15 @@ export async function render(root) {
         <label class="set-field"><span>发件人</span><input id="mFrom" value="${esc(cfg.smtp_from || "")}"></label>
         <label class="set-field"><span>收件人（逗号分隔）</span><input id="mTo" value="${esc(cfg.smtp_to || "")}"></label>
       </div>
+      <div class="spacer"></div>
+      <h3>手机推送（ntfy / Telegram）</h3>
+      <div class="set-grid">
+        <label class="set-field"><span>ntfy 地址</span><input id="fNtfy" value="${esc(cfg.ntfy_url || "")}" placeholder="https://ntfy.sh/kanjia-xxxx"></label>
+        <label class="set-field"><span>ntfy token（可选）</span><input id="fNtfyTok" type="password" value="${esc(cfg.ntfy_token || "")}" autocomplete="new-password"></label>
+        <label class="set-field"><span>Telegram Bot Token</span><input id="fTgTok" type="password" value="${esc(cfg.telegram_token || "")}" placeholder="123456:ABC-DEF…" autocomplete="new-password"></label>
+        <label class="set-field"><span>Telegram Chat ID</span><input id="fTgChat" value="${esc(cfg.telegram_chat_id || "")}" placeholder="-1001234567890"></label>
+      </div>
+      <div class="hint">这两路只用于运行告警（相机离线、磁盘不足、录像中断），不受上面的类型/分数/静默时段限制；手机装 ntfy 或 Telegram 就能收到。</div>
       <div class="row mt-2">
         <button class="btn sm ghost" id="hTestHook">测试 Webhook</button>
         <button class="btn sm ghost" id="hTestMqtt">测试 MQTT</button>
@@ -1088,6 +1097,10 @@ export async function render(root) {
       notify_types: selectedTypes(),
       webhook_url: txt("#hUrl"),
       webhook_secret: txt("#hSecret"),
+      ntfy_url: txt("#fNtfy"),
+      ntfy_token: txt("#fNtfyTok"),
+      telegram_token: txt("#fTgTok"),
+      telegram_chat_id: txt("#fTgChat"),
       mqtt_enabled: chk("#qOn"),
       mqtt_broker: txt("#qBroker"),
       mqtt_prefix: txt("#qPrefix"),
@@ -1205,7 +1218,7 @@ export async function render(root) {
   }
 
   // ---------------- 8. account ----------------
-  function renderAcct() {
+  async function renderAcct() {
     body.innerHTML = `<div class="card">
       <h3>账号与安全</h3>
       <div class="kv">
@@ -1219,6 +1232,14 @@ export async function render(root) {
         <label class="set-field"><span>确认新密码</span><input id="pNew2" type="password" autocomplete="new-password"></label>
       </div>
       <div class="row mt-2"><span class="grow"></span><button class="btn primary" id="pSave">修改密码</button></div>
+    </div>
+    <div class="card">
+      <h3>两步验证（TOTP）</h3>
+      <div id="tfBody"><div class="spin-row">读取中…</div></div>
+    </div>
+    <div class="card">
+      <h3>登录设备</h3>
+      <div id="ssBody"><div class="spin-row">读取中…</div></div>
     </div>`;
     saveBtn("#pSave", async () => {
       const oldP = body.querySelector("#pOld").value;
@@ -1232,6 +1253,97 @@ export async function render(root) {
         body.querySelector("#pOld").value = body.querySelector("#pNew").value = body.querySelector("#pNew2").value = "";
       } catch (e) { toast(e.message, "err"); }
     });
+
+    // ---- two-factor ----
+    const tf = () => body.querySelector("#tfBody");
+    function tfOfferView(st) {
+      tf().innerHTML = `<div class="kv">
+          <dt>状态</dt><dd>${st.enabled ? "已开启" : "未开启"}</dd>
+          <dt>作用</dt><dd>登录时除密码外还要输入验证器里的 6 位验证码</dd>
+        </div>
+        <div class="row mt-2"><span class="grow"></span>
+          ${st.enabled ? `<button class="btn" id="tfOff">关闭</button>` : `<button class="btn primary" id="tfOn">开启</button>`}
+        </div>
+        <div id="tfStep"></div>`;
+      if (st.enabled) {
+        tf().querySelector("#tfOff").onclick = () => {
+          tf().querySelector("#tfStep").innerHTML = `<div class="set-grid mt-2">
+              <label class="set-field"><span>当前密码</span><input id="tfPw" type="password" autocomplete="current-password"></label>
+            </div>
+            <div class="row mt-2"><span class="grow"></span><button class="btn" id="tfOffOk">确认关闭</button></div>`;
+          tf().querySelector("#tfOffOk").onclick = async () => {
+            try {
+              await api("/api/auth/totp/disable", { method: "POST", body: { password: tf().querySelector("#tfPw").value } });
+              toast("两步验证已关闭", "ok");
+              loadTOTP();
+            } catch (e) { toast(e.message, "err"); }
+          };
+        };
+      } else {
+        tf().querySelector("#tfOn").onclick = async () => {
+          try {
+            const d = await api("/api/auth/totp/setup", { method: "POST" });
+            tf().querySelector("#tfStep").innerHTML = `<div class="mt-2">
+                <div>在验证器（Google Authenticator / 1Password / 微软 Authenticator）里添加这个密钥：</div>
+                <div class="mono-block mt-1">${esc(d.secret)}</div>
+                <div class="mt-1"><button class="btn sm" id="tfCopy">复制密钥</button></div>
+                <div class="msg mt-1">也可以直接用 otpauth 链接导入：<span class="mono">${esc(d.uri || "")}</span></div>
+              </div>
+              <div class="set-grid mt-2">
+                <label class="set-field"><span>验证器显示的 6 位验证码</span><input id="tfCode" inputmode="numeric" maxlength="7" placeholder="123456"></label>
+              </div>
+              <div class="row mt-2"><span class="grow"></span><button class="btn primary" id="tfOk">确认开启</button></div>`;
+            tf().querySelector("#tfCopy").onclick = () => copyText(d.secret).then(() => toast("已复制", "ok"));
+            tf().querySelector("#tfOk").onclick = async () => {
+              try {
+                await api("/api/auth/totp/enable", { method: "POST", body: { code: tf().querySelector("#tfCode").value.trim() } });
+                toast("两步验证已开启", "ok");
+                loadTOTP();
+              } catch (e) { toast(e.message, "err"); }
+            };
+          } catch (e) { toast(e.message, "err"); }
+        };
+      }
+    }
+    async function loadTOTP() {
+      try {
+        tfOfferView(await api("/api/auth/totp"));
+      } catch (e) {
+        tf().innerHTML = `<div class="msg err">${esc(e.message)}</div>`;
+      }
+    }
+    loadTOTP();
+
+    // ---- sessions ----
+    async function loadSessions() {
+      const box = body.querySelector("#ssBody");
+      try {
+        const d = await api("/api/auth/sessions");
+        const rows = d.sessions || [];
+        box.innerHTML = rows.length
+          ? `<table class="tbl"><thead><tr><th>设备</th><th>登录时间</th><th>最近使用</th><th></th></tr></thead><tbody>
+              ${rows.map((s) => `<tr>
+                <td>${esc(s.label || "未知浏览器")}${s.current ? ` <span class="badge">当前</span>` : ""}</td>
+                <td>${fmtDate(s.created_at)}</td>
+                <td>${s.last_used_ms ? fmtAgo(s.last_used_ms) : "—"}</td>
+                <td class="right">${s.current ? "" : `<button class="btn sm" data-revoke="${esc(s.id)}">退出</button>`}</td>
+              </tr>`).join("")}
+            </tbody></table>`
+          : `<div class="msg">只有当前这一个会话。</div>`;
+        box.querySelectorAll("[data-revoke]").forEach((b) => {
+          b.onclick = async () => {
+            try {
+              await api("/api/auth/sessions/" + encodeURIComponent(b.dataset.revoke), { method: "DELETE" });
+              toast("已退出该设备", "ok");
+              loadSessions();
+            } catch (e) { toast(e.message, "err"); }
+          };
+        });
+      } catch (e) {
+        box.innerHTML = `<div class="msg err">${esc(e.message)}</div>`;
+      }
+    }
+    loadSessions();
   }
 
   // ---------------- 9. about ----------------
@@ -1872,6 +1984,18 @@ export async function render(root) {
       </div>
 
       <div class="card mt-3">
+        <div class="card-head"><h3>运行告警</h3><span class="sub right">离线、磁盘、录像中断</span></div>
+        <div class="card-body">
+          <p class="field-help">后台每 30 秒检查一次：相机掉线超过 1 分钟、录像盘可用低于 5%、某路录像超过 15 分钟没有新段。同一条问题只会占一行（次数累加），恢复后自动关闭；打开 ntfy 或 Telegram 后会同步推到手机。</p>
+          <div class="chips mt-3">
+            <button class="btn" id="alRefresh">${icon("refresh")}刷新</button>
+            <span class="sub" id="alSummary">正在读取…</span>
+          </div>
+          <div id="alBody"></div>
+        </div>
+      </div>
+
+      <div class="card mt-3">
         <div class="card-head"><h3>诊断包</h3><span class="sub right">脱敏后的现场信息</span></div>
         <div class="card-body">
           <p class="field-help">包含版本/运行信息、设置（密码类字段已脱敏）、ffmpeg 与硬件编码探测、目录可写性、RTSP 连通性、最近 200 条审计。分享给维护者前可以先自己解压看一眼。</p>
@@ -1991,6 +2115,47 @@ export async function render(root) {
       }
     };
     body.querySelector("#ptGo").onclick = ptRun;
+
+    const alLoad = async () => {
+      const sum = body.querySelector("#alSummary");
+      const box = body.querySelector("#alBody");
+      try {
+        const r = await api("/api/alerts?open=1&limit=50");
+        const list = r.alerts || [];
+        const labels = r.labels || {};
+        if (!list.length) {
+          sum.textContent = "当前没有未处理的告警";
+          box.innerHTML = `<p class="field-help mt-2">相机在线、录像盘充足、每路都在正常写入。</p>`;
+          return;
+        }
+        sum.textContent = `${list.length} 条未处理`;
+        const hm = (ms) => { const d = new Date(ms); const p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
+        const rows = list.map((a) => {
+          const acked = a.ack_ms > 0;
+          return `<tr>
+            <td>${esc(labels[a.kind] || a.kind)}</td>
+            <td class="fs-12">${esc(a.detail || "")}</td>
+            <td class="num">${a.count}</td>
+            <td class="fs-12">${hm(a.last_ms)}</td>
+            <td>${acked ? `<span class="badge ok">已确认</span>` : `<button class="btn sm ghost" data-ack="${a.id}">确认</button>`}</td>
+          </tr>`;
+        }).join("");
+        box.innerHTML = `<div class="table-wrap mt-3"><table>
+          <thead><tr><th>类型</th><th>说明</th><th class="num">次数</th><th>最近</th><th></th></tr></thead>
+          <tbody>${rows}</tbody></table></div>`;
+        box.querySelectorAll("button[data-ack]").forEach((b) => {
+          b.onclick = async () => {
+            b.disabled = true;
+            try { await api(`/api/alerts/${b.dataset.ack}/ack`, { method: "POST" }); await alLoad(); }
+            catch (e) { b.disabled = false; toast(e.message, "err"); }
+          };
+        });
+      } catch (e) {
+        sum.textContent = "读取失败：" + (e.message || e);
+      }
+    };
+    body.querySelector("#alRefresh").onclick = alLoad;
+    alLoad();
 
     body.querySelector("#rsGo").onclick = async (e) => {
       const f = body.querySelector("#rsFile").files[0];

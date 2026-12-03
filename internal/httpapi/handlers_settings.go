@@ -52,6 +52,11 @@ type settingsPayload struct {
 	MQTTPassword    string  `json:"mqtt_password"`
 	WebhookURL      string  `json:"webhook_url"`
 	WebhookSecret   string  `json:"webhook_secret"`
+	// Push channels for operational alerts; see runtime/alerts.go.
+	NtfyURL        string `json:"ntfy_url"`
+	NtfyToken      string `json:"ntfy_token"`
+	TelegramToken  string `json:"telegram_token"`
+	TelegramChatID string `json:"telegram_chat_id"`
 	SMTPHost        string  `json:"smtp_host"`
 	SMTPPort        int     `json:"smtp_port"`
 	SMTPUser        string  `json:"smtp_user"`
@@ -125,6 +130,10 @@ type settingsPatch struct {
 	MQTTPassword    *string  `json:"mqtt_password"`
 	WebhookURL      *string  `json:"webhook_url"`
 	WebhookSecret   *string  `json:"webhook_secret"`
+	NtfyURL         *string  `json:"ntfy_url"`
+	NtfyToken       *string  `json:"ntfy_token"`
+	TelegramToken   *string  `json:"telegram_token"`
+	TelegramChatID  *string  `json:"telegram_chat_id"`
 	SMTPHost        *string  `json:"smtp_host"`
 	SMTPPort        *int     `json:"smtp_port"`
 	SMTPUser        *string  `json:"smtp_user"`
@@ -199,6 +208,10 @@ func (s *Server) settingsFrom(cfg config.Config) settingsPayload {
 		MQTTPassword:    cfg.MQTT.Password,
 		WebhookURL:      cfg.Notify.WebhookURL,
 		WebhookSecret:   cfg.Notify.WebhookSecret,
+		NtfyURL:         cfg.Notify.NtfyURL,
+		NtfyToken:       cfg.Notify.NtfyToken,
+		TelegramToken:   cfg.Notify.TelegramToken,
+		TelegramChatID:  cfg.Notify.TelegramChatID,
 		SMTPHost:        cfg.Notify.SMTPHost,
 		SMTPPort:        cfg.Notify.SMTPPort,
 		SMTPUser:        cfg.Notify.SMTPUser,
@@ -309,6 +322,10 @@ func applySettingsPatch(cfg config.Config, p settingsPatch) config.Config {
 	setString(&cfg.MQTT.Password, p.MQTTPassword)
 	setString(&cfg.Notify.WebhookURL, p.WebhookURL)
 	setString(&cfg.Notify.WebhookSecret, p.WebhookSecret)
+	setString(&cfg.Notify.NtfyURL, p.NtfyURL)
+	setString(&cfg.Notify.NtfyToken, p.NtfyToken)
+	setString(&cfg.Notify.TelegramToken, p.TelegramToken)
+	setString(&cfg.Notify.TelegramChatID, p.TelegramChatID)
 	setString(&cfg.Notify.SMTPHost, p.SMTPHost)
 	setInt(&cfg.Notify.SMTPPort, p.SMTPPort)
 	setString(&cfg.Notify.SMTPUser, p.SMTPUser)
