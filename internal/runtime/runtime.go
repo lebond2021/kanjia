@@ -26,6 +26,7 @@ import (
 	"kanjia/internal/source/miotsource"
 	"kanjia/internal/source/rtspsource"
 	"kanjia/internal/store"
+	"kanjia/internal/whep"
 	"kanjia/internal/xiaomi/miotspec"
 )
 
@@ -53,6 +54,10 @@ type Runtime struct {
 
 	// archiveBusy guards against two archive passes copying the same files.
 	archiveBusy atomic.Bool
+
+	// WebRTC viewers are negotiated on demand, hence the lazy handle.
+	wrtcOnce sync.Once
+	wrtc     *whep.Sessions
 
 	refreshToken     string
 	tokenDevice      string

@@ -120,6 +120,13 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 				fmt.Fprintf(&b, "kanjia_recorder_open{lens=\"%s\"} 0\n", labelEsc(r.Lens))
 			}
 		}
+		// A viewer that never goes away means a transcode is running for nobody.
+		if v := live.WebRTCViewers(); len(v) > 0 {
+			metric("kanjia_webrtc_viewers", "WebRTC viewers attached, by lens.", "gauge")
+			for _, lens := range sortedKeys(v) {
+				fmt.Fprintf(&b, "kanjia_webrtc_viewers{lens=\"%s\"} %d\n", labelEsc(lens), v[lens])
+			}
+		}
 	}
 	}
 

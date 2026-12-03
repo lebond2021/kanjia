@@ -450,3 +450,24 @@ README 只留“怎么用”；这里保留每个里程碑为什么这么做、�
 **验证**：`scripts/_archive_check.py` 11 项——字段暴露、关闭时 400、设置持久化、真跑一轮（实测 200 段 / 3.5 GB / 199 秒）、第二轮不重复、归档目录里确实有文件（404 个 / 8.1 GB）。单元测试 `internal/runtime/archive_test.go` 覆盖复制 / 搬移 / 已存在跳过 / 关闭拒绝。
 
 **没做的**：没有做归档侧的保留（归档盘满了要自己清），没有做校验和比对（只比大小），也没有做反向恢复（从归档搬回来只能手动）。
+
+## WebRTC 低延迟：四个坑（P2，2026-12-04）
+
+MSE 延迟 1–2 秒，够用但拖动镜头、看门口来人时能感觉到。加一个「低延迟」按钮，把这一路换成 WebRTC（pion v4，WHEP 风格：浏览器发 offer，服务端回 answer）。
+
+**坑一：SDP 末尾那个换行**。`handleWebRTC` 把请求体 `strings.TrimSpace` 之后交给 pion，结果一直是 `whep: set offer: failed to unmarshal SDP: EOF`。日志里 body 是 6277 字节、首尾都正常，所以一开始怀疑是传输层截断。把浏览器抓到的 offer 存成 `internal/whep/testdata/chrome-offer.sdp`，写了个只做 `SetRemoteDescription` 的测试——原样通过，`TrimSpace` 之后失败。pion 的 SDP 解析器按行读到结尾，最后一行没有换行符就当 EOF。修法是在 `Answer` 里补 `\r\n`（`trim_test.go` 就是这条的回归）。
+
+**坑二：会话活不过请求**。`sessCtx` 是从 `r.Context()` 派生的，answer 一写完，HTTP 处理器返回，请求上下文立刻取消——于是 pump 立刻退出，日志留下一句 `session closed … upstream ended`，观看者那边 `videoWidth` 一直是 0。改成 `context.WithCancel(context.WithoutCancel(ctx))`：会话的生死由 peer connection 的状态和显式关闭决定，不由某次 HTTP 请求决定。
+
+**坑三：B 帧变成一片灰**。第一次抓到的画面是灰色噪点，同一时刻 MSE 播放完全正常。原因是 VAAPI 编码器默认开 B 帧，RTP 按时序而不是按到达顺序承载，浏览器按收到顺序解码，参考帧永远对不上。`-bf 0` 之后画面立刻正常。这条对 H.264 直通那路无影响（不重编码）。
+
+**坑四：给 30 fps 的时间戳配上 3 fps 的源**。每帧 `Duration` 固定 33 ms，等于告诉浏览器「这是 30 fps」，而小米相机夜里只发 3–10 帧/秒，接收端时间轴跑得比现实快，缓冲抽干后画面冻住、隔几秒跳一次。改成用相邻两帧的到达间隔作为 duration（5 ms–2 s 之间），时间轴就贴住真实时间。
+
+**每路观看者一个 ffmpeg**。共享一个转码器要自己写引用计数和失败恢复，而实际场景里同时看两路的人很少；一个会话一个进程，关掉就 `cmd.Wait`，失败也只影响这一路。
+
+**只做 host candidate**。家用局域网、VPN 直连足够；跨公网非要 WebRTC 就得加 TURN，那是另一套运维。界面里连不上会自动 `start()` 回到 MSE，不会留一块黑屏。
+
+**没做的**：没有做音频，没有做多观看者共享，也没有做码率自适应（HEVC 那路固定 1500k、720p）。
+
+**验证**：`scripts/_ui_webrtc.js` 9 项（按钮渲染、协商、`videoWidth>0`、`srcObject` 存在、`/api/webrtc/viewers` 计数、切走后会话归零、无页面异常）；`scripts/_shot_webrtc.js` 抓一帧和 MSE 对比确认画面正确；`_hold_rtc.js` + `runs/cgroup_cpu.py` 实测一路 HEVC 观看者约多花 20% 单核。
+

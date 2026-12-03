@@ -116,7 +116,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 相机与镜头：`GET|POST /api/cameras`（`source:"rtsp"` 走 RTSP 接入，返回探测到的 `stream`）、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`GET /api/onvif/discover`、`POST /api/onvif/stream`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
 
-录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`、`GET /api/export/plan`、`GET /api/export`。
+录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`、`POST /api/webrtc/{lens}`（WHEP：SDP offer 换 answer）、`GET /api/webrtc/viewers`、`GET /api/export/plan`、`GET /api/export`。
 
 事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb|clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
 
@@ -213,6 +213,22 @@ curl -X POST http://HOST:8600/api/maintenance/archive \
 ```
 
 归档没开启时这个接口返回 400 `archive_off`，不会假装做完了。
+
+## WebRTC 低延迟
+
+实时页每一格的「低延迟」按钮把这一路从 fMP4（MSE）换成 WebRTC：延迟从 1–2 秒降到 0.3 秒上下，代价是只在局域网内有效、且只传视频。
+
+- 接口是 WHEP 风格：`POST /api/webrtc/{lens}`，请求体是浏览器生成的 SDP offer（裸 SDP 或 `{"sdp":"…"}`），响应是 `application/sdp` 的 answer。
+- H.264 摄像头**原样直通**（`-c copy`），不转码也不缩放；HEVC 摄像头转成 720p H.264（main profile、`-bf 0`）。一路 HEVC 观看者大约多花 20% 的一颗核心。
+- 没有 STUN/TURN，只用 host candidate：家用 LAN 或 VPN 够用，跨公网需要自己补 TURN。
+- 只保持一路：点另一格的「低延迟」会关掉上一个会话；`GET /api/webrtc/viewers` 返回当前在线的观看者。`/metrics` 里对应 `kanjia_webrtc_viewers{lens}`。
+- WebRTC 连不上会自动回落到 MSE 播放，画面不会停在黑屏。
+
+```bash
+curl -X POST http://HOST:8600/api/webrtc/4f83d53103567a43%231 \
+  -H "Authorization: Bearer TOKEN" -H "Content-Type: application/sdp" \
+  --data-binary @offer.sdp -o answer.sdp      # lens 里的 # 要转义成 %23
+```
 
 ## 手机与 PWA
 
@@ -371,6 +387,7 @@ curl -s -X PATCH "$BASE/api/users/<id>" -H "Authorization: Bearer $TOKEN" -H 'Co
 | `kanjia_recorder_segments_total` / `recorder_bytes` / `recorder_dropped_total` / `recorder_open` | 录像段数、写入字节、丢帧、是否正在写 |
 | `kanjia_storage_total_bytes{path="recordings"}` / `storage_free_bytes` / `recordings_bytes` / `recordings_segments` | 盘容量、可用空间、已入库字节与段数 |
 | `kanjia_alerts_open` | 未解除的告警数 |
+| `kanjia_webrtc_viewers{lens}` | 这一路的 WebRTC 观看者数（有观看者时才出现） |
 
 这个端点**要求认证**（它会暴露相机 id、存储路径和计数），Prometheus 抓取时带上同一个 token 即可：
 

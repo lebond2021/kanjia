@@ -183,6 +183,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/maintenance/patrol", s.requireAuth(s.handlePatrolStorage))
 	mux.HandleFunc("POST /api/maintenance/clips", s.requireAuth(s.handleBackfillClips))
 	mux.HandleFunc("POST /api/maintenance/archive", s.requireAuth(s.handleArchive))
+	mux.HandleFunc("POST /api/webrtc/{lens}", s.requireAuth(s.handleWebRTC))
+	mux.HandleFunc("GET /api/webrtc/viewers", s.requireAuth(s.handleWebRTCViewers))
 
 	// static frontend (SPA fallback)
 	mux.Handle("/", web.Handler())

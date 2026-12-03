@@ -3,7 +3,7 @@
 import { S, lensList, liveStats } from "../store.js";
 import { esc } from "../util.js";
 import { modal, toast, icon } from "../ui.js";
-import { api } from "../api.js";
+import { api, token } from "../api.js";
 import { LivePlayer, snapshot, supportsHEVC } from "../player.js";
 
 export function render(root, query = {}) {
@@ -150,6 +150,7 @@ export function render(root, query = {}) {
         <div class="ctl">
           <button class="btn sm" data-act="snap" title="抓拍当前画面">抓拍</button>
           <button class="btn sm hide" data-act="ptz" title="云台预置位与校准">云台</button>
+          <button class="btn sm" data-act="rtc" title="WebRTC 低延迟（约 0.3 秒，H.264）">低延迟</button>
           <button class="btn sm" data-act="fs" title="全屏">全屏</button>
           ${solo ? `<button class="btn sm" data-act="grid">返回宫格</button>` : `<button class="btn sm" data-act="solo">单画面</button>`}
         </div>
@@ -158,7 +159,78 @@ export function render(root, query = {}) {
     </div>`;
   }
 
+  // WebRTC hands the tile to a peer connection for sub-second latency. It is a
+  // per-tile choice, not the default: MSE survives bad networks better and
+  // keeps working on browsers without WebRTC.
+  let rtcPC = null;
+  async function startWebRTC(l, video, node, mse) {
+    if (!window.RTCPeerConnection) { toast("这个浏览器不支持 WebRTC", "warn"); return; }
+    const btn = node.querySelector('[data-act="rtc"]');
+    const badge = node.querySelector('[data-role="state"]');
+    const offline = node.querySelector('[data-role="offline"]');
+    btn.disabled = true;
+    badge.className = "badge warn dot";
+    badge.textContent = "低延迟协商中";
+    let pc = null;
+    try {
+      pc = new RTCPeerConnection({ iceServers: [] });
+      rtcPC = pc;
+      pc.addTransceiver("video", { direction: "recvonly" });
+      pc.ontrack = (e) => {
+        video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        video.play().catch(() => {});
+      };
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === "failed" || pc.connectionState === "disconnected") {
+          toast("WebRTC 断开了，回到默认直播", "warn");
+          try { pc.close(); } catch (_) {}
+          if (rtcPC === pc) rtcPC = null;
+          mse.start();
+        }
+      };
+      await pc.setLocalDescription(await pc.createOffer());
+      await new Promise((res) => {
+        if (pc.iceGatheringState === "complete") return res();
+        pc.addEventListener("icegatheringstatechange", () => {
+          if (pc.iceGatheringState === "complete") res();
+        });
+        setTimeout(res, 2500);
+      });
+      const res = await fetch(`/api/webrtc/${encodeURIComponent(l.id)}`, {
+        method: "POST",
+        headers: { "Content-Type": "application/sdp", Authorization: "Bearer " + token() },
+        body: pc.localDescription.sdp,
+      });
+      if (!res.ok) {
+        let msg = "";
+        try { msg = (await res.json()).error || ""; } catch (_) { msg = await res.text(); }
+        throw new Error(msg || `HTTP ${res.status}`);
+      }
+      const answer = await res.text();
+      mse.stop(); // one decoder at a time; both playing would fight for the network
+      await pc.setRemoteDescription({ type: "answer", sdp: answer });
+      badge.className = "badge ok dot";
+      badge.textContent = "低延迟";
+      offline.classList.add("hide");
+      video.addEventListener("playing", () => {
+        badge.className = "badge ok dot";
+        badge.textContent = "低延迟";
+        offline.classList.add("hide");
+      }, { once: true });
+    } catch (e) {
+      if (pc) { try { pc.close(); } catch (_) {} }
+      if (rtcPC === pc) rtcPC = null;
+      mse.start();
+      badge.className = "badge";
+      badge.textContent = "连接中";
+      toast("WebRTC 没连上：" + e.message, "err", 4000);
+    } finally {
+      btn.disabled = false;
+    }
+  }
+
   function mountTiles() {
+    if (rtcPC) { try { rtcPC.close(); } catch (_) {} rtcPC = null; }
     // stop players that are no longer visible
     const keep = new Set(visibleLenses().map((l) => l.id));
     for (const [id, p] of players) if (!keep.has(id)) { p.stop(); players.delete(id); }
@@ -218,6 +290,9 @@ export function render(root, query = {}) {
       if (soloBtn) soloBtn.onclick = () => { solo = l.id; mountTiles(); };
       const gridBtn = node.querySelector('[data-act="grid"]');
       if (gridBtn) gridBtn.onclick = () => { solo = ""; mountTiles(); };
+      node.querySelector('[data-act="rtc"]').onclick = () => {
+        startWebRTC(l, video, node, p);
+      };
       setupPTZ(node.querySelector('[data-act="ptz"]'), l);
     }
 

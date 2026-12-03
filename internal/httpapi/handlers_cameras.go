@@ -42,6 +42,9 @@ type Live interface {
 	// ArchiveNow copies or moves old segments to storage.archive_dir and
 	// reports what the pass did.
 	ArchiveNow(ctx context.Context) (runtime.ArchiveReport, error)
+	// WebRTCAnswer negotiates a low-latency viewer for one lens.
+	WebRTCAnswer(ctx context.Context, lens, offer string, height int) (string, error)
+	WebRTCViewers() map[string]int
 	SetToken(ctx context.Context, token string) error
 	SetTokenInfo(ctx context.Context, token, refresh string, expires time.Time) error
 	SetRefreshToken(ctx context.Context, refresh string) error
