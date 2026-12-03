@@ -86,7 +86,7 @@ func TestGateMovedDropsStillBoxes(t *testing.T) {
 		det(0, 0.90, 0.10, 0.05, 0.10), // top right: still
 		det(0, 0.00, 0.90, 0.10, 0.10), // bottom left: moved
 	}
-	got := gateMoved(dets, moved)
+	got := gateMoved(dets, moved, 0, true)
 	if len(got) != 1 {
 		t.Fatalf("gate kept %d detections, want 1", len(got))
 	}
@@ -97,8 +97,59 @@ func TestGateMovedDropsStillBoxes(t *testing.T) {
 
 func TestGateMovedDisabledWithoutMotion(t *testing.T) {
 	dets := []ai.Detection{det(0, 0.9, 0.1, 0.05, 0.1)}
-	if got := gateMoved(dets, 0); len(got) != 1 {
+	if got := gateMoved(dets, 0, 0, false); len(got) != 1 {
 		t.Fatal("gate must be a no-op when motion is off")
+	}
+}
+
+// TestGateMovedDropsBoxInsideZone covers the reported case: the operator masked
+// the road, a car drives through it, and something else in the frame moved. The
+// car's box lies in the masked band, so it must not become an event even though
+// moved is non-zero.
+func TestGateMovedDropsBoxInsideZone(t *testing.T) {
+	// Rows 2..4 masked (three full-width bands), like the yard's road.
+	var mask uint64
+	for y := 2; y <= 4; y++ {
+		for x := 0; x < 8; x++ {
+			mask |= uint64(1) << uint(y*8+x)
+		}
+	}
+	// Something moved in the top row, outside the zone.
+	moved := uint64(1) << 3
+	car := det(2, 0.30, 0.28, 0.30, 0.12) // inside the masked band
+	tree := det(0, 0.30, 0.02, 0.10, 0.10) // outside it, on the moved cell
+	got := gateMoved([]ai.Detection{car, tree}, moved, mask, true)
+	if len(got) != 1 || got[0].Box.Y > 0.2 {
+		t.Fatalf("kept %+v, want only the detection outside the zone", got)
+	}
+}
+
+// TestGateMovedDropsMostlyMaskedBox is the boundary case: a box straddles the
+// edge of the zone. Half or more of it inside means the object is the scenery
+// the operator excluded.
+func TestGateMovedDropsMostlyMaskedBox(t *testing.T) {
+	var mask uint64
+	for y := 4; y <= 7; y++ {
+		for x := 0; x < 8; x++ {
+			mask |= uint64(1) << uint(y*8+x)
+		}
+	}
+	moved := mask | uint64(1)<<3
+	// Rows 3..5: one row outside, two inside → 2/3 masked.
+	straddle := det(0, 0.30, 0.40, 0.10, 0.25)
+	got := gateMoved([]ai.Detection{straddle}, moved, mask, true)
+	if len(got) != 0 {
+		t.Fatalf("kept a mostly-masked box: %+v", got)
+	}
+}
+
+// TestGateMovedDropsEverythingWhenOnlyZonesMoved is the loophole that made the
+// zones look broken: with the gate running, moved == 0 means every changed cell
+// was excluded, so nothing may be reported.
+func TestGateMovedDropsEverythingWhenOnlyZonesMoved(t *testing.T) {
+	dets := []ai.Detection{det(2, 0.30, 0.30, 0.20, 0.10)}
+	if got := gateMoved(dets, 0, 0xff, true); len(got) != 0 {
+		t.Fatalf("gate let %d detections through with no movement outside the zone", len(got))
 	}
 }
 

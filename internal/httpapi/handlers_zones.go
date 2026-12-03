@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
+	"math/bits"
 	"net/http"
 	"strconv"
 	"time"
@@ -179,7 +181,20 @@ func (s *Server) handleGetZones(w http.ResponseWriter, r *http.Request) {
 			out.Exclude = p.Exclude
 		}
 	}
-	writeJSON(w, http.StatusOK, out)
+	// Report the mask the detector is actually using, not just what is stored:
+	// "the zone is saved but not applied" was a real failure mode and it is
+	// invisible from the UI otherwise.
+	resp := map[string]any{"ok": true, "exclude": out.Exclude}
+	if s.d.Live != nil {
+		if mask, applied := s.d.Live.LensZoneMask(lens.ID); applied {
+			resp["applied"] = true
+			resp["mask_bits"] = fmt.Sprintf("%016x", mask)
+			resp["masked_cells"] = bits.OnesCount64(mask)
+		} else {
+			resp["applied"] = false
+		}
+	}
+	writeJSON(w, http.StatusOK, resp)
 }
 
 func (s *Server) handlePutZones(w http.ResponseWriter, r *http.Request) {

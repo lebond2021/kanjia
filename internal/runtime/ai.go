@@ -133,6 +133,10 @@ type lensAI struct {
 	// static drops detections that keep reappearing in the same place.
 	static *staticFilter
 
+	// maskFn returns the lens exclusion mask, so a detection sitting in an
+	// excluded zone can be dropped even when the edge of its box moved.
+	maskFn func() uint64
+
 	latest    atomic.Pointer[aiFrame]
 	frames    atomic.Int64
 	events    atomic.Int64
@@ -192,14 +196,25 @@ func skipInference(f *aiFrame) bool {
 	return f != nil && f.gated && f.moved == 0
 }
 
-// gateMoved drops detections that sit entirely on cells where nothing moved.
-// A lantern or a parked car produces a detection every frame but no change;
-// requiring overlap with a moved cell is what separates "detector is sure" from
-// "something is happening". moved == 0 (motion disabled for the lens) disables
-// the gate.
-func gateMoved(dets []ai.Detection, moved uint64) []ai.Detection {
-	if moved == 0 || len(dets) == 0 {
+// gateMoved drops detections that have no business being reported.
+//
+// Two rules, in order:
+//  1. A box that sits mostly inside an exclusion zone is scenery the operator
+//     told us to ignore — a car parked on the masked road — even when the edge
+//     of the box spills into a cell that did move.
+//  2. Otherwise the box must cover at least one cell that actually changed.
+//     A lantern or a parked car produces a detection every frame but no change.
+//
+// moved == 0 is only meaningful while the motion detector is running (gated):
+// then it means "every changed cell was inside an exclusion zone", and nothing
+// can be reported. Without the gate it means "motion is off", so the filter is
+// skipped entirely.
+func gateMoved(dets []ai.Detection, moved, mask uint64, gated bool) []ai.Detection {
+	if len(dets) == 0 || !gated {
 		return dets
+	}
+	if moved == 0 {
+		return nil
 	}
 	kept := dets[:0:0]
 	for _, d := range dets {
@@ -207,14 +222,22 @@ func gateMoved(dets []ai.Detection, moved uint64) []ai.Detection {
 		x1 := clampIdx(int((d.Box.X + d.Box.W) * 8))
 		y0 := clampIdx(int(d.Box.Y * 8))
 		y1 := clampIdx(int((d.Box.Y + d.Box.H) * 8))
+		cells, masked := 0, 0
 		hit := false
-		for y := y0; y <= y1 && !hit; y++ {
+		for y := y0; y <= y1; y++ {
 			for x := x0; x <= x1; x++ {
-				if moved&(1<<uint(y*8+x)) != 0 {
+				bit := uint64(1) << uint(y*8+x)
+				cells++
+				if mask&bit != 0 {
+					masked++
+				}
+				if moved&bit != 0 {
 					hit = true
-					break
 				}
 			}
+		}
+		if cells > 0 && masked*2 >= cells {
+			continue
 		}
 		if !hit {
 			continue
@@ -321,6 +344,16 @@ func (a *lensAI) offer(f decode.Frame, moved uint64, gated bool) {
 	}
 }
 
+// zoneMask returns the exclusion bits of the lens this loop belongs to. It is
+// read through a callback because the mask lives in the motion detector, which
+// is created before the AI loop starts.
+func (a *lensAI) zoneMask() uint64 {
+	if a.maskFn == nil {
+		return 0
+	}
+	return a.maskFn()
+}
+
 func (a *lensAI) stop() {
 	if !a.closed.CompareAndSwap(false, true) {
 		return
@@ -365,7 +398,7 @@ func (r *Runtime) aiLoop(a *lensAI, interval time.Duration) {
 		// something that moved, and it must not be the same scenery the lens has
 		// been reporting all day.
 		raw := len(dets)
-		dets = gateMoved(dets, cur.moved)
+		dets = gateMoved(dets, cur.moved, a.zoneMask(), cur.gated)
 		if n := raw - len(dets); n > 0 {
 			a.droppedStill.Add(int64(n))
 		}

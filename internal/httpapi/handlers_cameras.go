@@ -1,4 +1,4 @@
-﻿package httpapi
+package httpapi
 
 import (
 	"context"
@@ -56,6 +56,8 @@ type Live interface {
 	DetectPreview(ctx context.Context, lens string) ([]ai.Detection, []byte, int64, error)
 	LiveMP4(ctx context.Context, lens string, w io.Writer, opt runtime.LiveOptions) error
 	SetLensZones(lensID string, rects [][4]float64)
+	// LensZoneMask reports the exclusion bits a running lens detector holds.
+	LensZoneMask(lensID string) (uint64, bool)
 	SetLensOverrides(lensID, settings string)
 	EffectiveLens(settings string) (threshold float64, cooldownSec int, source string)
 	HLSFile(lens, name string) (string, error)

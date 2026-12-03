@@ -5,6 +5,7 @@ import (
 	"image/color"
 	"math"
 	"math/bits"
+	"sync/atomic"
 	"time"
 )
 
@@ -30,6 +31,9 @@ type Grid [64]uint8
 type Detector struct {
 	cfg  Config
 	mask uint64 // excluded 8x8 blocks, skipped in the diff
+	// maskv mirrors mask for readers on other goroutines (the AI gate). Update
+	// runs on the lens loop; the AI loop must not read mask unsynchronised.
+	maskv atomic.Uint64
 
 	prev    Grid
 	hasPrev bool
@@ -50,6 +54,7 @@ func (d *Detector) Changed() uint64 { return d.changed }
 // does not make the detector half as sensitive.
 func (d *Detector) SetMask(mask uint64) {
 	d.mask = mask
+	d.maskv.Store(mask)
 	d.hasPrev = false
 }
 
@@ -255,6 +260,10 @@ func ZoneMask(rects [][4]float64) uint64 {
 	}
 	return mask
 }
+
+// Mask returns the current exclusion bits. The AI gate needs them to tell "the
+// object sits inside an excluded zone" from "the object is somewhere else".
+func (d *Detector) Mask() uint64 { return d.maskv.Load() }
 
 // MaskedHash clears excluded blocks so they never contribute to the diff.
 func MaskedHash(hash, mask uint64) uint64 { return hash &^ mask }

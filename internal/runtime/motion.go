@@ -217,6 +217,9 @@ func (r *Runtime) startMotion(lens string, withAI, enableMotion bool, mask uint6
 	}
 	if withAI {
 		m.ai = r.startAI(lens)
+		// The AI gate needs the live exclusion mask, including zones saved
+		// after this pipeline started.
+		m.ai.maskFn = m.det.Mask
 	}
 	m.ext.Start(r.ctx)
 	r.wg.Add(1)
@@ -360,6 +363,19 @@ func (r *Runtime) SetLensZones(lensID string, rects [][4]float64) {
 			return
 		}
 	}
+}
+
+// LensZoneMask reports the exclusion bits currently applied to a lens
+// detector. The second result is false when the lens has no running pipeline.
+func (r *Runtime) LensZoneMask(lensID string) (uint64, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, c := range r.cams {
+		if m, ok := c.motions[lensID]; ok {
+			return m.det.Mask(), true
+		}
+	}
+	return 0, false
 }
 
 // SetLensOverrides applies a full per-lens settings blob (exclusion zones,

@@ -132,6 +132,25 @@ async function main() {
     check("grid overlay drawn", grid && grid.grid > 500, `pixels=${grid && grid.grid}`);
     check("mask starts empty", grid && grid.red === 0, `red=${grid && grid.red}`);
 
+    // Snapshot every lens's zones first: this script paints and clears zones,
+    // and it must not leave the operator's real configuration wiped.
+    const snapshot = await evalJS(`(async () => {
+      const tk = localStorage.getItem("kanjia_token") || "";
+      const cams = await (await fetch("/api/cameras", { headers: { Authorization: "Bearer " + tk } })).json();
+      const out = {};
+      for (const cam of cams.cameras || []) {
+        for (const l of cam.lenses || []) {
+          const r = await fetch("/api/lenses/" + encodeURIComponent(l.id) + "/zones",
+            { headers: { Authorization: "Bearer " + tk } });
+          const d = await r.json();
+          out[l.id] = d.exclude || [];
+        }
+      }
+      return out;
+    })()`);
+    check("zones snapshotted", snapshot && Object.keys(snapshot).length > 0,
+      `${snapshot ? Object.keys(snapshot).length : 0} lenses`);
+
     // Paint one cell, then drag across two more. Pointer events are dispatched
     // on the canvas itself so the handler sees the same coordinates a mouse
     // would produce.
@@ -187,7 +206,9 @@ async function main() {
     check("saved zones reach the API", savedCount > 0, `rects=${savedCount}`);
 
     // Switching lenses must redraw from that lens's own zones and fetch its own
-    // frame, not keep the previous selection on screen.
+    // frame, not keep the previous selection on screen. Compare against what the
+    // API says that lens has, because a lens with real zones legitimately shows
+    // red cells here.
     const switched = await evalJS(`(async () => {
       const sel = document.getElementById("zLens");
       if (sel.options.length < 2) return { skip: true };
@@ -198,22 +219,35 @@ async function main() {
       const d = cv.getContext("2d").getImageData(0, 0, cv.width, cv.height).data;
       let red = 0;
       for (let i = 0; i < d.length; i += 4) if (d[i + 3] > 0 && d[i] > 200 && d[i + 1] < 170) red++;
-      return { skip: false, red, lens: sel.value };
+      const z = await (await fetch("/api/lenses/" + encodeURIComponent(sel.value) + "/zones",
+        { headers: { Authorization: "Bearer " + localStorage.getItem("kanjia_token") } })).json();
+      return { skip: false, red, lens: sel.value, rects: (z.exclude || []).length };
     })()`);
-    check("switching lens reloads its own mask", switched && (switched.skip || switched.red === 0),
-      switched && !switched.skip ? `red=${switched.red}` : "single lens");
+    check("switching lens reloads its own mask",
+      switched && (switched.skip || (switched.rects === 0) === (switched.red === 0)),
+      switched && !switched.skip ? `lens=${switched.lens} rects=${switched.rects} red=${switched.red}` : "single lens");
 
-    // Restore: clear everything and save, so the yard keeps detecting normally.
-    await evalJS(`document.getElementById("zClear").click(); document.getElementById("zSave").click(); "cleared"`);
-    await sleep(1400);
+    // Restore every lens's zones exactly as they were before this run.
     const restored = await evalJS(`(async () => {
-      const sel = document.getElementById("zLens");
-      const r = await fetch("/api/lenses/" + encodeURIComponent(sel.value) + "/zones",
-        { headers: { Authorization: "Bearer " + localStorage.getItem("kanjia_token") } });
-      const d = await r.json();
-      return (d.exclude || []).length;
+      const tk = localStorage.getItem("kanjia_token") || "";
+      const want = ${JSON.stringify(snapshot)};
+      let same = 0, total = 0;
+      for (const [lens, rects] of Object.entries(want || {})) {
+        total++;
+        await fetch("/api/lenses/" + encodeURIComponent(lens) + "/zones", {
+          method: "PUT",
+          headers: { "Content-Type": "application/json", Authorization: "Bearer " + tk },
+          body: JSON.stringify({ exclude: rects }),
+        });
+        const d = await (await fetch("/api/lenses/" + encodeURIComponent(lens) + "/zones",
+          { headers: { Authorization: "Bearer " + tk } })).json();
+        if (JSON.stringify(d.exclude || []) === JSON.stringify(rects)) same++;
+      }
+      return { same, total };
     })()`);
-    check("zones cleared again", restored === 0, `rects=${restored}`);
+    check("zones restored to the operator's configuration",
+      restored && restored.same === restored.total,
+      restored ? `${restored.same}/${restored.total} lenses` : "none");
 
     // Put the selection back to the lens the page opened with.
     await evalJS(`document.getElementById("zLens").selectedIndex = 0; "reset"`);

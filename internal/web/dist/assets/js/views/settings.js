@@ -481,6 +481,12 @@ export async function render(root) {
         mask = rectsToMask((d && d.exclude) || []);
         if (item) item.lens.settings = JSON.stringify({ ...parseBlob(item.lens), exclude: (d && d.exclude) || [] });
         drawZones();
+        // The mask is only enforced while the lens has a decode pipeline. Say so
+        // instead of letting "saved" look like "active".
+        const info = body.querySelector("#zShotInfo");
+        if (info && d && d.applied === false) {
+          info.textContent = "这个镜头当前没有解码管线，排除区要等「检测」打开后才生效";
+        }
       } catch { /* the cached copy above is good enough to start from */ }
     }
     body.querySelector("#zLens").onchange = loadZones;
