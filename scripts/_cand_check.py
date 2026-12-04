@@ -1,4 +1,4 @@
-﻿"""M15 face-candidate acceptance: list, scan backfill, thumb, enroll, delete.
+"""M15 face-candidate acceptance: list, scan backfill, thumb, enroll, delete.
 
 Usage: KANJIA_PASS=... py -3 scripts/_cand_check.py
 Env: KANJIA_PASS (admin password), KANJIA_BASE (default http://192.168.50.20:8600)

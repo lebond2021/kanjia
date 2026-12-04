@@ -1,4 +1,4 @@
-﻿"""Run the cloudprobe binary on the NAS with the passToken read from micam."""
+"""Run the cloudprobe binary on the NAS with the passToken read from micam."""
 import json
 import subprocess
 import sys

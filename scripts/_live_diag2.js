@@ -1,4 +1,4 @@
-﻿// Live view diagnosis: open #/live with a real (headless) browser, wait, report
+// Live view diagnosis: open #/live with a real (headless) browser, wait, report
 // per-video state and every network/console problem.
 const { spawn } = require("child_process");
 const http = require("http");

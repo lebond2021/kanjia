@@ -6,6 +6,18 @@ param(
 $ErrorActionPreference = 'Stop'
 
 $repo = Split-Path -Parent $PSScriptRoot
+
+# Fail before compiling if any text file stopped being clean UTF-8. Every check in
+# that script exists because of a bug we shipped at least once.
+$checker = Join-Path $PSScriptRoot 'check_encoding.py'
+if (Test-Path $checker) {
+    if (Get-Command py -ErrorAction SilentlyContinue) {
+        & py -3 $checker
+    } else {
+        & python $checker
+    }
+    if ($LASTEXITCODE -ne 0) { throw "encoding check failed: $LASTEXITCODE" }
+}
 $commit = 'dev'
 $version = 'dev'
 if (Test-Path (Join-Path $repo '.git')) {

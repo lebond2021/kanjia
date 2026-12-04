@@ -1,4 +1,4 @@
-﻿"""Measure how long the playback transcode takes to produce its first fragment."""
+"""Measure how long the playback transcode takes to produce its first fragment."""
 import json
 import sys
 import time

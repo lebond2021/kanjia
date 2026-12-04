@@ -13,7 +13,7 @@ import (
 	"kanjia/internal/store"
 )
 
-// Storage patrol: what the last N days actually look like 鈥?where the gaps are,
+// Storage patrol: what the last N days actually look like —where the gaps are,
 // how much of the window is covered, and whether the index matches the disk.
 // It reads only; cleaning is the retention loop's job.
 

@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env python3
+#!/usr/bin/env python3
 """Upload a python snippet to the NAS and run it as root.
 
     py -3 scripts/remote_py.py --ssh-password PW --file scripts/_q.py

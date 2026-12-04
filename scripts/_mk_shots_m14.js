@@ -1,4 +1,4 @@
-﻿const fs = require("fs");
+const fs = require("fs");
 let s = fs.readFileSync("scripts/_shots_m13.js", "utf8");
 s = s.replace(/M13: settings → 人脸识别[^\n]*/, "M14: settings → 计划与保留（列表 + 编辑弹窗）");
 s = s.replace(/runs", "m13"/, `runs", "m14"`);

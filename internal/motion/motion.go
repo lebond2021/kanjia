@@ -216,7 +216,7 @@ func Luma(gray []byte) float64 {
 // counted flipped bits: a person walking through only flips the cells that
 // cross the average, so the "score" sat near 0.02 and no threshold in the UI
 // range ever fired. Comparing cell means directly makes the number mean what
-// the settings page says it means 鈥?the share of the frame that moved.
+// the settings page says it means —the share of the frame that moved.
 func Cells(gray []byte, w, h int) Grid {
 	var g Grid
 	if w <= 0 || h <= 0 || len(gray) < w*h {

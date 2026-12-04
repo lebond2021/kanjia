@@ -554,6 +554,14 @@ ai:
 
 `release.ps1` 会先校验工作区干净、在 `main`，构建不过就不打 tag。版本号通过 `-X kanjia/internal/version.Version` 注入，`kanjiad --version` 与 `/api/health` 里的 `version` 都能对上；没打 tag 的构建是 `dev`。
 
+`build.ps1` 在编译之前会跑一次编码检查，任何一个文本文件不是干净的 UTF-8（带 BOM、有替换字符、GBK 双重编码、`.ps1` 里混进中文）都会让构建直接失败：
+
+```powershell
+py -3 scripts\check_encoding.py
+```
+
+这道门槛来自真实事故：v0.1.0–v0.1.8 的 release notes 被 Windows PowerShell 以 GBK 读成乱码，几处 Go 注释里的破折号也曾经被读成 `鈥` 加一个问号。
+
 仓库带 `.github/workflows/{ci,release}.yml`，但**当前账号的 GitHub Actions 被平台禁用**，所以发布走本地脚本；工作流留着，Actions 恢复即生效。
 
 ## 文档

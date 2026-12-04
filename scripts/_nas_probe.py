@@ -1,4 +1,4 @@
-﻿import json
+import json
 import sqlite3
 
 db = sqlite3.connect("/vol5/1000/kanjia/data/kanjia.db")

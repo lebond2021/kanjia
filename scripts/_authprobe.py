@@ -1,4 +1,4 @@
-﻿import json, urllib.request
+import json, urllib.request
 B="http://127.0.0.1:8600"
 def post(p, obj):
     r=urllib.request.Request(B+p, data=json.dumps(obj).encode(), headers={"Content-Type":"application/json"})
