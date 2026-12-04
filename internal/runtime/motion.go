@@ -581,6 +581,11 @@ func (r *Runtime) writeThumb(lens string, f decode.Frame, dets []ai.Detection) s
 	if len(f.RGB) == 0 || f.W <= 0 || f.H <= 0 {
 		return ""
 	}
+	// The decoder already drops these, but a grey rectangle is worse than no
+	// picture at all: refuse it here too, so the card shows "no snapshot".
+	if decode.IsConcealment(f.RGB) {
+		return ""
+	}
 	data, err := encodeJPEG(f, dets, 80)
 	if err != nil {
 		return ""

@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"os/exec"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -65,10 +66,80 @@ type Extractor struct {
 	in  chan []byte
 	out chan Frame
 
+	// blank counts frames thrown away because the decoder had no picture to
+	// show (see IsConcealment).
+	blank atomic.Int64
+
 	mu     sync.Mutex
 	closed bool
 	cancel context.CancelFunc
 	done   chan struct{}
+}
+
+// Dropped reports how many decoded frames were discarded as concealment.
+func (e *Extractor) Dropped() int64 { return e.blank.Load() }
+
+// IsConcealment reports whether a decoded frame is the flat grey picture a
+// decoder emits when it lacks the frames it references: starting mid-GOP after
+// a restart, or after a packet was lost on the way in.
+//
+// Such a frame is not a picture of anything. Fed into the motion grid it looks
+// like the whole scene changed, so it raises an event whose thumbnail is a grey
+// rectangle; fed into the detector it produces nonsense boxes.
+//
+// The test is deliberately narrow: content pixels (padding is black) that are
+// exactly mid-grey and carry no chroma. Real footage, including infrared at
+// night, is noisy and never lands inside that window for most of the frame.
+func IsConcealment(rgb []byte) bool {
+	if len(rgb) < 3*1024 {
+		return false
+	}
+	// Sample every 17th pixel: 17 is coprime with the row stride of any
+	// sensible width, so the samples do not line up in columns.
+	const stride = 3 * 17
+	content, grey := 0, 0
+	for i := 0; i+2 < len(rgb); i += stride {
+		r, g, b := rgb[i], rgb[i+1], rgb[i+2]
+		if r < 8 && g < 8 && b < 8 {
+			continue // letterbox padding
+		}
+		content++
+		// Exactly mid-grey: ffmpeg fills undecoded areas with Y=128, which
+		// comes out as 128/128/128. Allowing one step absorbs rounding in the
+		// yuv->rgb conversion without letting a real wall through: even a flat
+		// wall carries a couple of levels of sensor noise.
+		if r >= 127 && r <= 129 && g >= 127 && g <= 129 && b >= 127 && b <= 129 {
+			if maxOf3(r, g, b)-minOf3(r, g, b) <= 1 {
+				grey++
+			}
+		}
+	}
+	if content < 64 {
+		return false
+	}
+	return float64(grey)/float64(content) > 0.6
+}
+
+func maxOf3(a, b, c byte) byte {
+	m := a
+	if b > m {
+		m = b
+	}
+	if c > m {
+		m = c
+	}
+	return m
+}
+
+func minOf3(a, b, c byte) byte {
+	m := a
+	if b < m {
+		m = b
+	}
+	if c < m {
+		m = c
+	}
+	return m
 }
 
 // New creates an extractor. Call Start to launch ffmpeg.
@@ -215,6 +286,15 @@ func (e *Extractor) run(ctx context.Context) error {
 		}
 		rgb := make([]byte, size)
 		copy(rgb, buf)
+		// A frame the decoder could not reconstruct is grey noise, not a
+		// picture. Passing it on would light up the whole motion grid and
+		// produce an event whose thumbnail is a grey rectangle.
+		if IsConcealment(rgb) {
+			if n := e.blank.Add(1); n == 1 || n%200 == 0 {
+				e.opt.Logger.Warn("decode: dropped concealment frames", "count", n)
+			}
+			continue
+		}
 		f := Frame{RGB: rgb, W: w, H: h, At: time.Now()}
 		select {
 		case e.out <- f:

@@ -226,7 +226,8 @@ export function render(root, query = {}) {
     return `<div class="ev-card ${e.handled ? "" : "unread"} ${sel ? "sel" : ""}" data-id="${e.id}"
         style="--type-color:${colorOf(e.type)}">
       <input type="checkbox" class="pick" data-pick="${e.id}" ${sel ? "checked" : ""} aria-label="选择事件">
-      <img loading="lazy" src="${mediaURL(`/api/events/${e.id}/thumb`)}" onerror="this.style.opacity=.12">
+      <div class="ev-shot"><img loading="lazy" decoding="async" src="${mediaURL(`/api/events/${e.id}/thumb`)}" alt=""
+        onerror="this.parentNode.classList.add('missing')"><span class="ev-shot-ph">无快照</span></div>
       <div class="meta">
         <span class="ev-type"><i style="background:${colorOf(e.type)}"></i><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}${e._n > 1 ? ` <span class="badge">×${e._n}</span>` : ""}</span>
         <span title="${esc(fmtT(e.start_ms))}">${when}</span>
@@ -313,7 +314,8 @@ export function render(root, query = {}) {
       const dur = Math.max(1, e.end_ms - e.start_ms);
       const media = e.clip_path
         ? `<video id="evClip" controls autoplay playsinline src="${mediaURL(`/api/events/${id}/clip`)}"></video>`
-        : `<img src="${mediaURL(`/api/events/${id}/thumb`)}" alt="事件快照"><div class="hint">切片在录像段结束后自动生成。</div>`;
+        : `<div class="ev-shot big"><img src="${mediaURL(`/api/events/${id}/thumb`)}" alt="事件快照"
+            onerror="this.parentNode.classList.add('missing')"><span class="ev-shot-ph">这次没有留下快照</span></div><div class="hint">切片在录像段结束后自动生成。</div>`;
       m.body.innerHTML = `
         <div class="ev-detail">
           <div class="ev-media">${media}</div>
