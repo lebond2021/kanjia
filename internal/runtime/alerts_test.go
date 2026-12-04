@@ -37,7 +37,7 @@ func alertTestRuntime(t *testing.T) (*Runtime, *store.Store) {
 func TestCheckAlertsWaitsForTheGracePeriod(t *testing.T) {
 	rt, st := alertTestRuntime(t)
 	ctx := context.Background()
-	if err := st.PutCamera(ctx, store.Camera{ID: "cam1", Name: "院子", Enabled: true}); err != nil {
+	if err := st.PutCamera(ctx, store.Camera{ID: "cam1", Name: "院子", Enabled: true, Host: "192.168.50.9"}); err != nil {
 		t.Fatalf("put camera: %v", err)
 	}
 
@@ -141,5 +141,34 @@ func TestAlertKindLabel(t *testing.T) {
 	}
 	if got := AlertKindLabel("unknown"); got != "unknown" {
 		t.Fatalf("unknown kind should pass through, got %q", got)
+	}
+}
+
+// TestCheckAlertsNamesTheMissingLanAddress covers the camera that sits on
+// another network: the cloud has no LAN address for it, so no session can ever
+// start. The alert must say that, not "offline".
+func TestCheckAlertsNamesTheMissingLanAddress(t *testing.T) {
+	rt, st := alertTestRuntime(t)
+	ctx := context.Background()
+	if err := st.PutCamera(ctx, store.Camera{ID: "cam2", Name: "远方的相机", Enabled: true}); err != nil {
+		t.Fatalf("put camera: %v", err)
+	}
+
+	start := time.Now()
+	if err := rt.checkAlerts(ctx, start); err != nil {
+		t.Fatalf("first check: %v", err)
+	}
+	if err := rt.checkAlerts(ctx, start.Add(alertOfflineGrace+time.Second)); err != nil {
+		t.Fatalf("second check: %v", err)
+	}
+	open, err := st.ListAlerts(ctx, store.AlertFilter{Open: true})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(open) != 1 {
+		t.Fatalf("want one alert, got %+v", open)
+	}
+	if !strings.Contains(open[0].Detail, "没有局域网地址") {
+		t.Fatalf("detail should name the missing address: %q", open[0].Detail)
 	}
 }

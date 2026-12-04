@@ -46,7 +46,34 @@ type Options struct {
 	GOPMaxBytes int           // replay cache ceiling per lens
 	StallAfter  time.Duration // no frame for this long → force a reconnect
 	Backoff     []time.Duration
-	Logger      *slog.Logger
+	// BackoffCap bounds the wait once the table above is exhausted. Without
+	// it a camera that is simply unreachable (another network, powered off
+	// for good) is dialled every 30 seconds forever.
+	BackoffCap time.Duration
+	Logger     *slog.Logger
+}
+
+// ErrTerminal marks an upstream error that cannot heal on its own: a camera
+// that lives on another network, a URL that will never parse. The hub still
+// retries, but at the cap and without repeating the same line in the log.
+var ErrTerminal = errors.New("upstream cannot recover without a config change")
+
+// backoffFor returns how long to wait before the given attempt. The table is
+// used as written, then the last step is multiplied until BackoffCap: a
+// transient hiccup retries in seconds, a dead camera settles into minutes.
+func (o *Options) backoffFor(attempt int) time.Duration {
+	if attempt < 1 {
+		attempt = 1
+	}
+	last := len(o.Backoff) - 1
+	wait := o.Backoff[minInt(attempt-1, last)]
+	if extra := attempt - 1 - last; extra > 0 {
+		wait *= time.Duration(minInt(extra+1, 8))
+		if o.BackoffCap > 0 && wait > o.BackoffCap {
+			wait = o.BackoffCap
+		}
+	}
+	return wait
 }
 
 func (o *Options) apply() {
@@ -65,6 +92,9 @@ func (o *Options) apply() {
 			2 * time.Second, 4 * time.Second, 8 * time.Second,
 			16 * time.Second, 30 * time.Second,
 		}
+	}
+	if o.BackoffCap <= 0 {
+		o.BackoffCap = 2 * time.Minute
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -342,10 +372,28 @@ func (s *source) run(ctx context.Context) {
 		s.mu.Lock()
 		s.lastErr = err
 		s.mu.Unlock()
-		s.hub.opt.Logger.Warn("upstream ended",
-			"camera", s.id, "err", errString(err), "attempt", attempt)
-
-		wait := s.hub.opt.Backoff[minInt(attempt-1, len(s.hub.opt.Backoff)-1)]
+		wait := s.hub.opt.backoffFor(attempt)
+		if errors.Is(err, ErrTerminal) {
+			// Nothing changes until the config does, so hammering it every
+			// second only writes the same sentence to the log. Keep a slow
+			// retry so a fixed address is picked up without a restart.
+			wait = s.hub.opt.BackoffCap
+			if wait < 30*time.Second {
+				wait = 30 * time.Second
+			}
+			if attempt == 1 {
+				// One line so the cause is in the log; the rest would repeat
+				// the same sentence every two minutes.
+				s.hub.opt.Logger.Warn("upstream needs a config change",
+					"camera", s.id, "err", errString(err))
+			} else {
+				s.hub.opt.Logger.Debug("upstream needs a config change",
+					"camera", s.id, "err", errString(err))
+			}
+		} else {
+			s.hub.opt.Logger.Warn("upstream ended",
+				"camera", s.id, "err", errString(err), "attempt", attempt)
+		}
 		if !sleepCtx(ctx, wait) {
 			return
 		}

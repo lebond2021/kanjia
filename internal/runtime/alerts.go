@@ -128,13 +128,22 @@ func (r *Runtime) checkAlerts(ctx context.Context, now time.Time) error {
 		bad, since := r.alerts.hold(key, !online, alertOfflineGrace, now)
 		if bad {
 			detail := fmt.Sprintf("相机 %s 已离线 %s", c.Name, shortDur(now.Sub(since)))
-			if seen {
+			switch {
+			case strings.TrimSpace(c.Host) == "":
+				// The cloud had no LAN address for this camera, so no session can
+				// ever start. Say that instead of "offline", which reads like a
+				// cable came loose.
+				detail = fmt.Sprintf("相机 %s 没有局域网地址，本机连不上（可能在别的网络）", c.Name)
+			case seen:
 				detail = fmt.Sprintf("相机 %s 已离线 %s（状态码 %d）", c.Name, shortDur(now.Sub(since)), st)
-			} else {
+			default:
 				detail = fmt.Sprintf("相机 %s 自启动以来没有连上", c.Name)
 			}
 			r.raiseAlert(ctx, store.Alert{Kind: AlertCameraOffline, Subject: c.ID, Detail: detail, LastMS: nowMS})
-		} else {
+		} else if online {
+			// Only a camera that is actually streaming clears the alert. The grace
+			// window after a restart would otherwise resolve and re-raise the same
+			// alert every time the process comes back.
 			r.resolveAlert(ctx, AlertCameraOffline, c.ID, nowMS)
 		}
 

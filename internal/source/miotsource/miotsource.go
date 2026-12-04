@@ -9,14 +9,22 @@ package miotsource
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
 
+	"kanjia/internal/hub"
 	"kanjia/internal/media"
 	"kanjia/internal/miotlib"
 )
+
+// ErrNoLocalIP means the cloud has no LAN address for this camera, which is
+// what happens when the camera lives on a different network. Nothing about the
+// camera is broken; it simply cannot be reached by peer-to-peer from here.
+var ErrNoLocalIP = errors.New("miot: camera has no local ip, it is on another network")
 
 // Config describes one camera session.
 type Config struct {
@@ -92,6 +100,14 @@ func (s *Source) Close() error {
 // Run opens the session, streams frames to emit until ctx is cancelled and
 // tears the session down again.
 func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
+	// The library is a LAN peer-to-peer client: it dials the address the cloud
+	// reported for the camera. When the camera sits on another network that
+	// field comes back empty, and starting a session with it just burns 10
+	// seconds in the stall watchdog before failing anyway. Say what is wrong
+	// instead of pretending to connect.
+	if strings.TrimSpace(s.cfg.IP) == "" {
+		return fmt.Errorf("%w: %w", hub.ErrTerminal, ErrNoLocalIP)
+	}
 	cam, err := s.cfg.Lib.NewCamera(s.cfg.DID, s.cfg.Model, s.cfg.IP, s.cfg.Channels)
 	if err != nil {
 		return fmt.Errorf("miotsource: create camera: %w", err)

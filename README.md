@@ -111,6 +111,31 @@ curl -X POST http://HOST:8600/api/cameras/import -H "Authorization: Bearer $TOKE
 
 `mode` 省略时按 `record` 处理；`skipped` 里是已经有同 DID 相机的项（重复导入不会产生第二台）。一次最多 8 台，多了会 400——批量导入是给人勾选用的，不是给脚本灌库用的。「只看实时」建出来的镜头是 `record=false, detect=false`：不录像，也不进运动网格与 AI 推理，只在实时页出画面。
 
+### 相机在别的网络（异地）
+
+小米摄像头有两种连法：本机和相机在同一个局域网时直连（P2P），或者由米家 App 走小米云。本项目只做前一种——`libmiio` 是局域网客户端，连接时必须给一个能路由到的 IP。
+
+所以一台在异地异网的相机可以加进列表、可以设成「只看实时」，但永远出不了画面：
+
+```text
+level=WARN msg="upstream needs a config change" camera=806888cf6fd24e07
+  err="upstream cannot recover without a config change: miot: camera has no local ip, it is on another network"
+```
+
+云端对这类相机不下发 `localip`，本机没有地址可连；告警会写「没有局域网地址，本机连不上（可能在别的网络）」，实时页那一路显示「这台相机在别的网络」，相机列表上标「异地」。这类相机重试没有意义，所以首次记一条日志、之后退避到 2 分钟一次，不再刷屏。
+
+**做不到「302 到米家」**：小米没有公开的云端取流地址，`libmiio` 里也没有 relay/cloud 入口，浏览器拿不到一个能直接播的 URL。米家 App 能看，是因为它自己走小米云的私有协议。
+
+真要在这台机器上看，有三条路：
+
+| 办法 | 怎么做 | 代价 |
+| --- | --- | --- |
+| 子网路由 | 用 WireGuard / Tailscale 把对方网段接到本机，再把相机地址写对：`PATCH /api/cameras/{id}` 带 `{"host":"10.8.0.12"}`，然后 `POST /api/cameras/reload` | 两端都要有 VPN，带宽受上行限制 |
+| 换 RTSP 相机 | 在那个站点放一台支持 RTSP 的相机，按上面的 RTSP 方式接入 | 要买设备，但最省心 |
+| 只用米家 | 这台机器上把它当「只看实时」挂着，需要时打开米家 App | 没有录像、没有事件 |
+
+「只看实时」的异地相机不占资源：`record=false, detect=false`，不解码、不推理、不写盘，只是列表里的一条记录。
+
 ## 配置
 
 `<data_dir>/config.yaml`，也可用环境变量覆盖（`KANJIA_DATA_DIR`、`SEGMENT_SEC`、`RETAIN_DAYS` 等）。绝大多数项在设置页改，保存即生效：

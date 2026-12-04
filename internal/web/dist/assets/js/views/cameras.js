@@ -165,7 +165,8 @@ export async function render(root) {
           <div class="row tight">
             <h3 class="m0">${esc(c.name)}</h3>
             <span class="badge ${state === "ok" ? "ok" : state === "idle" ? "" : "err"} dot">${stateText}</span>
-            ${c.enabled ? "" : '<span class="badge warn">已停用</span>'}
+            ${c.enabled ? "" : '<span class="badge warn">已停用</span>'}
+            ${!c.host && c.source !== "rtsp" ? '<span class="badge warn" title="云端没有它的局域网地址，本机取不到码流">异地</span>' : ""}
           </div>
           <div class="dim mono" style="font-size:12px;margin-top:4px">
             ${esc(c.did)} · ${esc(c.model || "未知型号")} · ${c.channels} 通道${c.host ? " · " + esc(c.host) : ""}

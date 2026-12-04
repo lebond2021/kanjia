@@ -137,7 +137,14 @@ export function render(root, query = {}) {
     m.foot.querySelector("#ptzClose").onclick = m.close;
   }
 
-  function tileHTML(l) {    const st = liveStats(l.cam.id);
+  // A MIoT camera with no LAN address is registered on the account but lives on
+// another network. The cloud will not hand out a relay, so the tile must say
+// so instead of spinning forever.
+function awayCamera(cam) {
+  return !!cam && cam.source !== "rtsp" && !cam.host;
+}
+
+function tileHTML(l) {    const st = liveStats(l.cam.id);
     return `<div class="tile" data-lens="${esc(l.id)}">
       <div class="stage">
         <video muted playsinline autoplay preload="none"></video>
@@ -155,6 +162,10 @@ export function render(root, query = {}) {
           ${solo ? `<button class="btn sm" data-act="grid">返回宫格</button>` : `<button class="btn sm" data-act="solo">单画面</button>`}
         </div>
         <div class="offline hide" data-role="offline"><div class="spinner"></div><div>正在连接画面…</div></div>
+        <div class="away hide" data-role="away">
+          <div class="away-t">这台相机在别的网络</div>
+          <div class="away-d">云端没有给出它的局域网地址，本机取不到码流。把那个网段接到本机（VPN / 子网路由），或在这个站点换一台支持 RTSP 的相机。</div>
+        </div>
       </div>
     </div>`;
   }
@@ -247,7 +258,18 @@ export function render(root, query = {}) {
       const statsBadge = node.querySelector('[data-role="stats"]');
       const resEl = node.querySelector('[data-role="res"]');
       const offline = node.querySelector('[data-role="offline"]');
-      tiles.set(l.id, { node, video, stateBadge, statsBadge, resEl, offline, camID: l.cam.id });
+      const away = node.querySelector('[data-role="away"]');
+      tiles.set(l.id, { node, video, stateBadge, statsBadge, resEl, offline, away, camID: l.cam.id });
+
+      if (awayCamera(l.cam)) {
+        stateBadge.className = "badge warn dot";
+        stateBadge.textContent = "异地";
+        offline.classList.add("hide");
+        away.classList.remove("hide");
+        // Nothing on this tile can work without a stream; leave fullscreen on.
+        for (const b of node.querySelectorAll("[data-act]")) if (b.dataset.act !== "fs") b.disabled = true;
+        continue;
+      }
 
       const p = new LivePlayer(video, {
         lens: l.id,

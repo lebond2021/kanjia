@@ -382,6 +382,10 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .tile .offline{position:absolute;inset:0;display:grid;place-content:center;gap:var(--sp-2);
   text-align:center;color:var(--dim);background:var(--bg-elev);font-size:var(--fs-md)}
 .tile .spinner{width:26px;height:26px;margin:0 auto}
+.tile .away{position:absolute;inset:40px 0 0 0;display:grid;place-content:center;gap:6px;padding:18px;
+  text-align:center;color:var(--dim);background:var(--bg-elev)}
+.tile .away-t{font-size:var(--fs-md);color:var(--text)}
+.tile .away-d{font-size:var(--fs-xs);line-height:1.5;max-width:34ch;margin:0 auto}
 
 /* ============================== 8. player + playback ============================== */
 .pctl{display:flex;align-items:center;gap:var(--sp-2);padding:var(--sp-2) var(--sp-3);
