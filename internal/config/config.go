@@ -56,6 +56,15 @@ type RTSP struct {
 type Log struct {
 	Level  string `yaml:"level"`  // debug|info|warn|error
 	Format string `yaml:"format"` // text|json
+	// File mirrors the log to <data_dir>/logs/kanjia-YYYY-MM-DD.log. Stdout
+	// stays the primary sink (docker logs); the file is what survives a
+	// container rebuild.
+	File bool `yaml:"file"`
+	// KeepDays prunes day files older than this; 0 turns the file off, because
+	// an unpruned log directory is a slow disk leak.
+	KeepDays int `yaml:"keep_days"`
+	// Buffer is how many lines stay in memory for GET /api/logs.
+	Buffer int `yaml:"buffer"`
 }
 
 // Xiaomi controls camera acquisition.
@@ -229,7 +238,7 @@ func Default() Config {
 		DataDir: defaultDataDir(),
 		HTTP:    HTTP{Addr: ":8600"},
 		RTSP:    RTSP{Enabled: true, Addr: ":8654", Username: "kanjia"},
-		Log:     Log{Level: "info", Format: "text"},
+		Log:     Log{Level: "info", Format: "text", File: true, KeepDays: 7, Buffer: 2000},
 		Xiaomi: Xiaomi{
 			Source:   "auto",
 			Region:   "cn",
@@ -427,6 +436,12 @@ func (c *Config) finalize() error {
 	case "", "text", "json":
 	default:
 		return fmt.Errorf("log.format %q is invalid", c.Log.Format)
+	}
+	if c.Log.KeepDays < 0 || c.Log.KeepDays > 365 {
+		return fmt.Errorf("log.keep_days %d is out of range (0-365)", c.Log.KeepDays)
+	}
+	if c.Log.Buffer < 0 || c.Log.Buffer > 100_000 {
+		return fmt.Errorf("log.buffer %d is out of range (0-100000)", c.Log.Buffer)
 	}
 	switch c.Xiaomi.Source {
 	case "", "auto", "miotlib", "miss":

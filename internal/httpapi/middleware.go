@@ -5,6 +5,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -105,6 +106,14 @@ func logger(log *slog.Logger, trustProxy bool) func(http.Handler) http.Handler {
 			}
 			if rec.err != nil {
 				args = append(args, "err", rec.err.Error())
+			}
+			// A failed request is only diagnosable with its parameters. Logging
+			// them for every 200 would bury the log in camera ids, so this is
+			// 4xx/5xx only, and values that must never be written are replaced.
+			if rec.status >= 400 {
+				if q := queryForLog(r.URL.RawQuery); q != "" {
+					args = append(args, "query", q)
+				}
 			}
 			log.Log(r.Context(), lvl, "http", args...)
 		})
@@ -226,4 +235,40 @@ func clientIP(r *http.Request, trustProxy bool) string {
 		return r.RemoteAddr
 	}
 	return host
+}
+
+// queryForLog renders a failed request's parameters for the access log: the
+// shape is what makes a 400 diagnosable, and the values that must never reach a
+// file (a bearer token, a password, a one-time code) are replaced first.
+func queryForLog(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	vals, err := url.ParseQuery(raw)
+	if err != nil {
+		return ""
+	}
+	out := url.Values{}
+	for k, v := range vals {
+		if sensitiveQueryKey(k) {
+			out.Set(k, "redacted")
+			continue
+		}
+		joined := strings.Join(v, ",")
+		// An SDP offer is kilobytes; the length is the useful part.
+		if len(joined) > 120 {
+			joined = joined[:120] + "..."
+		}
+		out.Set(k, joined)
+	}
+	return out.Encode()
+}
+
+func sensitiveQueryKey(k string) bool {
+	switch strings.ToLower(k) {
+	case "t", "token", "access_token", "refresh_token", "password", "pass", "passwd",
+		"code", "secret", "api_key", "apikey", "signature", "sig":
+		return true
+	}
+	return false
 }

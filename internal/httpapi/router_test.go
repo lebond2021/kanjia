@@ -13,15 +13,18 @@ import (
 
 	"kanjia/internal/auth"
 	"kanjia/internal/config"
+	"kanjia/internal/logs"
 	"kanjia/internal/store"
 )
 
 const testPassword = "kanjia-test-password"
 
 type harness struct {
-	srv *httptest.Server
-	cfg config.Config
-	st  *store.Store
+	srv  *httptest.Server
+	cfg  config.Config
+	st   *store.Store
+	as   *auth.Service
+	logs *logs.Sink
 }
 
 func newHarness(t *testing.T) *harness {
@@ -51,9 +54,14 @@ func newHarness(t *testing.T) *harness {
 		t.Fatalf("bootstrap: created=%v err=%v", created, err)
 	}
 
-	srv := httptest.NewServer(New(Deps{Cfg: cfg, Store: st, Auth: as, Log: log}))
+	sink, err := logs.New(logs.Options{Buffer: 200})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = sink.Close() })
+	srv := httptest.NewServer(New(Deps{Cfg: cfg, Store: st, Auth: as, Log: log, Logs: sink}))
 	t.Cleanup(srv.Close)
-	return &harness{srv: srv, cfg: cfg, st: st}
+	return &harness{srv: srv, cfg: cfg, st: st, as: as, logs: sink}
 }
 
 func (h *harness) do(t *testing.T, method, path, token string, body any) (*http.Response, map[string]any) {

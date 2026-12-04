@@ -130,6 +130,17 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	}
 	}
 
+	// Log volume. A warn counter that keeps climbing is the cheapest "something
+	// is wrong" signal there is, and the same numbers feed GET /api/logs.
+	if sink := s.d.Logs; sink != nil {
+		if counts := sink.Counts(); len(counts) > 0 {
+			metric("kanjia_log_entries_total", "Log lines recorded since start, by level.", "counter")
+			for _, lv := range []string{"debug", "info", "warn", "error"} {
+				fmt.Fprintf(&b, "kanjia_log_entries_total{level=\"%s\"} %d\n", lv, counts[lv])
+			}
+		}
+	}
+
 	// Storage: free space is the signal the disk_low alert watches, so it needs
 	// to be scrapeable rather than only visible in the settings page.
 	if sum := s.buildStorageSummary(ctx); sum.Recordings.Path != "" {

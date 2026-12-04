@@ -19,6 +19,7 @@ import (
 	"kanjia/internal/auth"
 	"kanjia/internal/config"
 	"kanjia/internal/httpapi"
+	"kanjia/internal/logs"
 	"kanjia/internal/restore"
 	"kanjia/internal/rtspserver"
 	"kanjia/internal/runtime"
@@ -50,7 +51,8 @@ func run(cfgPath string) int {
 		return 1
 	}
 
-	log := newLogger(cfg)
+	log, logSink := newLogger(cfg)
+	defer logSink.Close()
 	slog.SetDefault(log)
 	log.Info("starting", "version", version.String(), "config", path, "data_dir", cfg.DataDir)
 	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
@@ -121,6 +123,7 @@ func run(cfgPath string) int {
 		Store:   st,
 		Auth:    ash,
 		Log:     log,
+		Logs:    logSink,
 		Started: time.Now(),
 		Live:    rt,
 	})
@@ -181,7 +184,7 @@ func resolveConfigPath(flagPath string) string {
 	return "config.yaml"
 }
 
-func newLogger(cfg config.Config) *slog.Logger {
+func newLogger(cfg config.Config) (*slog.Logger, *logs.Sink) {
 	var lvl slog.Level
 	switch cfg.Log.Level {
 	case "debug":
@@ -194,8 +197,28 @@ func newLogger(cfg config.Config) *slog.Logger {
 		lvl = slog.LevelInfo
 	}
 	opts := &slog.HandlerOptions{Level: lvl}
+	var base slog.Handler
 	if cfg.Log.Format == "json" {
-		return slog.New(slog.NewJSONHandler(os.Stdout, opts))
+		base = slog.NewJSONHandler(os.Stdout, opts)
+	} else {
+		base = slog.NewTextHandler(os.Stdout, opts)
 	}
-	return slog.New(slog.NewTextHandler(os.Stdout, opts))
+
+	// Stdout stays the primary sink: `docker logs` is how the box is watched.
+	// The file is the copy that survives a container rebuild, and the ring is
+	// what the UI reads without shell access.
+	dir := ""
+	if cfg.Log.File {
+		dir = filepath.Join(cfg.DataDir, "logs")
+	}
+	sink, err := logs.New(logs.Options{
+		Dir:      dir,
+		KeepDays: cfg.Log.KeepDays,
+		Buffer:   cfg.Log.Buffer,
+	})
+	log := slog.New(logs.NewHandler(base, sink))
+	if err != nil {
+		log.Warn("log file disabled", "dir", dir, "err", err)
+	}
+	return log, sink
 }

@@ -422,6 +422,45 @@ curl -s "$BASE/api/alerts?open=1" -H "Authorization: Bearer $TOKEN"
 curl -s -X POST "$BASE/api/alerts/12/ack" -H "Authorization: Bearer $TOKEN"
 ```
 
+## 运行日志
+
+告警说「有问题」，日志说「问题长什么样」。daemon 的 slog 原来只写 stdout，容器一重建（`deploy.py --docker` 每次都会）历史就没了，所以现在有三份：
+
+| 位置 | 内容 | 生命周期 |
+| --- | --- | --- |
+| stdout | 全部级别，text 或 json | `docker logs`，容器删掉就没 |
+| 内存环形缓冲 | 最近 `log.buffer` 行（默认 2000） | 进程活着的时候，`GET /api/logs` 读它 |
+| `data/logs/kanjia-YYYY-MM-DD.log` | 全部级别，一行一条 | `log.keep_days` 天（默认 7），启动时清理过期文件 |
+
+```yaml
+log:
+  level: info        # debug|info|warn|error
+  format: text       # text|json
+  file: true         # 落盘到 <data_dir>/logs
+  keep_days: 7       # 0 表示不落盘（只留内存）
+  buffer: 2000       # 内存里保留多少行
+```
+
+设置页「备份与诊断 → 运行日志」默认只看**警告及以上**，可以切到「仅错误」或「全部」，也能按关键字搜（匹配消息和字段值）。卡片上直接给出启动以来的计数：`信息 1234 / 警告 3 / 错误 0`——这就是「最近有没有出问题」的最短答案。只读账号看不到这张卡（接口 403）。
+
+```bash
+# 最近的警告和错误
+curl -s "$BASE/api/logs?level=warn&limit=50" -H "Authorization: Bearer $TOKEN"
+# 只看某个相机
+curl -s "$BASE/api/logs?level=info&q=yard" -H "Authorization: Bearer $TOKEN"
+```
+
+返回里 `entries` 是**最新在前**的数组（`time` / `level` / `msg` / `fields`），`counts` 是启动以来的分级计数，`dir` 是落盘目录（没开就是空串）。
+
+两个细节值得知道：
+
+- **失败的请求会带上 query**。4xx/5xx 的访问日志多一个 `query=` 字段，否则「哪个参数不对」只能靠猜；`t`、`token`、`password`、`code` 这些参数值写成 `redacted`，超长的（比如 SDP）截到 120 字节。
+- **写盘失败不会把日志变成刷屏**。磁盘满时只在缓冲里记一条 `logs: cannot write log file`，然后继续写 stdout，不递归地报错。
+
+`/metrics` 里对应的是 `kanjia_log_entries_total{level}`，用来观察警告是不是在持续上涨。
+
+
+
 ## 两步验证
 
 设置页「账号与安全 → 两步验证（TOTP）」：点开启会给出 Base32 密钥和 `otpauth://` 链接（Issuer 是 `看家 kanjia`），用任意认证器 App 扫入，再填当前 6 位码确认；关闭需要当前密码。
@@ -473,6 +512,7 @@ curl -s -X PATCH "$BASE/api/users/<id>" -H "Authorization: Bearer $TOKEN" -H 'Co
 | `kanjia_storage_total_bytes{path="recordings"}` / `storage_free_bytes` / `recordings_bytes` / `recordings_segments` | 盘容量、可用空间、已入库字节与段数 |
 | `kanjia_alerts_open` | 未解除的告警数 |
 | `kanjia_webrtc_viewers{lens}` | 这一路的 WebRTC 观看者数（有观看者时才出现） |
+| `kanjia_log_entries_total{level}` | 进程启动以来各等级的日志条数，`warn` 持续上涨说明有事在反复发生 |
 
 这个端点**要求认证**（它会暴露相机 id、存储路径和计数），Prometheus 抓取时带上同一个 token 即可：
 

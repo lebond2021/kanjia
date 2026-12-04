@@ -2416,6 +2416,28 @@ export async function render(root) {
       </div>
 
       <div class="card mt-3">
+        <div class="card-head"><h3>运行日志</h3><span class="sub right">进程内最近 2000 行 · 按天落盘保留 7 天</span></div>
+        <div class="card-body">
+          <p class="field-help">容器重建会清空 <code>docker logs</code>，这份副本不会。默认只看警告及以上；<code>data/logs/kanjia-日期.log</code> 里是全部级别，可以直接下载。</p>
+          <div class="toolbar mt-3">
+            <label class="toolbar-field"><span>级别</span>
+              <select id="lgLevel" class="select-sm">
+                <option value="warn" selected>警告及以上</option>
+                <option value="error">仅错误</option>
+                <option value="info">全部</option>
+              </select>
+            </label>
+            <label class="toolbar-field"><span>搜索</span>
+              <input class="input" id="lgQ" placeholder="camera / 400 / upstream">
+            </label>
+            <button class="btn" id="lgGo">${icon("refresh")}刷新</button>
+            <span class="sub" id="lgSum">正在读取…</span>
+          </div>
+          <div id="lgBody"></div>
+        </div>
+      </div>
+
+      <div class="card mt-3">
         <div class="card-head"><h3>诊断包</h3><span class="sub right">脱敏后的现场信息</span></div>
         <div class="card-body">
           <p class="field-help">包含版本/运行信息、设置（密码类字段已脱敏）、ffmpeg 与硬件编码探测、目录可写性、RTSP 连通性、最近 200 条审计。分享给维护者前可以先自己解压看一眼。</p>
@@ -2430,6 +2452,49 @@ export async function render(root) {
     };
     body.querySelector("#bkExport").onclick = () => download("/api/backup", `kanjia-backup-${stamp()}.tar.gz`);
     body.querySelector("#dgExport").onclick = () => download("/api/diagnostics", `kanjia-diag-${stamp()}.tar.gz`);
+
+    // The log card reads the ring buffer, so it needs no shell and no restart.
+    // A viewer gets 403 here; hiding the card is better than showing an error.
+    const lgCard = body.querySelector("#lgBody").closest(".card");
+    const lgWhen = (s) => {
+      const d = new Date(s);
+      const p = (n) => String(n).padStart(2, "0");
+      return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+    };
+    const loadLogs = async () => {
+      const level = body.querySelector("#lgLevel").value;
+      const q = body.querySelector("#lgQ").value.trim();
+      const sum = body.querySelector("#lgSum");
+      sum.textContent = "正在读取…";
+      try {
+        const r = await api(`/api/logs?level=${level}&limit=200${q ? `&q=${encodeURIComponent(q)}` : ""}`);
+        const c = r.counts || {};
+        sum.textContent = `${r.count} 条 · 启动以来 信息 ${c.info || 0} / 警告 ${c.warn || 0} / 错误 ${c.error || 0}`;
+        if (!r.entries.length) {
+          body.querySelector("#lgBody").innerHTML = `<p class="empty">这个级别下没有记录。</p>`;
+          return;
+        }
+        body.querySelector("#lgBody").innerHTML = `<div class="tbl-wrap"><table class="tbl tight">
+          <thead><tr><th>时间</th><th>级别</th><th>内容</th></tr></thead><tbody>
+          ${r.entries.map((e) => `<tr>
+            <td class="mono nowrap">${lgWhen(e.time)}</td>
+            <td><span class="badge ${e.level === "ERROR" ? "warn" : e.level === "WARN" ? "" : "ok"}">${e.level}</span></td>
+            <td>${esc(e.msg)}${e.fields ? ` <span class="sub mono">${esc(Object.keys(e.fields).sort().map((k) => `${k}=${e.fields[k]}`).join(" "))}</span>` : ""}</td>
+          </tr>`).join("")}
+          </tbody></table></div>`;
+      } catch (err) {
+        if (/read_only|403/.test(err.message) && lgCard) {
+          lgCard.classList.add("hide");
+          return;
+        }
+        sum.textContent = err.message;
+        body.querySelector("#lgBody").innerHTML = "";
+      }
+    };
+    body.querySelector("#lgGo").onclick = loadLogs;
+    body.querySelector("#lgLevel").onchange = loadLogs;
+    body.querySelector("#lgQ").onkeydown = (e) => { if (e.key === "Enter") loadLogs(); };
+    loadLogs();
 
     const rcLine = (r) => {
       const box = body.querySelector("#rcLast");

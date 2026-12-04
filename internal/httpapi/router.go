@@ -7,6 +7,7 @@ import (
 
 	"kanjia/internal/auth"
 	"kanjia/internal/config"
+	"kanjia/internal/logs"
 	"kanjia/internal/store"
 	"kanjia/internal/web"
 )
@@ -19,6 +20,8 @@ type Deps struct {
 	Store   *store.Store
 	Auth    *auth.Service
 	Log     *slog.Logger
+	// Logs is the in-memory copy of what the daemon logged, for GET /api/logs.
+	Logs    *logs.Sink
 	Started time.Time
 	Live    Live
 }
@@ -63,6 +66,10 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("PATCH /api/users/{id}", s.requireAuth(s.requireAdmin(s.handlePatchUser)))
 	mux.HandleFunc("DELETE /api/users/{id}", s.requireAuth(s.requireAdmin(s.handleDeleteUser)))
 	mux.HandleFunc("GET /api/system/info", s.requireAuth(s.handleSystemInfo))
+
+	// The log ring is admin-only: it carries request paths, client addresses
+	// and whatever an error message quoted.
+	mux.HandleFunc("GET /api/logs", s.requireAuth(s.requireAdmin(s.handleLogs)))
 
 	// Prometheus scraping. Authenticated on purpose: it exposes camera ids,
 	// storage paths and counters, and a scraper can send a bearer token just as
