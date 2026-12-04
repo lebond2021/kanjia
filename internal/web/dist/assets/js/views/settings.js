@@ -1451,6 +1451,7 @@ export async function render(root) {
       <div class="spacer"></div>
       <div class="row"><button class="btn sm" id="xQr">扫码登录</button>
         <button class="btn sm" id="xForce">立即刷新</button>
+        <button class="btn sm" id="xPick">从账户添加摄像头</button>
         <span class="grow"></span><span class="dim fs-12">三种入口任选其一</span></div>
       <div class="spacer"></div>
       <div class="set-grid">
@@ -1466,6 +1467,11 @@ export async function render(root) {
     </div>`;
 
     saveBtn("#xQr", () => qrLogin());
+    saveBtn("#xPick", () => {
+      // The picker needs the camera list and the live status, which the cameras
+      // page already loads; borrowing it beats a second copy of the same table.
+      location.hash = "#/cameras?pick=1";
+    });
     saveBtn("#xForce", async (e) => {
       e.currentTarget.disabled = true;
       try {

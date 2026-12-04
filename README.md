@@ -57,6 +57,7 @@ Docker 方式只把二进制放进镜像，`data/`、`models/`、`lib/` 与 `con
 三种来源共用同一套镜头模型：一个相机 → 若干通道（镜头），每个镜头有自己的录制、检测、排除区与区域规则。
 
 - **米家**：填设备 DID，走 MIoT 直连，不需要额外配置。
+- **从小米账户挑选**：账户已登录时，把该账户下的摄像头列成一张表，勾选即可添加，并逐台决定「录制 + 检测」还是「只看实时」。
 - **RTSP**：任何能给出 RTSP 地址的摄像头（海康、大华、TP-Link、Frigate 转发，甚至本机回放服务）。地址里可以带用户名口令。
 - **ONVIF**：先在局域网里搜索，再向设备取流地址。
 
@@ -82,6 +83,33 @@ curl -X POST http://HOST:8600/api/onvif/stream -H "Authorization: Bearer $TOKEN"
 ```
 
 RTSP 源不解码、不转码：`ffmpeg -c:v copy` 把原码流按访问单元切开，直接进录制与检测管线；H.264 与 H.265 都支持，参数集（SPS/PPS/VPS）随关键帧一起落盘。网页里「相机 → 添加相机 → 接入方式」选 RTSP 就能填地址，旁边的「搜索局域网 ONVIF 设备」会列出网段内的设备，点一下自动填好地址。
+
+### 从小米账户添加摄像头
+
+小米账户登录之后（设置 → 小米账户 → 扫码登录），点「从账户添加摄像头」会列出该账户下所有设备，只显示摄像头（插线板、电视盒子、灯泡这些不会混进来）；已经在列表里的设备会标「已添加」并禁用勾选。
+
+每台可以选两种用途：
+
+| 加入方式 | 录像 | 检测（运动网格 + AI） | 用在哪 |
+|---|---|---|---|
+| 录制 + 检测 | 写盘，按段保留 | 跑 | 门口、院子这类要回看要告警的 |
+| 只看实时 | — | — | 只是偶尔看一眼的画面，不占盘、不推理 |
+
+两个端点也可以直接用：
+
+```bash
+curl "http://HOST:8600/api/xiaomi/devices" -H "Authorization: Bearer $TOKEN"
+# → {"ok":true,"count":5,"devices":[{"did":"1036357973","name":"小米智能摄像机2 云台版",
+#     "model":"chuangmi.camera.039a01","online":true,"camera":true,"added":true,"camera_id":"14e50f073c83a0d2"}, …]}
+
+curl -X POST http://HOST:8600/api/cameras/import -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d '{"items":[{"did":"1149635697","name":"阳台","mode":"live"},
+                {"did":"1154314579","name":"门口","mode":"record"}]}'
+# → 201 {"ok":true,"count":2,"skipped":[],"added":[{"camera_id":"…","lens_id":"…","did":"…","mode":"live"}, …]}
+```
+
+`mode` 省略时按 `record` 处理；`skipped` 里是已经有同 DID 相机的项（重复导入不会产生第二台）。一次最多 8 台，多了会 400——批量导入是给人勾选用的，不是给脚本灌库用的。「只看实时」建出来的镜头是 `record=false, detect=false`：不录像，也不进运动网格与 AI 推理，只在实时页出画面。
 
 ## 配置
 
@@ -114,11 +142,11 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 认证：`POST /api/auth/login|logout|password`、`GET /api/auth/status`、`GET /api/auth/totp`、`POST /api/auth/totp/setup|enable|disable`、`GET /api/auth/sessions`、`DELETE /api/auth/sessions/{id}`、`GET|POST /api/users`、`PATCH|DELETE /api/users/{id}`、`GET /api/health`、`GET /api/version`。
 
-相机与镜头：`GET|POST /api/cameras`（`source:"rtsp"` 走 RTSP 接入，返回探测到的 `stream`）、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`GET /api/onvif/discover`、`POST /api/onvif/stream`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
+相机与镜头：`GET|POST /api/cameras`（`source:"rtsp"` 走 RTSP 接入，返回探测到的 `stream`）、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`GET /api/xiaomi/devices`、`POST /api/cameras/import`、`GET /api/onvif/discover`、`POST /api/onvif/stream`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
 
 录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`、`POST /api/webrtc/{lens}`（WHEP：SDP offer 换 answer）、`GET /api/webrtc/viewers`、`GET /api/export/plan`、`GET /api/export`。
 
-事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb|clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
+事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb`（可加 `?w=480` 缩放，见下）、`GET /api/events/{id}/clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
 
 人脸与人物：`GET|POST /api/persons`、`PATCH|DELETE /api/persons/{id}`、`GET|POST /api/persons/{id}/faces`、`DELETE /api/persons/{id}/faces/{fid}`、`GET /api/persons/{id}/faces/{fid}/thumb`、`GET /api/faces/status`、`POST /api/faces/test`、`GET /api/faces/candidates`、`GET|DELETE /api/faces/candidates/{id}`、`POST /api/faces/candidates/scan`。
 
@@ -133,6 +161,8 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 `PUT /api/settings` 是部分更新（只改请求里出现的字段）。保存后守护进程会重启一次（约 3–5 秒）——MIoT 库的 CS2 线程在同进程内重建会踩到已释放内存（实测 SIGSEGV），所以宁可重启。
 
 `?t=<token>` 可用于 `/media/`、`/api/live/`、`/hls/`、`/api/events/`、`/api/preview`、`/api/export`，方便 `<video>` 直接引用。
+
+`GET /api/events/{id}/thumb?w=480` 会在服务端把 960×960 的原图缩到 480 宽再发（JPEG q78，约 46 KB 而不是 185 KB）。`w` 只接受 64–960，超出范围或者不传就发原图——缩略图是磁盘上的原文件，缩放不落盘、不产生新文件。事件卡片用的是 `?w=480` 加 `srcset`，手机上按 45vw 取图。
 
 ## 事件检索
 

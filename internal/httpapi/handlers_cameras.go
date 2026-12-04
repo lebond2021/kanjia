@@ -72,8 +72,11 @@ type Live interface {
 	SetLensOverrides(lensID, settings string)
 	EffectiveLens(settings string) (threshold float64, cooldownSec int, source string)
 	HLSFile(lens, name string) (string, error)
+	// PTZ talks to the MIoT cloud; XiaomiDevices borrows the same session to
+	// list the account's cameras for the import picker.
 	PTZCapabilities(ctx context.Context, lensID string) (runtime.PTZCapabilities, error)
 	PTZ(ctx context.Context, lensID string, req runtime.PTZRequest) error
+	XiaomiDevices(ctx context.Context) ([]runtime.XiaomiDevice, error)
 	StreamPlayback(ctx context.Context, segID int64, w io.Writer, opt runtime.PlayOptions) error
 	CacheUsage() (runtime.CacheUsage, error)
 	PurgeCache(ctx context.Context, dryRun bool) (runtime.CachePurge, error)

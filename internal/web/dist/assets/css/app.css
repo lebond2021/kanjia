@@ -696,3 +696,15 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   *,*:before,*:after{animation-duration:.001ms!important;animation-iteration-count:1!important;
     transition-duration:.001ms!important;scroll-behavior:auto!important}
 }
+
+/* 15. wide tables scroll sideways instead of squashing ---------------------- */
+.tbl-wrap {
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+
+.sel-sm {
+  padding: 4px 6px;
+  font-size: 12px;
+  height: auto;
+}

@@ -535,3 +535,21 @@ MSE 延迟 1–2 秒，够用但拖动镜头、看门口来人时能感觉到。
 **验证**：部署重启后日志里三个镜头各出现 `decode: dropped concealment frames count=1`——重启会让解码器从 GOP 中间开始，正好就是造灰块的场景，说明拦截在真机上生效；随后 30 秒每路帧数 136→196（2 fps），说明没有误杀正常帧。`scripts/_ui_thumbs.js` 9 项全过，其中一项把某张图的 `src` 指向不存在的 id，验证框变成 `.missing` 并显示「无快照」。
 
 **没做的**：丢包造成的补白只能丢帧，补不回来——要补得上 RTP 重传或 FEC，那是换传输层的事。重启/丢包那一刻仍会记一条运动事件（画面确实变了），只是配图是正常的下一帧。
+
+## 从小米账户挑摄像头（2026-12-04）
+
+**为什么要它。** DID 是十位数字，让用户去小米 App 里翻出来再粘进输入框，是整条接入流程里最容易错的一步。账户既然已经登录、凭证在库里，就没有理由再让人手抄标识。
+
+**device_list 不是 RPC。** `/home/device_list` 收的是裸 JSON（`{"getVirtualModel":false,"getHuamiDevices":0}`），而 MIoT 的 RPC 端点要 `{"method","params"}` 包一层再发到 `/home/rpc/<did>`。第一版直接拿 `Call` 去请求，回来的是 `{"code":-1}`。所以 `miotspec.Call` 拆出一个 `Post`，两者共用同一个 `send`——差别只在请求体的形状。
+
+**只列摄像头。** `model` 里含 `camera` 才算（`chuangmi.camera.*`、`isa.camera.hlmax`），插线板、电视盒子、灯泡一律排除。这个布尔量在服务端算好再给前端，前端不再判断型号——判断只能有一处，否则两边迟早不一致。`isOnline` 在小米的返回里是 `true`/`1`/`"true"`/`"1"` 轮着来，用 `json.RawMessage` 加 `truthy` 兜住。
+
+**「只看实时」不是第三种录像模式，是把检测链关掉。** `lens.record=false` 只是不落盘；真正让 AI 与运动网格停手的是 `lens.detect=false`，因为 `runtime` 里的守卫是 `if l.Detect && l.Enabled && (st.Motion || (st.AI && r.aiDet != nil))`，`detect` 为假时整段短路。曾考虑往 `settings_json` 里写 `ai.enabled=false`，但那等于把「这台机器有没有这个能力」写进配置：删相机时那份 blob 跟着走，恢复时又要记得改回来。`detect` 本来就是镜头的一等属性，用它最干净。
+
+**导入的边界。** 一次最多 8 台——这是人手勾选的量级，不是批量灌库的接口。已经存在同 DID 的项进 `skipped` 而不是报错，因为用户重复点一次「添加所选」是很正常的动作。`PutLens` 失败时把刚建的相机删掉：宁可整台不出现，也不要留一台没有镜头的相机。审计记 `camera.import`。
+
+**缩略图缩放放在服务端。** 卡片只有 232px 宽，却在下 960×960 的原图：185 KB 一张，一页 60 张就是 7 MB。`?w=480` 之后 46 KB，正好 0.25 倍。实现用 `image/draw` 归一成 RGBA 再按覆盖块取均值（盒式滤波），不引第三方库；`w` 只接受 64–960，越界或不传就当没有这个参数——否则这个端点会变成「给任意尺寸做图片处理」的服务，那不在它的职责里。缩过的图不落盘，原图仍是唯一事实。
+
+**验收脚本里的两个坑。** 一是设置页的 `#setNav` 是异步重建的：先 `waitSel` 拿到节点再 `click`，可能落在已经被替换掉的节点上，点了没有任何反应——要么 reload 之后重试点击，要么每轮重新查询再点。二是 `#/cameras?pick=1` 里的 `pick` 是瞬时标记，弹窗打开就用 `history.replaceState` 抹掉，所以「跳转成功」的断言不能只看点击后 500 ms 的 hash，得轮询到 `#/cameras` 并接受两种形态。
+
+**验证。** `scripts/_ui_pick.js` 10 项（列表 5 行、已添加 2 行禁用、模式两项、取消不建相机、设置页入口自动弹窗、无页面异常）；`scripts/_import_check.py` 12 项（假 DID 走 live 模式 → 201、`record`/`detect` 都是 false、重复 DID 进 `skipped`、坏 mode 400、清理后相机数复原）；`internal/thumb` 4 例、`internal/httpapi/events_thumb_test.go` 2 例、`import_test.go` 3 例；真机 `/api/xiaomi/devices` 返回 48 台设备、其中 5 台判为摄像头。

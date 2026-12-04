@@ -131,17 +131,31 @@ func (s *Session) login(ctx context.Context, passToken string) error {
 
 // Call performs one signed RPC and returns the decrypted payload.
 func (s *Session) Call(ctx context.Context, did, method string, params any) (json.RawMessage, error) {
+	payload, err := json.Marshal(map[string]any{"method": method, "params": params})
+	if err != nil {
+		return nil, err
+	}
+	return s.send(ctx, "/home/rpc/"+did, payload)
+}
+
+// Post performs one signed POST to an app path and returns the decrypted body.
+// The list endpoints (device_list, home_list, room_list) take a bare JSON
+// object instead of the {method,params} envelope the RPC path wants.
+func (s *Session) Post(ctx context.Context, path string, data any) (json.RawMessage, error) {
+	payload, err := json.Marshal(data)
+	if err != nil {
+		return nil, err
+	}
+	return s.send(ctx, path, payload)
+}
+
+func (s *Session) send(ctx context.Context, path string, payload []byte) (json.RawMessage, error) {
 	s.mu.Lock()
 	sec, token := s.ssecurity, s.serviceToken
 	s.mu.Unlock()
 	if token == "" {
 		return nil, ErrAuth
 	}
-	payload, err := json.Marshal(map[string]any{"method": method, "params": params})
-	if err != nil {
-		return nil, err
-	}
-	path := "/home/rpc/" + did
 	form, sn := sign(sec, path, string(payload))
 	req, err := http.NewRequestWithContext(ctx, "POST", apiHost+"/app"+path, strings.NewReader(form.Encode()))
 	if err != nil {

@@ -19,12 +19,23 @@ export async function render(root) {
       <div class="page-actions">
         <button class="btn sm subtle" id="camReload">${icon("refresh")}重载会话</button>
         <button class="btn sm primary" id="camAdd">${icon("plus")}添加相机</button>
+        <button class="btn sm subtle" id="camPick">${icon("search")}从账户选择</button>
       </div>
     </div>
     <div id="camList"><div class="spin-row">加载中…</div></div>`;
 
   const listEl = root.querySelector("#camList");
   let usage = new Map();
+
+  // The picker exists so adding a camera does not mean copying a did out of the
+  // Mi Home app. The settings page links here with ?pick=1 when the account is
+  // freshly signed in.
+  const pickBtn = root.querySelector("#camPick");
+  if (pickBtn) pickBtn.onclick = () => openPicker();
+  if (/[?&]pick=1/.test(location.hash)) {
+    history.replaceState(null, "", location.hash.replace(/[?&]pick=1/, ""));
+    openPicker();
+  }
 
   async function load() {
     let data;
@@ -51,6 +62,86 @@ export async function render(root) {
     bind();
   }
 
+
+  // openPicker lists what the Xiaomi account can see and adds the ticked ones
+  // in one call. Each row carries its own choice: full pipeline (record +
+  // motion + AI) or watch-only (live page only, no disk, no inference).
+  async function openPicker() {
+    let devices = [];
+    try {
+      toast("正在读取小米账户…");
+      const d = await api("/api/xiaomi/devices");
+      devices = (d.devices || []).filter((x) => x.camera);
+    } catch (e) {
+      toast(e.code === "xiaomi_auth" ? "小米账户还没登录，先到设置里登录" : e.message, "err");
+      return;
+    }
+    if (!devices.length) {
+      modal({
+        title: "从小米账户添加",
+        html: `<p class="msg">这个账户里没有摄像头。确认登录的是有设备的那个小米账户。</p>`,
+        footer: `<button class="btn" data-cancel>关闭</button>`,
+        onClose: () => {},
+      });
+      return;
+    }
+    const rows = devices.map((d) => `
+      <tr ${d.added ? 'style="opacity:.55"' : ""}>
+        <td><input type="checkbox" data-pick-did="${esc(d.did)}" ${d.added ? "disabled" : ""}></td>
+        <td><b>${esc(d.name || "未命名")}</b>${d.added ? ' <span class="badge">已添加</span>' : ""}
+          <div class="mono">${esc(d.model || "")}</div></td>
+        <td>${esc([d.home, d.room].filter(Boolean).join(" / ") || "—")}</td>
+        <td>${d.online ? "在线" : "离线"}</td>
+        <td><select class="sel-sm" ${d.added ? "disabled" : ""}>
+          <option value="record">录制 + 检测</option>
+          <option value="live">只看实时</option>
+        </select></td>
+      </tr>`).join("");
+    const m = modal({
+      title: "从小米账户添加",
+      wide: true,
+      html: `<div class="tbl-wrap"><table class="tbl">
+          <thead><tr><th></th><th>摄像头</th><th>位置</th><th>状态</th><th>加入方式</th></tr></thead>
+          <tbody>${rows}</tbody>
+        </table></div>
+        <p class="msg">「录制 + 检测」会录像并跑运动/目标识别；「只看实时」只在实时页出画面，不占盘、不推理。</p>`,
+      footer: `<button class="btn" data-cancel>取消</button><button class="btn primary" data-add>添加所选</button>`,
+    });
+    m.foot.querySelector("[data-cancel]").onclick = () => m.close();
+    m.foot.querySelector("[data-add]").onclick = async () => {
+      const items = [];
+      m.body.querySelectorAll("[data-pick-did]").forEach((cb) => {
+        if (!cb.checked) return;
+        const row = cb.closest("tr");
+        const sel = row ? row.querySelector("select") : null;
+        const dev = devices.find((d) => d.did === cb.dataset.pickDid) || {};
+        items.push({
+          did: cb.dataset.pickDid,
+          name: dev.name || "",
+          model: dev.model || "",
+          mode: sel ? sel.value : "record",
+        });
+      });
+      if (!items.length) {
+        toast("先勾选要添加的摄像头", "warn");
+        return;
+      }
+      const btn = m.foot.querySelector("[data-add]");
+      btn.disabled = true;
+      try {
+        const r = await api("/api/cameras/import", { method: "POST", body: { items } });
+        const skipped = (r.skipped || []).length;
+        toast(`已添加 ${r.count} 台${skipped ? `，${skipped} 台已在列表里` : ""}`, "ok");
+        m.close();
+        await loadCameras();
+        await load();
+      } catch (e) {
+        toast(e.message, "err");
+      } finally {
+        btn.disabled = false;
+      }
+    };
+  }
   function camDetect(c) {
     try {
       const j = JSON.parse(c.settings || "{}");

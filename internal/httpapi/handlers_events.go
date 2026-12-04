@@ -1,7 +1,10 @@
 package httpapi
 
 import (
+	"bytes"
 	"errors"
+	"image/jpeg"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -10,6 +13,7 @@ import (
 
 	"kanjia/internal/evsearch"
 	"kanjia/internal/store"
+	"kanjia/internal/thumb"
 )
 
 // handleListEvents returns events newest first.
@@ -213,7 +217,22 @@ func (s *Server) handleEventClip(w http.ResponseWriter, r *http.Request) {
 	http.ServeContent(w, r, "clip.mp4", st.ModTime(), f)
 }
 
-// handleEventThumb serves the stored JPEG.
+// thumbMaxWidth is the widest ?w= we will honour. The stored file is 960 px
+// square on this hardware; asking for more than that would be an upscale.
+const thumbMaxWidth = 960
+
+// thumbWidth turns ?w= into a target width, or 0 for "serve the file". Values
+// outside 64..960 are ignored rather than answered with an error, so a stale
+// bookmark or a hand-typed number still gets a picture.
+func thumbWidth(v string) int {
+	n, err := strconv.Atoi(v)
+	if err != nil || n < 64 || n > thumbMaxWidth {
+		return 0
+	}
+	return n
+}
+
+// handleEventThumb serves the stored JPEG, scaled down when ?w= asks for it.
 func (s *Server) handleEventThumb(w http.ResponseWriter, r *http.Request) {
 	id, err := pathInt64(r, "id")
 	if err != nil {
@@ -242,7 +261,39 @@ func (s *Server) handleEventThumb(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "image/jpeg")
 	w.Header().Set("Cache-Control", "private, max-age=86400")
-	http.ServeContent(w, r, "thumb.jpg", st.ModTime(), f)
+	width := thumbWidth(r.URL.Query().Get("w"))
+	if width == 0 {
+		http.ServeContent(w, r, "thumb.jpg", st.ModTime(), f)
+		return
+	}
+	// The grid draws the cover at ~232 px; the stored file is 960. Decoding and
+	// averaging per request costs about 10 ms and saves 3/4 of the bytes, which
+	// on a phone scrolling a page of 60 cards is the difference between a grid
+	// of pictures and a grid of grey boxes.
+	img, err := jpeg.Decode(f)
+	if err != nil {
+		writeErr(w, errNotFound("thumbnail is unreadable"))
+		return
+	}
+	small := thumb.Downscale(img, width)
+	if small == nil {
+		// Asked for a size at or above the original: send the file as stored.
+		if _, err := f.Seek(0, io.SeekStart); err != nil {
+			writeErr(w, err)
+			return
+		}
+		http.ServeContent(w, r, "thumb.jpg", st.ModTime(), f)
+		return
+	}
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, small, &jpeg.Options{Quality: 78}); err != nil {
+		writeErr(w, err)
+		return
+	}
+	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
+	if _, err := w.Write(buf.Bytes()); err != nil {
+		return
+	}
 }
 
 func queryInt64(v string) int64 {

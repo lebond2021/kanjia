@@ -82,6 +82,10 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/onvif/discover", s.requireAuth(s.handleONVIFDiscover))
 	mux.HandleFunc("POST /api/onvif/stream", s.requireAuth(s.handleONVIFStream))
 	mux.HandleFunc("POST /api/cameras/reload", s.requireAuth(s.handleReload))
+	// Import: the picker lists what the Xiaomi account owns, then adds the
+	// chosen ones in one call with the record/live choice attached.
+	mux.HandleFunc("GET /api/xiaomi/devices", s.requireAuth(s.handleXiaomiDevices))
+	mux.HandleFunc("POST /api/cameras/import", s.requireAuth(s.handleImportCameras))
 	mux.HandleFunc("PATCH /api/cameras/{id}", s.requireAuth(s.handleUpdateCamera))
 	mux.HandleFunc("DELETE /api/cameras/{id}", s.requireAuth(s.handleDeleteCamera))
 	mux.HandleFunc("PATCH /api/lenses/{id}", s.requireAuth(s.handlePatchLens))
