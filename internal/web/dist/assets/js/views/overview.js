@@ -177,7 +177,7 @@ export async function render(root) {
     <div class="section-title">${icon("clock")}最近事件 <span class="sub">点击查看详情</span></div>
     <div class="ev-grid" id="ovRecent">
       ${evs.slice(0, 8).map((e) => `<div class="ev-card" data-ev="${e.id}" style="--type-color:${colorOf(e.type)}">
-        <img loading="lazy" src="${mediaURL(`/api/events/${e.id}/thumb`)}" onerror="this.style.opacity=.12">
+        <div class="ev-shot"><img loading="lazy" decoding="async" src="${mediaURL(`/api/events/${e.id}/thumb?w=480`)}" srcset="${mediaURL(`/api/events/${e.id}/thumb?w=480`)} 480w, ${mediaURL(`/api/events/${e.id}/thumb`)} 960w" sizes="(max-width: 720px) 45vw, 232px" alt="" onerror="this.parentNode.classList.add('missing')"><span class="ev-shot-ph">无快照</span></div>
         <div class="meta"><span><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}</span><span>${fmtHM(e.start_ms)}</span></div>
       </div>`).join("") || empty("最近 24 小时没有事件")}
     </div>`;

@@ -69,15 +69,24 @@ type Extractor struct {
 	// blank counts frames thrown away because the decoder had no picture to
 	// show (see IsConcealment).
 	blank atomic.Int64
+	// gapDrops counts frames skipped because the queue was full; the whole
+	// rest of that GOP is skipped too.
+	gapDrops atomic.Int64
 
-	mu     sync.Mutex
-	closed bool
+	mu       sync.Mutex
+	closed   bool
+	skipping bool
 	cancel context.CancelFunc
 	done   chan struct{}
 }
 
 // Dropped reports how many decoded frames were discarded as concealment.
 func (e *Extractor) Dropped() int64 { return e.blank.Load() }
+
+// GapDrops reports how many frames were skipped because the decoder could not
+// keep up. A non-zero value means motion analysis ran on fewer frames than the
+// camera produced, which is why it is exposed in the AI status.
+func (e *Extractor) GapDrops() int64 { return e.gapDrops.Load() }
 
 // IsConcealment reports whether a decoded frame is the flat grey picture a
 // decoder emits when it lacks the frames it references: starting mid-GOP after
@@ -164,23 +173,42 @@ func (e *Extractor) Start(ctx context.Context) {
 	go e.loop(ctx)
 }
 
-// Write queues an encoded frame. Frames are dropped when ffmpeg cannot keep up:
-// neither motion detection nor the detector needs every packet.
-func (e *Extractor) Write(annexb []byte) {
+// Write queues an encoded frame. When ffmpeg cannot keep up, frames are dropped
+// only from a keyframe onward: H.264/HEVC reference earlier pictures, so cutting
+// an arbitrary packet out of the middle of a GOP leaves the decoder without its
+// references and it answers with a grey ghost instead of a picture.
+func (e *Extractor) Write(annexb []byte, keyframe bool) {
 	if len(annexb) == 0 {
 		return
 	}
 	e.mu.Lock()
 	closed := e.closed
-	e.mu.Unlock()
 	if closed {
+		e.mu.Unlock()
 		return
 	}
+	if e.skipping {
+		// Inside a damaged GOP: nothing is decodable until the next keyframe,
+		// so do not spend the queue on it.
+		if !keyframe {
+			e.mu.Unlock()
+			return
+		}
+		e.skipping = false
+	}
+	e.mu.Unlock()
+
 	buf := make([]byte, len(annexb))
 	copy(buf, annexb)
 	select {
 	case e.in <- buf:
-	default: // queue full: drop
+	default:
+		e.mu.Lock()
+		e.skipping = true
+		e.mu.Unlock()
+		if n := e.gapDrops.Add(1); n == 1 || n%100 == 0 {
+			e.opt.Logger.Warn("decode: queue full, waiting for a keyframe", "drops", n)
+		}
 	}
 }
 
@@ -228,8 +256,12 @@ func (e *Extractor) loop(ctx context.Context) {
 }
 
 func (e *Extractor) run(ctx context.Context) error {
+	e.mu.Lock()
+	e.skipping = true // a fresh ffmpeg needs a keyframe before anything decodes
+	e.mu.Unlock()
 	w, h := e.opt.Width, e.opt.Height
-	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer"}
+	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer",
+		"-err_detect", "explode"}
 	hw := e.opt.HWAccel
 	if hw {
 		args = append(args, "-hwaccel", "vaapi", "-hwaccel_device", e.opt.Device, "-hwaccel_output_format", "vaapi")

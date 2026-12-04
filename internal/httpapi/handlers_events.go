@@ -275,6 +275,10 @@ func (s *Server) handleEventThumb(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errNotFound("thumbnail is unreadable"))
 		return
 	}
+	// Thumbnails written before the encoder cropped them are square with the
+	// picture letterboxed. Trim first so the resized response is the picture
+	// itself, not the picture plus two bars the browser has to hide.
+	img = thumb.Trim(img)
 	small := thumb.Downscale(img, width)
 	if small == nil {
 		// Asked for a size at or above the original: send the file as stored.

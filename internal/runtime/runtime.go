@@ -510,7 +510,7 @@ func (r *Runtime) consume(c *cameraRun) {
 		}
 		r.rec.Write(ev.Frame)
 		if m := c.motions[ev.Frame.Lens]; m != nil {
-			m.ext.Write(ev.Frame.Data)
+			m.ext.Write(ev.Frame.Data, ev.Frame.Keyframe)
 		}
 	}
 done:

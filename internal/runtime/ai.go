@@ -850,10 +850,19 @@ func fileExists(p string) bool {
 
 // encodeJPEG renders an RGB frame, optionally with detection boxes burned in.
 func encodeJPEG(f decode.Frame, dets []ai.Detection, quality int) ([]byte, error) {
-	img := image.NewRGBA(image.Rect(0, 0, f.W, f.H))
-	for y := 0; y < f.H; y++ {
-		row := f.RGB[y*f.W*3:]
-		for x := 0; x < f.W; x++ {
+	// The decoder pads every frame to a square canvas so the motion grid and
+	// the detector see a fixed size. A thumbnail must not inherit that: written
+	// as-is it carries black bars, and every 16:9 card either shows the bars or
+	// crops the picture. Trim back to the content box and move the boxes with
+	// it.
+	x0, y0, cw, ch := contentRect(f.RGB, f.W, f.H)
+	if cw <= 0 || ch <= 0 {
+		x0, y0, cw, ch = 0, 0, f.W, f.H
+	}
+	img := image.NewRGBA(image.Rect(0, 0, cw, ch))
+	for y := 0; y < ch; y++ {
+		row := f.RGB[(y+y0)*f.W*3+x0*3:]
+		for x := 0; x < cw; x++ {
 			i := y*img.Stride + x*4
 			img.Pix[i] = row[x*3]
 			img.Pix[i+1] = row[x*3+1]
@@ -862,13 +871,45 @@ func encodeJPEG(f decode.Frame, dets []ai.Detection, quality int) ([]byte, error
 		}
 	}
 	for _, d := range dets {
-		drawBox(img, d.Box, boxColor(d.Class))
+		drawBox(img, cropBox(d.Box, f.W, f.H, x0, y0, cw, ch), boxColor(d.Class))
 	}
 	var buf bytes.Buffer
 	if err := jpeg.Encode(&buf, img, &jpeg.Options{Quality: quality}); err != nil {
 		return nil, err
 	}
 	return buf.Bytes(), nil
+}
+
+// cropBox maps a box given in whole-frame normalised coordinates into the
+// cropped thumbnail, clipping anything that fell inside the padding.
+func cropBox(b ai.Box, fw, fh, x0, y0, cw, ch int) ai.Box {
+	if cw <= 0 || ch <= 0 || fw <= 0 || fh <= 0 {
+		return b
+	}
+	px0 := b.X * float64(fw)
+	py0 := b.Y * float64(fh)
+	px1 := px0 + b.W*float64(fw)
+	py1 := py0 + b.H*float64(fh)
+
+	nx0 := (px0 - float64(x0)) / float64(cw)
+	ny0 := (py0 - float64(y0)) / float64(ch)
+	nx1 := (px1 - float64(x0)) / float64(cw)
+	ny1 := (py1 - float64(y0)) / float64(ch)
+
+	clamp := func(v float64) float64 {
+		if v < 0 {
+			return 0
+		}
+		if v > 1 {
+			return 1
+		}
+		return v
+	}
+	nx0, ny0, nx1, ny1 = clamp(nx0), clamp(ny0), clamp(nx1), clamp(ny1)
+	if nx1 <= nx0 || ny1 <= ny0 {
+		return ai.Box{X: 0, Y: 0, W: 0, H: 0}
+	}
+	return ai.Box{X: nx0, Y: ny0, W: nx1 - nx0, H: ny1 - ny0}
 }
 
 func boxColor(class int) color.RGBA {
