@@ -173,7 +173,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb`（可加 `?w=480` 缩放，见下）、`GET /api/events/{id}/clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
 
-人脸与人物：`GET|POST /api/persons`、`PATCH|DELETE /api/persons/{id}`、`GET|POST /api/persons/{id}/faces`、`DELETE /api/persons/{id}/faces/{fid}`、`GET /api/persons/{id}/faces/{fid}/thumb`、`GET /api/faces/status`、`POST /api/faces/test`、`GET /api/faces/candidates`、`GET|DELETE /api/faces/candidates/{id}`、`POST /api/faces/candidates/scan`。
+人脸与人物：`GET|POST /api/persons`、`PATCH|DELETE /api/persons/{id}`、`GET|POST /api/persons/{id}/faces`、`DELETE /api/persons/{id}/faces/{fid}`、`GET /api/persons/{id}/faces/{fid}/thumb`、`GET /api/faces/status`、`POST /api/faces/test`、`POST /api/faces/scan`、`GET /api/faces/candidates`、`GET|DELETE /api/faces/candidates/{id}`、`POST /api/faces/candidates/scan`。
 
 计划与设置：`GET|POST /api/schedules`、`GET /api/schedules/now`、`PATCH|DELETE /api/schedules/{id}`、`GET|PUT /api/settings`、`GET /api/system/info`、`GET /api/storage`、`POST /api/storage/check`、`GET|POST /api/ptz/{lens}`、`POST /api/notify/test`。
 
@@ -366,6 +366,41 @@ kanjia.example.com {
 ## 人脸识别
 
 识别分两段：YuNet 找脸 → 五点对齐 → SFace 出 128 维特征，跟人物库里的特征比最近邻（阈值与领先幅度在设置页可调）。模型与特征都只在本机。
+
+### 为什么要从录像里取帧
+
+人脸识别最怕的不是算法，是**分辨率**。这个项目早先用解码帧（长边 960）跑人脸，实测 1104 个「有人」事件里，人框高度中位数只有 **59 px**，按比例推算脸只有 **8 px** 左右——检测器再准也认不出 8 像素的脸，所以事件堆到三千条、人脸候选只有个位数。
+
+摄像头送来的流其实是 **2560×1440**。录像存的是原码流（不转码），所以同一时刻的录像段里，人框有 300–800 px 宽、脸有 40–110 px。`face.native: true`（默认）时，识别不再用解码帧，而是：
+
+1. 用事件时间戳定位**正在写入的那段录像**（`Manager.OpenSegment`，找不到就按时间段查库），
+2. `ffmpeg -ss <偏移> -i <段> -frames:v 1` 抽一帧原生画面（一次几十毫秒，失败自动回落到解码帧，不会因此丢事件），
+3. 按 `face.tile`（默认 960）把大图切片检测——4K 缩到 640 会让小脸再次消失，切片则不缩，
+4. 跨切片的框做 NMS 合并，再在整帧上做五点对齐与特征提取。
+
+抽帧失败、录像还没落盘、镜头没在录，都会回落：`detectCandidates` 先试原生，拿不到就用解码帧，所以「只看实时」的镜头也照常能识别。
+
+### 回扫历史
+
+设置页「人脸识别 → 从录像回扫」调 `POST /api/faces/scan`，参数 `{"hours": 24, "limit": 40}`（默认 24 小时 / 40 个事件，上限 14 天 / 200）。它对最近含人的事件逐个抽帧、检测、过闸门，通过的存成候选脸。`limit` 是硬上限，因为每个事件都要 seek 一次录像。
+
+返回体里是分步计数，用来判断瓶颈在哪：
+
+```json
+{"hours": 24, "scanned": 40, "frames": 40, "faces": 34, "stored": 1,
+ "rejected": 32, "skipped": 3, "failed": 0}
+```
+
+`GET /api/faces/status` 的 `counters` 是同一套计数（`events`/`native_ok`/`native_fail`/`detections`/`candidates`/`named`/`rejected:<why>`），设置页会把它显示成一行：「已看 N 个有人事件 · 原生帧 M 张 · 检出 K 张脸 · 存下 S 张 · 丢掉：no_person X / low_score Y」。**没有这行数字时，「没有人脸」和「人脸根本没进画面」是分不清的。**
+
+相关配置（`config.yaml` 的 `face` 段，都可以留空走默认）：
+
+| 键 | 默认 | 作用 |
+|---|---|---|
+| `native` | `true` | 从录像抽原生帧，关掉就退回解码帧 |
+| `sample_frames` | `3` | 一次识别最多抽几帧（间隔 800 ms），够大就提前停 |
+| `tile` | `960` | 切片边长；0 表示整帧一次检测 |
+| `quality_min` | `0.45` | 留给下一版的质量门限（清晰度/姿态） |
 
 「认到的是电视里的人、不是真人」这类问题，取决于**哪些脸被收下**。现在的收脸规则（`internal/runtime/face.go`）：
 

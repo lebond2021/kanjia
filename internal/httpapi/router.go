@@ -134,6 +134,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/faces/candidates/{id}/thumb", s.requireAuth(s.handleFaceCandidateThumb))
 	mux.HandleFunc("DELETE /api/faces/candidates/{id}", s.requireAuth(s.handleDeleteFaceCandidate))
 	mux.HandleFunc("POST /api/faces/candidates/scan", s.requireAuth(s.handleScanFaceCandidates))
+	mux.HandleFunc("POST /api/faces/scan", s.requireAuth(s.handleScanNativeFaces))
 	// Weekly plans (M14): detection and notification windows per lens or global.
 	mux.HandleFunc("GET /api/schedules", s.requireAuth(s.handleListSchedules))
 	mux.HandleFunc("GET /api/schedules/now", s.requireAuth(s.handlePlanStates))

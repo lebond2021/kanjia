@@ -1971,7 +1971,19 @@ export async function render(root) {
 
   // ---------- 人脸识别 ----------
 
-  async function renderFace() {
+  // counterText explains where faces are being lost: the detector looked at N
+// person events, pulled M native frames, found K faces, stored S, and dropped
+// the rest for a named reason. Without it "no faces" is indistinguishable from
+// "the frame never had the pixels".
+function counterText(st) {
+  const c = (st && st.counters) || {};
+  if (!c.events) return "还没有跑过识别。";
+  const rej = Object.keys(c).filter((k) => k.startsWith("rejected:"))
+    .map((k) => `${k.slice("rejected:".length)} ${c[k]}`).join(" / ");
+  return `已看 ${c.events} 个有人事件 · 原生帧 ${c.native_ok || 0} 张 · 检出 ${c.detections || 0} 张脸 · 存下 ${c.candidates || 0} 张${rej ? ` · 丢掉：${rej}` : ""}`;
+}
+
+async function renderFace() {
     body.innerHTML = `<div class="spin-row">加载中…</div>`;
     let st = null, people = [];
     try {
@@ -2026,6 +2038,10 @@ export async function render(root) {
           </div>
           <div class="chips mt-3"><button class="btn primary" id="fSave">${icon("check")}保存识别设置</button>
             <span class="field-help">当前阈值 ${st ? st.match_threshold : "—"} / 幅度 ${st ? st.match_margin : "—"} · ${st ? st.persons : 0} 人 ${st ? st.faces : 0} 张人脸</span></div>
+          <div class="chips mt-2">
+            <button class="btn sm" id="fScanNative">${icon("refresh")}从录像回扫</button>
+            <span class="field-help" id="fCounters">${counterText(st)}</span>
+          </div>
         </div>
       </div>
 
@@ -2094,6 +2110,29 @@ export async function render(root) {
     body.querySelector("#fPeople").onclick = (e) => {
       const b = e.target.closest("button[data-np]");
       if (b) b.classList.toggle("on");
+    };
+
+    // The recordings hold the stream the camera sent; the event thumbnail does
+    // not. A person 59 px tall in the decoded frame gives an 8 px face, so the
+    // backfill reads the segment instead. One ffmpeg seek per event, hence the
+    // 24 h / 40 event cap and the long timeout.
+    body.querySelector("#fScanNative").onclick = async (e) => {
+      const btn = e.currentTarget;
+      const label = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `${icon("refresh")}回扫中…`;
+      try {
+        const j = await api("/api/faces/scan", { method: "POST", body: { hours: 24, limit: 40 }, timeout: 300000 });
+        const r = j.result || {};
+        toast(`看了 ${r.scanned || 0} 个事件，找到 ${r.faces || 0} 张脸，存下 ${r.stored || 0} 张`, r.stored ? "ok" : "warn");
+        if (j.message) toast(j.message, "warn");
+        renderFace();
+      } catch (err) {
+        toast(err.message || "回扫失败", "err");
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = label;
+      }
     };
 
     body.querySelector("#pAdd").onclick = async (e) => {

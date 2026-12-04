@@ -155,6 +155,20 @@ func (m *Manager) SetLensMode(lens, mode string) {
 	}
 }
 
+// OpenSegment reports the segment a lens is writing right now. Face work uses
+// it to pull a full-resolution frame out of a file the recorder is still
+// appending to: the 960 px decode has already thrown away the pixels a face
+// needs, while the segment keeps the stream as the camera sent it.
+func (m *Manager) OpenSegment(lens string) (path string, startMS int64, ok bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	r := m.recs[lens]
+	if r == nil || r.seg == nil || r.seg.path == "" {
+		return "", 0, false
+	}
+	return r.seg.path, r.seg.startMS, true
+}
+
 // LensMode reports the configured mode of a lens.
 func (m *Manager) LensMode(lens string) string {
 	m.mu.Lock()

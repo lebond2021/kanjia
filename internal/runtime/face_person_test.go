@@ -29,8 +29,10 @@ func TestInsidePersonNeedsAPersonBox(t *testing.T) {
 	}
 }
 
-// Detections are normalised to the video area, not to the letterboxed canvas.
-func TestPersonPixelsAddsLetterboxOffset(t *testing.T) {
+// Detections are normalised to the whole decoded frame, bars included; the
+// picture sits in the middle band, so a box at y=0.25 of a frame with 25% bars
+// starts at the top of the picture, not 25% into it.
+func TestPersonPixelsMapsBarsToThePicture(t *testing.T) {
 	f := frameWithBars(96, 96, 24)
 	dets := []ai.Detection{{Class: 0, Label: "person", Score: 0.6,
 		Box: ai.Box{X: 0.25, Y: 0.25, W: 0.5, H: 0.5}}}
@@ -38,12 +40,13 @@ func TestPersonPixelsAddsLetterboxOffset(t *testing.T) {
 	if len(got) != 1 {
 		t.Fatalf("want 1 person box, got %d", len(got))
 	}
-	// Content is 96×48 starting at y=24, so the box is 24..72 wide and 24+12..24+36 tall.
-	if got[0].X < 23 || got[0].X > 25 || got[0].Y < 35 || got[0].Y > 37 {
+	// Content is 96×48 starting at y=24. The box covers the full height of the
+	// picture: y 24..72, x 24..72.
+	if got[0].X < 23 || got[0].X > 25 || got[0].Y < 23 || got[0].Y > 25 {
 		t.Fatalf("unexpected box: %+v", got[0])
 	}
-	if got[0].W < 47 || got[0].W > 49 {
-		t.Fatalf("unexpected width: %+v", got[0])
+	if got[0].W < 47 || got[0].W > 49 || got[0].H < 47 || got[0].H > 49 {
+		t.Fatalf("unexpected size: %+v", got[0])
 	}
 }
 

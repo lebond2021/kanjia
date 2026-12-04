@@ -168,6 +168,21 @@ type Face struct {
 	MinFacePx      float64 `yaml:"min_face_px"`
 	KeepUnknown    bool    `yaml:"keep_unknown"` // store unmatched faces for the UI
 	CooldownSec    int     `yaml:"cooldown_sec"` // per-lens recognition spacing
+	// Native takes the frame for face work straight out of the segment the lens
+	// is writing, instead of the 960 px decode. A person is 59 px tall in the
+	// decoded frame here, which makes the face eight pixels; the same person is
+	// 157 px tall in the 2560x1440 stream. Off means "use the decoded frame".
+	Native bool `yaml:"native"`
+	// SampleFrames is how many frames of one event are examined; the sharpest
+	// face wins. 1 keeps the old single-shot behaviour.
+	SampleFrames int `yaml:"sample_frames"`
+	// Tile is the side of one detection tile in native pixels. Faces at this
+	// distance are 40 px, and the detector shrinks a 2560 px frame to 640, so a
+	// whole-frame pass leaves them at 10 px. 0 disables tiling.
+	Tile int `yaml:"tile"`
+	// QualityMin is the floor for sharpness after normalisation (0..1). Faces
+	// below it are counted and dropped instead of being enrolled.
+	QualityMin float64 `yaml:"quality_min"`
 }
 
 // Stream holds the defaults a new browser session gets for live and playback.
@@ -286,6 +301,10 @@ func Default() Config {
 			MinFacePx:      40,
 			KeepUnknown:    true,
 			CooldownSec:    10,
+			Native:         true,
+			SampleFrames:   3,
+			Tile:           960,
+			QualityMin:     0.45,
 		},
 		HLS:    HLS{SegmentSec: 2, ListSize: 6, IdleSec: 30},
 		Notify: Notify{Enabled: true, SMTPPort: 587},
@@ -626,6 +645,9 @@ func (c Config) Validate() error {
 	checkFloat("face_match_threshold", c.Face.MatchThreshold, 0.1, 0.99)
 	checkFloat("face_match_margin", c.Face.MatchMargin, 0, 0.5)
 	checkFloat("face_min_face_px", c.Face.MinFacePx, 16, 512)
+	checkInt("face_sample_frames", c.Face.SampleFrames, 1, 9)
+	checkInt("face_tile", c.Face.Tile, 0, 4096)
+	checkFloat("face_quality_min", c.Face.QualityMin, 0, 0.99)
 	checkInt("face_cooldown_sec", c.Face.CooldownSec, 0, 3600)
 	for _, cl := range c.AI.Classes {
 		if cl < 0 || cl > 79 {

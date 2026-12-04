@@ -89,6 +89,7 @@ type Runtime struct {
 	faceMu   sync.Mutex
 	faceEng  *face.Engine
 	faceErr  error
+	faceStat faceStats
 	faceLast map[string]time.Time
 
 	reconcileStateMu sync.Mutex

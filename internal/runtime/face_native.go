@@ -1,0 +1,200 @@
+package runtime
+
+import (
+	"bytes"
+	"context"
+	"fmt"
+	"io"
+	"math"
+	"os/exec"
+	"time"
+
+	"kanjia/internal/ai"
+	"kanjia/internal/decode"
+	"kanjia/internal/face"
+)
+
+// maxNativeFrame caps the JPEG we are willing to buffer. A 2560x1440 frame of
+// this scene is 200-400 KB; anything past this is ffmpeg writing something we
+// did not ask for, and the frame is dropped rather than growing the heap.
+const maxNativeFrame = 12 << 20
+
+// detectCandidates prefers the full-resolution frame taken out of the segment,
+// and falls back to the decoded frame when that is unavailable: native
+// disabled, the segment rotated away, or ffmpeg could not seek.
+func (r *Runtime) detectCandidates(eng *face.Engine, lens string, f decode.Frame, dets []ai.Detection) ([]face.Candidate, decode.Frame) {
+	if r.cfg.Face.Native && !r.stopping.Load() {
+		if cands, src, ok := r.nativeCandidates(eng, lens, f.At); ok && len(cands) > 0 {
+			return cands, src
+		}
+	}
+	return r.detectFaces(eng, f, dets), f
+}
+
+// nativeCandidates samples a few frames before the event moment and keeps the
+// best one. Each sample costs an ffmpeg seek (~200-400 ms), so it stops as soon
+// as it has a face large enough to recognise; faces in this scene arrive within
+// a second of the motion trigger.
+func (r *Runtime) nativeCandidates(eng *face.Engine, lens string, at time.Time) ([]face.Candidate, decode.Frame, bool) {
+	n := r.cfg.Face.SampleFrames
+	if n < 1 {
+		n = 1
+	}
+	if n > 5 {
+		n = 5
+	}
+	var best []face.Candidate
+	var bestFrame decode.Frame
+	for i := 0; i < n; i++ {
+		t := at.Add(-time.Duration(i) * 800 * time.Millisecond)
+		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+		rgb, w, h, err := r.nativeFrame(ctx, lens, t)
+		cancel()
+		if err != nil {
+			r.faceStat.add("native_fail")
+			r.log.Debug("face: native frame failed", "lens", lens, "at", t.Format("15:04:05"), "err", err)
+			continue
+		}
+		r.faceStat.add("native_ok")
+		got, err := eng.DetectTiledAndEmbed(rgb, w, h, r.cfg.Face.Tile)
+		if err != nil {
+			r.faceStat.add("tile_fail")
+			r.log.Debug("face: tiled detect failed", "lens", lens, "err", err)
+			continue
+		}
+		r.faceStat.addN("detections", int64(len(got)))
+		if betterCandidates(got, best) {
+			best, bestFrame = got, decode.Frame{RGB: rgb, W: w, H: h, At: t}
+		}
+		if biggestSide(best) >= 96 {
+			break
+		}
+	}
+	return best, bestFrame, len(best) > 0
+}
+
+// betterCandidates prefers more faces, then a larger face. One big face beats
+// two smudges: the recognizer needs 112 px of aligned pixels to say anything.
+func betterCandidates(a, b []face.Candidate) bool {
+	if len(a) != len(b) {
+		return len(a) > len(b)
+	}
+	return biggestSide(a) > biggestSide(b)
+}
+
+func biggestSide(cands []face.Candidate) float64 {
+	best := 0.0
+	for _, c := range cands {
+		if s := math.Min(c.Face.Box.W, c.Face.Box.H); s > best {
+			best = s
+		}
+	}
+	return best
+}
+
+// nativeFrame pulls one frame at (or just before) the given moment out of the
+// segment that covers it, at the resolution the camera sent.
+//
+// Face work needs this because the pipeline decodes every stream into a 960 px
+// square: a person standing in the room is 59 px tall there, which makes the
+// face eight pixels. The same person is 157 px tall in the 2560x1440 segment,
+// so the pixels exist — they are simply not in the frame the detector sees.
+//
+// The segment a lens is still writing can be read: segments are fragmented MP4
+// (ftyp+moov, then one moof+mdat per frame), which is what makes the file
+// playable while it grows. Extraction costs one ffmpeg seek (~200-400 ms) and
+// runs only on person events, rate-limited by the face cooldown.
+func (r *Runtime) nativeFrame(ctx context.Context, lens string, at time.Time) ([]byte, int, int, error) {
+	path, startMS, err := r.segmentFor(ctx, lens, at)
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	offset := float64(at.UnixMilli()-startMS) / 1000
+	if offset < 0 {
+		offset = 0
+	}
+	// A hair before the event: the event row starts 1.5 s in the past and the
+	// segment may not have that much yet.
+	if offset > 0.2 {
+		offset -= 0.2
+	}
+	return r.frameAt(ctx, path, offset)
+}
+
+// segmentFor resolves which file holds the moment. The open segment wins when
+// the moment is inside it; otherwise the index knows which segment covered it,
+// and a freshly rotated segment is still on disk even before it is indexed.
+func (r *Runtime) segmentFor(ctx context.Context, lens string, at time.Time) (string, int64, error) {
+	if r.rec != nil {
+		if path, startMS, ok := r.rec.OpenSegment(lens); ok {
+			// 2 s of slack: the segment start is the first keyframe, and an
+			// event a moment earlier belongs to the previous file.
+			if at.UnixMilli() >= startMS-2000 {
+				return path, startMS, nil
+			}
+		}
+	}
+	from := at.Add(-15 * time.Minute).UnixMilli()
+	to := at.Add(time.Minute).UnixMilli()
+	segs, err := r.st.SegmentsBetween(ctx, from, to)
+	if err != nil {
+		return "", 0, fmt.Errorf("segment lookup: %w", err)
+	}
+	best := -1
+	for i, s := range segs {
+		if s.LensID != lens || s.Path == "" {
+			continue
+		}
+		if s.StartMS <= at.UnixMilli() && at.UnixMilli() <= s.EndMS+5000 {
+			return s.Path, s.StartMS, nil
+		}
+		if s.StartMS <= at.UnixMilli() && (best < 0 || s.StartMS > segs[best].StartMS) {
+			best = i
+		}
+	}
+	if best >= 0 {
+		return segs[best].Path, segs[best].StartMS, nil
+	}
+	return "", 0, fmt.Errorf("no segment covers %s", at.Format("15:04:05"))
+}
+
+// frameAt runs ffmpeg over one file and returns the first frame as RGB.
+func (r *Runtime) frameAt(ctx context.Context, path string, offset float64) ([]byte, int, int, error) {
+	cmd := exec.CommandContext(ctx, r.cfg.FFmpegPath(),
+		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-ss", fmt.Sprintf("%.2f", math.Max(0, offset)),
+		"-i", path,
+		"-frames:v", "1",
+		"-f", "image2pipe", "-vcodec", "mjpeg", "-",
+	)
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.StdoutPipe()
+	if err != nil {
+		return nil, 0, 0, err
+	}
+	if err := cmd.Start(); err != nil {
+		return nil, 0, 0, err
+	}
+	data, readErr := io.ReadAll(io.LimitReader(out, maxNativeFrame))
+	waitErr := cmd.Wait()
+	if waitErr != nil {
+		return nil, 0, 0, fmt.Errorf("ffmpeg frame: %w: %s", waitErr, firstLine(stderr.String()))
+	}
+	if readErr != nil {
+		return nil, 0, 0, readErr
+	}
+	if len(data) < 512 {
+		return nil, 0, 0, fmt.Errorf("ffmpeg frame: no picture at %.2fs", offset)
+	}
+	return decodeImageRGB(data)
+}
+
+func firstLine(s string) string {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\n' {
+			return s[:i]
+		}
+	}
+	return s
+}

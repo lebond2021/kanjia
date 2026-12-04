@@ -94,18 +94,22 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 	if !r.faceSlot(lens, time.Duration(r.cfg.Face.CooldownSec)*time.Second) {
 		return
 	}
+	r.faceStat.add("events")
 	started := time.Now()
-	cands := r.detectFaces(eng, f, dets)
-	if err != nil {
-		r.log.Warn("face: detect failed", "lens", lens, "err", err)
-		return
-	}
+	// The frame the pipeline hands over is a 960 px square: a person standing in
+	// the room is 59 px tall there, which makes the face eight pixels. The
+	// segment the lens is writing still holds the 2560x1440 stream, so the
+	// pixels exist — they are just not in this frame. Native extraction wins
+	// when it finds anything; the decoded frame stays as the fallback for a
+	// segment that has already rotated away.
+	cands, src := r.detectCandidates(eng, lens, f, dets)
 	if len(cands) == 0 {
 		r.log.Info("face: no face found", "event", eventID, "lens", lens,
-			"frame", fmt.Sprintf("%dx%d", f.W, f.H), "persons", len(dets),
-			"ms", time.Since(started).Milliseconds())
+			"frame", fmt.Sprintf("%dx%d", src.W, src.H), "persons", len(dets),
+			"native", r.cfg.Face.Native, "ms", time.Since(started).Milliseconds())
 		return
 	}
+	r.faceStat.addN("candidates", int64(len(cands)))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	known, err := r.st.KnownFaces(ctx)
@@ -114,14 +118,17 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 		return
 	}
 	rows := make([]store.EventFace, 0, len(cands))
-	persons := personPixels(dets, f)
+	persons := personPixels(dets, src)
 	for i, c := range cands {
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
+		if ok {
+			r.faceStat.add("named")
+		}
 		// Keep a crop so the UI can show who was seen without re-decoding the
 		// original segment. Every candidate gets one: the enrolment picker lets
 		// the operator name a face that was never matched to anybody.
-		thumb := r.saveFaceThumb(eventID, i, f, c.Face.Box)
-		if why := rejectReason(c, persons, f); why == "" {
+		thumb := r.saveFaceThumb(eventID, i, src, c.Face.Box)
+		if why := rejectReason(c, persons, src); why == "" {
 			cand := store.FaceCandidate{
 				EventID:   eventID,
 				LensID:    lens,
@@ -137,6 +144,7 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 				r.log.Debug("face: candidate store failed", "event", eventID, "err", err)
 			}
 		} else {
+			r.faceStat.add("rejected:" + why)
 			r.log.Info("face: candidate rejected", "event", eventID, "lens", lens, "why", why,
 				"score", round3(c.Face.Score), "side", math.Round(math.Min(c.Face.Box.W, c.Face.Box.H)))
 		}
@@ -335,23 +343,47 @@ const (
 	faceMinLuma        = 38.0
 )
 
-// personPixels converts the detections of one frame into frame pixels. Boxes
-// are normalised to the video area, which excludes letterbox bars, so the
-// content offset has to be added back before they can be compared with a face
-// box that is already in frame coordinates.
+// personPixels converts the detections of one frame into pixels of f.
+//
+// Detections are normalised to the frame the detector actually saw, which is
+// the square the decoder produces: the picture sits in a band across the middle
+// with black bars above and below. Treating those numbers as already
+// picture-relative shifted every person box up by the bar height — 210 px on a
+// 960x960 frame, which is exactly where the head is, so faces failed the
+// "is there a person here" gate while the box visibly covered the person. The
+// box is converted to a fraction of the picture area first, then scaled into f,
+// which may be that same square or the native 2560x1440 frame.
 func personPixels(dets []ai.Detection, f decode.Frame) []face.Box {
 	x0, y0, cw, ch := contentRect(f.RGB, f.W, f.H)
+	if cw <= 0 || ch <= 0 {
+		x0, y0, cw, ch = 0, 0, f.W, f.H
+	}
+	// The detector saw a frame of the picture's aspect, so the bar fraction
+	// follows from the content aspect of f.
+	bar := 0.0
+	if aspect := float64(cw) / float64(ch); aspect > 1.01 {
+		bar = (1 - 1/aspect) / 2
+	}
+	inner := 1 - 2*bar
 	out := make([]face.Box, 0, len(dets))
 	for _, d := range dets {
 		if ai.Kind(d.Class) != "person" {
 			continue
 		}
 		b := d.Box
-		norm := b.X <= 1.5 && b.Y <= 1.5 && b.W <= 1.5 && b.H <= 1.5
-		if norm {
-			b = ai.Box{X: b.X * float64(cw), Y: b.Y * float64(ch), W: b.W * float64(cw), H: b.H * float64(ch)}
+		if b.X > 1.5 || b.Y > 1.5 || b.W > 1.5 || b.H > 1.5 {
+			// Pixels of the detected frame: normalise before converting.
+			b = ai.Box{
+				X: b.X / float64(f.W), Y: b.Y / float64(f.H),
+				W: b.W / float64(f.W), H: b.H / float64(f.H),
+			}
 		}
-		out = append(out, face.Box{X: float64(x0) + b.X, Y: float64(y0) + b.Y, W: b.W, H: b.H})
+		out = append(out, face.Box{
+			X: b.X*float64(cw) + float64(x0),
+			Y: (b.Y-bar)/inner*float64(ch) + float64(y0),
+			W: b.W * float64(cw),
+			H: b.H / inner * float64(ch),
+		})
 	}
 	return out
 }
@@ -760,7 +792,11 @@ type FaceStatus struct {
 	Faces     int    `json:"faces"`
 	Threshold float64 `json:"match_threshold"`
 	Margin    float64 `json:"match_margin"`
-	Error     string `json:"error,omitempty"`
+	// Counters answers "why so few faces": how many person events were looked
+	// at, how many native frames came out, how many faces the detector found and
+	// which gate dropped the rest.
+	Counters map[string]int64 `json:"counters,omitempty"`
+	Error    string           `json:"error,omitempty"`
 }
 
 // FaceStatus gathers the state shown in the settings page.
@@ -771,6 +807,7 @@ func (r *Runtime) FaceStatus(ctx context.Context) FaceStatus {
 		RecModel:  fileExists(r.cfg.Face.RecModelPath),
 		Threshold: r.cfg.Face.MatchThreshold,
 		Margin:    r.cfg.Face.MatchMargin,
+		Counters:  r.faceStat.snapshot(),
 	}
 	persons, err := r.st.ListPersons(ctx)
 	if err == nil {

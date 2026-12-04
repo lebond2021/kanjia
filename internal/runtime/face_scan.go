@@ -1,0 +1,159 @@
+package runtime
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"time"
+
+	"kanjia/internal/ai"
+	"kanjia/internal/decode"
+	"kanjia/internal/face"
+	"kanjia/internal/store"
+)
+
+// NativeScanResult is what one backfill pass did. It is reported instead of
+// logged because the operator clicks a button and wants the numbers.
+type NativeScanResult struct {
+	Hours    int `json:"hours"`
+	Scanned  int `json:"scanned"`
+	Frames   int `json:"frames"`
+	Faces    int `json:"faces"`
+	Stored   int `json:"stored"`
+	Rejected int `json:"rejected"`
+	Skipped  int `json:"skipped"`
+	Failed   int `json:"failed"`
+}
+
+// ScanNativeFaces re-runs face detection over recent person events, taking the
+// frame out of the recording instead of the 960 px thumbnail.
+//
+// scanBounds keeps a backfill pass to something that finishes: each event costs
+// one ffmpeg seek into a recording, so an unbounded window would hold the
+// request open for hours.
+func scanBounds(hours, limit int) (int, int) {
+	if hours <= 0 {
+		hours = 24
+	}
+	if hours > 24*14 {
+		hours = 24 * 14
+	}
+	if limit <= 0 {
+		limit = 40
+	}
+	if limit > 200 {
+		limit = 200
+	}
+	return hours, limit
+}
+
+// The thumbnail scan can only find what the decode kept: on this camera a
+// person is 59 px tall in that frame, so every face is eight pixels and the
+// detector has nothing to work with. The recordings still hold the 2560x1440
+// stream, which is why this pass finds faces the old one could not.
+func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (NativeScanResult, error) {
+	res := NativeScanResult{Hours: hours}
+	if !r.cfg.Face.Enabled {
+		return res, fmt.Errorf("人脸识别在设置里是关闭的")
+	}
+	hours, limit = scanBounds(hours, limit)
+	res.Hours = hours
+	eng, err := r.faceEngine()
+	if err != nil {
+		return res, err
+	}
+	from := time.Now().Add(-time.Duration(hours) * time.Hour)
+	events, err := r.st.ListEvents(ctx, store.EventFilter{
+		Types:  []string{"person"},
+		FromMS: from.UnixMilli(),
+		Limit:  limit * 4,
+	})
+	if err != nil {
+		return res, err
+	}
+	// One candidate per event is enough for the picker; the pass must not pile
+	// up duplicates when it runs twice.
+	have := map[int64]bool{}
+	if rows, err := r.st.ListFaceCandidates(ctx, 500, false); err == nil {
+		for _, c := range rows {
+			have[c.EventID] = true
+		}
+	}
+	for _, ev := range events {
+		if res.Scanned >= limit {
+			break
+		}
+		if ctx.Err() != nil {
+			break
+		}
+		if have[ev.ID] {
+			res.Skipped++
+			continue
+		}
+		at := time.UnixMilli(ev.StartMS).Add(1500 * time.Millisecond)
+		fctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+		rgb, w, h, err := r.nativeFrame(fctx, ev.LensID, at)
+		cancel()
+		if err != nil {
+			res.Failed++
+			r.log.Debug("face scan: no frame", "event", ev.ID, "err", err)
+			continue
+		}
+		res.Scanned++
+		res.Frames++
+		cands, err := eng.DetectTiledAndEmbed(rgb, w, h, r.cfg.Face.Tile)
+		if err != nil {
+			res.Failed++
+			continue
+		}
+		res.Faces += len(cands)
+		if len(cands) == 0 {
+			continue
+		}
+		src := decode.Frame{RGB: rgb, W: w, H: h, At: at}
+		// The same gates as the live path: a face that is not attached to a
+		// person the detector saw is usually a picture frame or a wall clock.
+		// Without this the scan stored the framed 福 on this camera twice.
+		var dets []ai.Detection
+		if ev.Detections != "" {
+			_ = json.Unmarshal([]byte(ev.Detections), &dets)
+		}
+		persons := personPixels(dets, src)
+		known, err := r.st.KnownFaces(ctx)
+		if err != nil {
+			return res, err
+		}
+		for i, c := range cands {
+			if i >= 3 {
+				break
+			}
+			if why := rejectReason(c, persons, src); why != "" {
+				res.Rejected++
+				r.faceStat.add("scan_rejected:" + why)
+				continue
+			}
+			thumb := r.saveFaceThumb(ev.ID, i, src, c.Face.Box)
+			cand := store.FaceCandidate{
+				EventID:   ev.ID,
+				LensID:    ev.LensID,
+				ThumbPath: thumb,
+				Vec:       face.EncodeVec(c.Vec),
+				Score:     round3(c.Face.Score),
+			}
+			if m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin); ok {
+				cand.PersonID = m.PersonID
+				cand.Name = m.Name
+			}
+			if _, err := r.st.InsertFaceCandidate(ctx, cand); err == nil {
+				res.Stored++
+			}
+		}
+	}
+	if _, err := r.st.PruneFaceCandidates(ctx, 500); err != nil {
+		r.log.Debug("face scan: prune failed", "err", err)
+	}
+	r.log.Info("face scan: done", "hours", res.Hours, "scanned", res.Scanned,
+		"frames", res.Frames, "faces", res.Faces, "stored", res.Stored,
+		"rejected", res.Rejected, "skipped", res.Skipped, "failed", res.Failed)
+	return res, nil
+}
