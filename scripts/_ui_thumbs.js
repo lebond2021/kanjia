@@ -94,9 +94,13 @@ async function main() {
       (await evalJS(`[...document.querySelectorAll("#evGrid .ev-shot.missing")].length === 0`)));
 
     // Point one card at an event that has no thumbnail and watch the fallback.
+    // The cards carry a srcset now, and srcset wins over src: without clearing
+    // it the browser keeps the 480w candidate and never sees the 404.
     const fallback = await evalJS(`(async () => {
       const shot = document.querySelector("#evGrid .ev-shot");
       const img = shot.querySelector("img");
+      img.removeAttribute("srcset");
+      img.removeAttribute("sizes");
       img.src = "/api/events/999999/thumb";
       for (let i = 0; i < 40 && !shot.classList.contains("missing"); i++) await new Promise(r => setTimeout(r, 100));
       const ph = shot.querySelector(".ev-shot-ph");
