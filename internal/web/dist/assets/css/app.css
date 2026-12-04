@@ -235,6 +235,7 @@ label.inline{display:inline-flex;align-items:center;gap:var(--sp-2);color:var(--
 .face-item img{width:100%;aspect-ratio:1;object-fit:cover;display:block;background:var(--surface-3)}
 .face-item span{display:block;padding:4px 6px;font-size:var(--fs-xs);color:var(--faint);
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.face-item.suspect{outline:1px solid var(--warn);outline-offset:-1px}
 .face-item.on{border-color:var(--info);box-shadow:0 0 0 2px var(--info-chip)}
 .face-item.on span{color:var(--info-soft)}
 .chips{display:flex;gap:6px;flex-wrap:wrap}

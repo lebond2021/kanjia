@@ -130,13 +130,15 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 		// original segment. Every candidate gets one: the enrolment picker lets
 		// the operator name a face that was never matched to anybody.
 		thumb := r.saveFaceThumb(eventID, i, src, c.Face.Box)
-		if why := rejectReason(c, persons, src, r.faceMinSide()); why == "" {
+		if why, q := rejectReason(c, persons, src, r.faceMinSide(), r.faceQualityMin()); why == "" {
 			cand := store.FaceCandidate{
 				EventID:   eventID,
 				LensID:    lens,
 				ThumbPath: thumb,
 				Vec:       face.EncodeVec(c.Vec),
 				Score:     round3(c.Face.Score),
+				Quality:   round3(q.Score),
+				State:     m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
 			}
 			if ok {
 				cand.PersonID = m.PersonID
@@ -431,26 +433,37 @@ func faceLuma(rgb []byte, w, h int, b face.Box) float64 {
 
 // keepFace is the single gate both the live pipeline and the re-scan use.
 func keepFace(c face.Candidate, persons []face.Box, f decode.Frame, minSide float64) bool {
-	return rejectReason(c, persons, f, minSide) == ""
+	why, _ := rejectReason(c, persons, f, minSide, 0)
+	return why == ""
 }
 
 // rejectReason names the gate that dropped a candidate, or "" when it passes.
 // Without it "no faces" is indistinguishable from "a face was there and got
 // thrown away", which is exactly the question this pipeline kept raising.
-func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame, minSide float64) string {
+func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame, minSide, minQuality float64) (string, face.Quality) {
+	q := face.Score(f.RGB, f.W, f.H, c.Face)
 	if c.Face.Score < candidateMinScore {
-		return "low_score"
+		return "low_score", q
 	}
 	if !goodCandidate(c, f.W, f.H, minSide) {
-		return "too_small"
+		return "too_small", q
 	}
 	if !insidePerson(c.Face.Box, persons, f.W) {
-		return "no_person"
+		return "no_person", q
 	}
-	if faceLuma(f.RGB, f.W, f.H, c.Face.Box) < faceMinLuma {
-		return "too_dark"
+	if q.Brightness < faceMinLuma {
+		return "too_dark", q
 	}
-	return ""
+	if minQuality > 0 && q.Score < minQuality {
+		return "low_quality", q
+	}
+	return "", q
+}
+
+// faceQualityMin is the sharpness/frontality floor. Zero means "accept every
+// crop that passed the size and person gates", which is the old behaviour.
+func (r *Runtime) faceQualityMin() float64 {
+	return r.cfg.Face.QualityMin
 }
 
 // faceMinSide is the smallest face worth keeping: the configured minimum, but
@@ -675,14 +688,16 @@ func (r *Runtime) TestFace(ctx context.Context, img []byte) ([]FaceProbe, error)
 	out := make([]FaceProbe, 0, len(cands))
 	for _, c := range cands {
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
+		why, q := rejectReason(c, persons, frame, r.faceMinSide(), r.faceQualityMin())
 		out = append(out, FaceProbe{
 			Score:    round3(c.Face.Score),
+			Quality:  round3(q.Score),
 			Box:      c.Face.Box,
 			Name:     m.Name,
 			PersonID: m.PersonID,
 			Match:    round3(m.Score),
 			Matched:  ok,
-			Rejected: rejectReason(c, persons, frame, r.faceMinSide()),
+			Rejected: why,
 		})
 	}
 	return out, nil
@@ -736,9 +751,11 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 	stored := 0
 	persons := personPixels(dets, fr)
 	for i, c := range cands {
-		if why := rejectReason(c, persons, fr, r.faceMinSide()); why != "" {
+		why, q := rejectReason(c, persons, fr, r.faceMinSide(), r.faceQualityMin())
+		if why != "" {
 			r.log.Info("face: scan rejected", "event", eventID, "why", why,
-				"score", round3(c.Face.Score), "side", math.Round(math.Min(c.Face.Box.W, c.Face.Box.H)))
+				"score", round3(c.Face.Score), "quality", round3(q.Score),
+				"side", math.Round(math.Min(c.Face.Box.W, c.Face.Box.H)))
 			continue
 		}
 		// Offset the crop index so a re-scan never overwrites the crops the
@@ -747,7 +764,8 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
 		cand := store.FaceCandidate{
 			EventID: eventID, LensID: ev.LensID, ThumbPath: thumb,
-			Vec: face.EncodeVec(c.Vec), Score: round3(c.Face.Score),
+			Vec: face.EncodeVec(c.Vec), Score: round3(c.Face.Score), Quality: round3(q.Score),
+			State: m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
 		}
 		if ok {
 			cand.PersonID = m.PersonID
@@ -796,6 +814,7 @@ func (r *Runtime) ScanRecentFaces(ctx context.Context, max int) (stored, scanned
 // FaceProbe is one row of the "test a photo" response.
 type FaceProbe struct {
 	Score    float64  `json:"score"`
+	Quality  float64  `json:"quality"`
 	Box      face.Box `json:"box"`
 	Name     string   `json:"name,omitempty"`
 	PersonID int64    `json:"person_id,omitempty"`

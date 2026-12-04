@@ -92,6 +92,26 @@ type Match struct {
 	Second   float64
 }
 
+// How a match should be shown. A face that clears the threshold but sits too
+// close to a different person is not "unknown": somebody saw it, the model just
+// cannot say who, and hiding that behind an empty label loses the hint.
+const (
+	StateNamed   = "named"
+	StateSuspect = "suspect"
+	StateUnknown = "unknown"
+)
+
+// State classifies the match with the same two numbers Best uses.
+func (m Match) State(threshold, margin float64) string {
+	if m.Score < 0 || m.Score < threshold {
+		return StateUnknown
+	}
+	if m.Second >= 0 && m.Score-m.Second < margin {
+		return StateSuspect
+	}
+	return StateNamed
+}
+
 // Cosine returns the cosine similarity of two vectors (0 when either is empty).
 func Cosine(a, b []float32) float64 {
 	if len(a) == 0 || len(a) != len(b) {

@@ -2041,6 +2041,7 @@ async function renderFace() {
             <span class="field-help">当前阈值 ${st ? st.match_threshold : "—"} / 幅度 ${st ? st.match_margin : "—"} · ${st ? st.persons : 0} 人 ${st ? st.faces : 0} 张人脸</span></div>
           <div class="chips mt-2">
             <button class="btn sm" id="fScanNative">${icon("refresh")}从录像回扫</button>
+            <button class="btn sm" id="fCalib" title="按现有的人物库给每张候选打分，告诉你阈值偏高还是偏低">看看分数</button>
             ${st && st.faces_stale ? `<button class="btn sm" id="fRebuild">${icon("refresh")}重算 ${st.faces_stale} 张旧人脸</button>` : ""}
             <span class="field-help" id="fCounters">${counterText(st)}</span>
           </div>
@@ -2131,6 +2132,19 @@ async function renderFace() {
       }
     };
 
+    body.querySelector("#fCalib").onclick = async (e) => {
+      const btn = e.currentTarget;
+      btn.disabled = true;
+      try {
+        const j = await api("/api/faces/calibrate", { timeout: 60000 });
+        const c = j.calibration || {};
+        toast(c.hint || "没有可标定的数据", "ok", 7000);
+      } catch (err) {
+        toast(err.message, "err", 4500);
+      }
+      btn.disabled = false;
+    };
+
     body.querySelector("#fScanNative").onclick = async (e) => {
       const btn = e.currentTarget;
       const label = btn.innerHTML;
@@ -2217,12 +2231,16 @@ async function renderFace() {
             return;
           }
           if (!list.length) {
-            grid.innerHTML = `<div class="empty">${icon("user")}<b>还没有可挑选的人脸</b>只收正对镜头、看得清的脸（检测分 ≥ 0.62、脸宽 ≥ 24 像素、脸必须落在人身上、不能太暗）。电视里的人、墙上挂钟这类固定画面会被丢掉。让人站到镜头前正对镜头，再点「扫描最近事件」；也可以先在下面「用当前画面试一次」看看现在能不能认出来。</div>`;
+            grid.innerHTML = `<div class="empty">${icon("user")}<b>还没有可挑选的人脸</b>只收正对镜头、看得清的脸（检测分 ≥ 0.62、脸宽 ≥ 24 像素、脸必须落在人身上、不能太暗、清晰度和朝向要过质量门限）。电视里的人、墙上挂钟这类固定画面会被丢掉。让人站到镜头前正对镜头，再点「扫描最近事件」；也可以先在下面「用当前画面试一次」看看现在能不能认出来。</div>`;
             return;
           }
-          grid.innerHTML = list.map((c) => `<button type="button" class="face-item" data-cid="${c.id}" title="${fmtDate(c.created_at)} · 分数 ${c.score}">
+          grid.innerHTML = list.map((c) => {
+            const state = c.state === "suspect" ? " · 拿不准" : (c.name ? ` · ${esc(c.name)}` : "");
+            const q = c.quality ? ` · 质量 ${c.quality}` : "";
+            return `<button type="button" class="face-item${c.state === "suspect" ? " suspect" : ""}" data-cid="${c.id}" title="${fmtDate(c.created_at)} · 分数 ${c.score}${q}">
             <img data-cid="${c.id}" alt="人脸">
-            <span>${fmtDate(c.created_at).slice(5)}${c.name ? ` · ${esc(c.name)}` : ""}</span></button>`).join("");
+            <span>${fmtDate(c.created_at).slice(5)}${state}</span></button>`;
+          }).join("");
           await Promise.all(list.map(async (c) => {
             try {
               const res = await fetch(c.thumb, { headers: { Authorization: `Bearer ${token()}` } });

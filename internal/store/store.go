@@ -191,6 +191,8 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"lenses", "record_mode", `ALTER TABLE lenses ADD COLUMN record_mode TEXT NOT NULL DEFAULT ''`},
 		{"segments", "archived_at", `ALTER TABLE segments ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0`},
 		{"faces", "model", `ALTER TABLE faces ADD COLUMN model TEXT NOT NULL DEFAULT ''`},
+		{"face_candidates", "quality", `ALTER TABLE face_candidates ADD COLUMN quality REAL NOT NULL DEFAULT 0`},
+		{"face_candidates", "state", `ALTER TABLE face_candidates ADD COLUMN state TEXT NOT NULL DEFAULT ''`},
 	} {
 		if err := ensureColumn(ctx, s.wdb, c.table, c.column, c.ddl); err != nil {
 			return err

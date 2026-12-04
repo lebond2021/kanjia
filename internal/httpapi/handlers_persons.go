@@ -146,6 +146,19 @@ func (s *Server) handleAddPersonFace(w http.ResponseWriter, r *http.Request) {
 // event came in: no second detection pass, and the crop the operator picked is
 // exactly the one stored with the face.
 func (s *Server) enrollCandidate(w http.ResponseWriter, r *http.Request, personID, candidateID int64) {
+	// With a runtime present the enrolment goes through it: that path can
+	// re-embed a crop whose vector came from the previous model. Without one
+	// (unit tests, stripped deployments) the stored vector is copied as is.
+	if s.d.Live != nil {
+		rec, err := s.d.Live.EnrollFromCandidate(r.Context(), candidateID, personID)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "enroll_failed", "message": err.Error()})
+			return
+		}
+		s.auditEnroll(r, personID)
+		writeJSON(w, http.StatusOK, map[string]any{"ok": true, "face": rec, "candidate_id": candidateID})
+		return
+	}
 	cand, err := s.d.Store.GetFaceCandidate(r.Context(), candidateID)
 	if errors.Is(err, store.ErrNotFound) {
 		writeJSON(w, http.StatusNotFound, map[string]any{"error": "not_found", "message": "这张人脸已过期，换一张试试"})
@@ -168,8 +181,14 @@ func (s *Server) enrollCandidate(w http.ResponseWriter, r *http.Request, personI
 	if p, err := s.d.Store.GetPerson(r.Context(), personID); err == nil {
 		_ = s.d.Store.MarkFaceCandidatePerson(r.Context(), candidateID, personID, p.Name)
 	}
-	_ = s.d.Store.Audit(r.Context(), "admin", "person.face.add", strconv.FormatInt(personID, 10), clientIP(r, s.d.Cfg.HTTP.TrustProxy))
+	s.auditEnroll(r, personID)
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "face": rec, "candidate_id": candidateID})
+}
+
+// auditEnroll records one enrolment without failing the request over it.
+func (s *Server) auditEnroll(r *http.Request, personID int64) {
+	_ = s.d.Store.Audit(r.Context(), "admin", "person.face.add", strconv.FormatInt(personID, 10),
+		clientIP(r, s.d.Cfg.HTTP.TrustProxy))
 }
 
 func (s *Server) finishEnroll(w http.ResponseWriter, r *http.Request, personID int64, img []byte, source string) {

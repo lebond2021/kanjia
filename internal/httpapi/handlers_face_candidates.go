@@ -16,6 +16,8 @@ type candidateView struct {
 	EventID   int64   `json:"event_id"`
 	LensID    string  `json:"lens_id"`
 	Score     float64 `json:"score"`
+	Quality   float64 `json:"quality"`
+	State     string  `json:"state"`
 	PersonID  int64   `json:"person_id"`
 	Name      string  `json:"name"`
 	CreatedAt int64   `json:"created_at"`
@@ -39,6 +41,7 @@ func (s *Server) handleListFaceCandidates(w http.ResponseWriter, r *http.Request
 	for _, c := range list {
 		out = append(out, candidateView{
 			ID: c.ID, EventID: c.EventID, LensID: c.LensID, Score: c.Score,
+			Quality: c.Quality, State: c.State,
 			PersonID: c.PersonID, Name: c.Name, CreatedAt: c.CreatedAt,
 			Thumb: "/api/faces/candidates/" + strconv.FormatInt(c.ID, 10) + "/thumb",
 		})
@@ -71,7 +74,8 @@ func (s *Server) handleFaceCandidateThumb(w http.ResponseWriter, r *http.Request
 	_, _ = w.Write(b)
 }
 
-func (s *Server) handleDeleteFaceCandidate(w http.ResponseWriter, r *http.Request) {	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
+func (s *Server) handleDeleteFaceCandidate(w http.ResponseWriter, r *http.Request) {
+	id, err := strconv.ParseInt(r.PathValue("id"), 10, 64)
 	if err != nil || id <= 0 {
 		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_id", "message": "候选编号无效"})
 		return

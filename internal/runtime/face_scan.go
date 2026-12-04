@@ -124,20 +124,24 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 			if i >= 3 {
 				break
 			}
-			if why := rejectReason(c, persons, src, r.faceMinSide()); why != "" {
+			why, q := rejectReason(c, persons, src, r.faceMinSide(), r.faceQualityMin())
+			if why != "" {
 				res.Rejected++
 				r.faceStat.add("scan_rejected:" + why)
 				continue
 			}
 			thumb := r.saveFaceThumb(ev.ID, i, src, c.Face.Box)
+			m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
 			cand := store.FaceCandidate{
 				EventID:   ev.ID,
 				LensID:    ev.LensID,
 				ThumbPath: thumb,
 				Vec:       face.EncodeVec(c.Vec),
 				Score:     round3(c.Face.Score),
+				Quality:   round3(q.Score),
+				State:     m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
 			}
-			if m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin); ok {
+			if ok {
 				cand.PersonID = m.PersonID
 				cand.Name = m.Name
 			}

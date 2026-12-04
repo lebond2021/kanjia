@@ -19,6 +19,8 @@ type FaceCandidate struct {
 	ThumbPath string  `json:"-"`
 	Vec       []byte  `json:"-"`
 	Score     float64 `json:"score"`
+	Quality   float64 `json:"quality"`
+	State     string  `json:"state"`
 	PersonID  int64   `json:"person_id"`
 	Name      string  `json:"name"`
 	CreatedAt int64   `json:"created_at"`
@@ -33,9 +35,9 @@ func (s *Store) InsertFaceCandidate(ctx context.Context, c FaceCandidate) (int64
 		c.CreatedAt = nowMS()
 	}
 	res, err := s.exec(ctx, `
-		INSERT OR IGNORE INTO face_candidates(event_id, lens_id, thumb_path, vec, score, person_id, name, created_at)
-		VALUES (?,?,?,?,?,?,?,?)`,
-		c.EventID, c.LensID, c.ThumbPath, c.Vec, c.Score, c.PersonID, c.Name, c.CreatedAt)
+		INSERT OR IGNORE INTO face_candidates(event_id, lens_id, thumb_path, vec, score, quality, state, person_id, name, created_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?)`,
+		c.EventID, c.LensID, c.ThumbPath, c.Vec, c.Score, c.Quality, c.State, c.PersonID, c.Name, c.CreatedAt)
 	if err != nil {
 		return 0, fmt.Errorf("store: insert face candidate: %w", err)
 	}
@@ -48,7 +50,7 @@ func (s *Store) ListFaceCandidates(ctx context.Context, limit int, onlyUnknown b
 	if limit <= 0 || limit > 200 {
 		limit = 24
 	}
-	q := `SELECT id, event_id, lens_id, thumb_path, score, person_id, name, created_at
+	q := `SELECT id, event_id, lens_id, thumb_path, score, quality, state, person_id, name, created_at
 	      FROM face_candidates`
 	if onlyUnknown {
 		q += ` WHERE person_id = 0`
@@ -62,7 +64,7 @@ func (s *Store) ListFaceCandidates(ctx context.Context, limit int, onlyUnknown b
 	out := make([]FaceCandidate, 0, limit)
 	for rows.Next() {
 		var c FaceCandidate
-		if err := rows.Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Score, &c.PersonID, &c.Name, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Score, &c.Quality, &c.State, &c.PersonID, &c.Name, &c.CreatedAt); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -74,9 +76,9 @@ func (s *Store) ListFaceCandidates(ctx context.Context, limit int, onlyUnknown b
 func (s *Store) GetFaceCandidate(ctx context.Context, id int64) (FaceCandidate, error) {
 	var c FaceCandidate
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, event_id, lens_id, thumb_path, vec, score, person_id, name, created_at
+		SELECT id, event_id, lens_id, thumb_path, vec, score, quality, state, person_id, name, created_at
 		FROM face_candidates WHERE id = ?`, id).
-		Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Vec, &c.Score, &c.PersonID, &c.Name, &c.CreatedAt)
+		Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Vec, &c.Score, &c.Quality, &c.State, &c.PersonID, &c.Name, &c.CreatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FaceCandidate{}, ErrNotFound
 	}
