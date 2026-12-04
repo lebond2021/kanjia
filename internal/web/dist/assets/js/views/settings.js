@@ -1977,10 +1977,11 @@ export async function render(root) {
 // "the frame never had the pixels".
 function counterText(st) {
   const c = (st && st.counters) || {};
-  if (!c.events) return "还没有跑过识别。";
+  const model = st && st.model ? `${(st.detector || "").toUpperCase()} + ${st.model} ${st.dim || ""} 维 · ` : "";
+  if (!c.events) return `${model}还没有跑过识别。`;
   const rej = Object.keys(c).filter((k) => k.startsWith("rejected:"))
     .map((k) => `${k.slice("rejected:".length)} ${c[k]}`).join(" / ");
-  return `已看 ${c.events} 个有人事件 · 原生帧 ${c.native_ok || 0} 张 · 检出 ${c.detections || 0} 张脸 · 存下 ${c.candidates || 0} 张${rej ? ` · 丢掉：${rej}` : ""}`;
+  return `${model}已看 ${c.events} 个有人事件 · 原生帧 ${c.native_ok || 0} 张 · 检出 ${c.detections || 0} 张脸 · 存下 ${c.candidates || 0} 张${rej ? ` · 丢掉：${rej}` : ""}`;
 }
 
 async function renderFace() {
@@ -2023,7 +2024,7 @@ async function renderFace() {
         <div class="card-head"><h3>人脸识别</h3><span class="sub right">${badge}${st && st.error ? ` ${esc(st.error)}` : ""}</span></div>
         <div class="card-body">
           <div class="form-grid">
-            <label class="field inline c6"><div><span>启用识别</span><p class="field-help">YuNet 找人脸、SFace 提特征，全部在本机完成，不上传云端</p></div>
+            <label class="field inline c6"><div><span>启用识别</span><p class="field-help">${st && st.detector ? `${(st.detector || "").toUpperCase()} 找人脸、${st.model || ""} 提特征` : "YuNet 找人脸、SFace 提特征"}，全部在本机完成，不上传云端</p></div>
               <span class="sw"><input id="fOn" type="checkbox" ${cfg.face_enabled ? "checked" : ""}></span></label>
             <label class="field inline c6"><div><span>保留陌生人</span><p class="field-help">未匹配的人脸只记一条「陌生人」，便于回看</p></div>
               <span class="sw"><input id="fKeep" type="checkbox" ${cfg.face_keep_unknown ? "checked" : ""}></span></label>
@@ -2040,6 +2041,7 @@ async function renderFace() {
             <span class="field-help">当前阈值 ${st ? st.match_threshold : "—"} / 幅度 ${st ? st.match_margin : "—"} · ${st ? st.persons : 0} 人 ${st ? st.faces : 0} 张人脸</span></div>
           <div class="chips mt-2">
             <button class="btn sm" id="fScanNative">${icon("refresh")}从录像回扫</button>
+            ${st && st.faces_stale ? `<button class="btn sm" id="fRebuild">${icon("refresh")}重算 ${st.faces_stale} 张旧人脸</button>` : ""}
             <span class="field-help" id="fCounters">${counterText(st)}</span>
           </div>
         </div>
@@ -2116,6 +2118,19 @@ async function renderFace() {
     // not. A person 59 px tall in the decoded frame gives an 8 px face, so the
     // backfill reads the segment instead. One ffmpeg seek per event, hence the
     // 24 h / 40 event cap and the long timeout.
+    const rebuildBtn = body.querySelector("#fRebuild");
+    if (rebuildBtn) rebuildBtn.onclick = async (e) => {
+      e.target.disabled = true;
+      try {
+        const r = await api("/api/faces/rebuild", { method: "POST", body: {}, timeout: 300000 });
+        toast(r.message || "重算完成");
+        renderFace();
+      } catch (err) {
+        toast(err.message, "err");
+        e.target.disabled = false;
+      }
+    };
+
     body.querySelector("#fScanNative").onclick = async (e) => {
       const btn = e.currentTarget;
       const label = btn.innerHTML;

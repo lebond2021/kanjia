@@ -65,15 +65,15 @@ func TestKeepFaceCombinesEveryGate(t *testing.T) {
 	f := frameWithBars(96, 96, 24)
 	persons := []face.Box{{X: 20, Y: 30, W: 60, H: 50}}
 	ok := face.Candidate{Face: face.Face{Score: 0.8, Box: face.Box{X: 30, Y: 35, W: 26, H: 30}}}
-	if !keepFace(ok, persons, f) {
+	if !keepFace(ok, persons, f, candidateMinSidePx) {
 		t.Fatal("a bright, person-attached face must pass")
 	}
 	noPerson := face.Candidate{Face: face.Face{Score: 0.9, Box: face.Box{X: 5, Y: 5, W: 30, H: 30}}}
-	if keepFace(noPerson, persons, f) {
+	if keepFace(noPerson, persons, f, candidateMinSidePx) {
 		t.Fatal("a face with no person box behind it must be rejected")
 	}
 	dark := face.Candidate{Face: face.Face{Score: 0.9, Box: face.Box{X: 30, Y: 5, W: 26, H: 18}}}
-	if keepFace(dark, persons, f) {
+	if keepFace(dark, persons, f, candidateMinSidePx) {
 		t.Fatal("a face in the black bar must be rejected")
 	}
 }

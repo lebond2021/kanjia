@@ -183,6 +183,11 @@ type Face struct {
 	// QualityMin is the floor for sharpness after normalisation (0..1). Faces
 	// below it are counted and dropped instead of being enrolled.
 	QualityMin float64 `yaml:"quality_min"`
+	// DetKind and RecKind pick the model family: auto|yunet|scrfd and
+	// auto|sface|arcface. "auto" reads the model file and follows it, which is
+	// what an install wants after swapping in buffalo_l.
+	DetKind string `yaml:"det_kind"`
+	RecKind string `yaml:"rec_kind"`
 }
 
 // Stream holds the defaults a new browser session gets for live and playback.
@@ -305,6 +310,8 @@ func Default() Config {
 			SampleFrames:   3,
 			Tile:           960,
 			QualityMin:     0.45,
+			DetKind:        "auto",
+			RecKind:        "auto",
 		},
 		HLS:    HLS{SegmentSec: 2, ListSize: 6, IdleSec: 30},
 		Notify: Notify{Enabled: true, SMTPPort: 587},
@@ -649,6 +656,16 @@ func (c Config) Validate() error {
 	checkInt("face_tile", c.Face.Tile, 0, 4096)
 	checkFloat("face_quality_min", c.Face.QualityMin, 0, 0.99)
 	checkInt("face_cooldown_sec", c.Face.CooldownSec, 0, 3600)
+	switch c.Face.DetKind {
+	case "", "auto", "yunet", "scrfd":
+	default:
+		add("face_det_kind", "必须是 auto、yunet 或 scrfd")
+	}
+	switch c.Face.RecKind {
+	case "", "auto", "sface", "arcface":
+	default:
+		add("face_rec_kind", "必须是 auto、sface 或 arcface")
+	}
 	for _, cl := range c.AI.Classes {
 		if cl < 0 || cl > 79 {
 			add("ai_classes", "类别编号必须在 0 到 79 之间")

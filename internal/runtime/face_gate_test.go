@@ -12,7 +12,7 @@ import (
 // and real faces were rejected for scoring 0.70-0.78 against a 0.80 floor.
 func TestGoodCandidateMeasuresFramePixels(t *testing.T) {
 	tv := face.Candidate{Face: face.Face{Score: 0.86, Box: face.Box{X: 100, Y: 240, W: 12, H: 15}}}
-	if goodCandidate(tv, 960, 960) {
+	if goodCandidate(tv, 960, 960, candidateMinSidePx) {
 		t.Fatal("a 12 px face on the TV must not become a candidate")
 	}
 
@@ -23,13 +23,13 @@ func TestGoodCandidateMeasuresFramePixels(t *testing.T) {
 		{X: 400, Y: 410, W: 65, H: 82},
 	} {
 		c := face.Candidate{Face: face.Face{Score: 0.71, Box: box}}
-		if !goodCandidate(c, 960, 960) {
+		if !goodCandidate(c, 960, 960, candidateMinSidePx) {
 			t.Fatalf("a %gx%g px face at 0.71 must be kept", box.W, box.H)
 		}
 	}
 
 	weak := face.Candidate{Face: face.Face{Score: 0.55, Box: face.Box{X: 300, Y: 400, W: 60, H: 70}}}
-	if goodCandidate(weak, 960, 960) {
+	if goodCandidate(weak, 960, 960, candidateMinSidePx) {
 		t.Fatal("0.55 is below the candidate score floor")
 	}
 }
@@ -38,10 +38,10 @@ func TestGoodCandidateMeasuresFramePixels(t *testing.T) {
 // pixel count as a 960 px decode.
 func TestGoodCandidateScalesWithFrame(t *testing.T) {
 	small := face.Candidate{Face: face.Face{Score: 0.90, Box: face.Box{W: 30, H: 34}}}
-	if !goodCandidate(small, 960, 960) {
+	if !goodCandidate(small, 960, 960, candidateMinSidePx) {
 		t.Fatal("30 px is above 2.8% of a 960 px frame")
 	}
-	if goodCandidate(small, 3840, 2160) {
+	if goodCandidate(small, 3840, 2160, candidateMinSidePx) {
 		t.Fatal("30 px is below 2.8% of a 2160 px frame")
 	}
 }

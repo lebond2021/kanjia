@@ -46,7 +46,7 @@ func TestPersonAndFaceLifecycle(t *testing.T) {
 		t.Fatalf("vector round trip failed: %v != %v", faces[0].Vec[10], vec[10])
 	}
 
-	known, err := st.KnownFaces(ctx)
+	known, err := st.KnownFaces(ctx, "sface-128")
 	if err != nil || len(known) != 1 || known[0].Name != "张三" || known[0].PersonID != p.ID {
 		t.Fatalf("known faces: %+v %v", known, err)
 	}
@@ -67,7 +67,7 @@ func TestPersonAndFaceLifecycle(t *testing.T) {
 	if _, err := st.GetPerson(ctx, p.ID); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("get after delete = %v, want ErrNotFound", err)
 	}
-	if known, _ := st.KnownFaces(ctx); len(known) != 0 {
+	if known, _ := st.KnownFaces(ctx, "sface-128"); len(known) != 0 {
 		t.Fatalf("faces survived person delete: %+v", known)
 	}
 }

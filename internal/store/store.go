@@ -190,10 +190,19 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"users", "role", `ALTER TABLE users ADD COLUMN role TEXT NOT NULL DEFAULT 'admin'`},
 		{"lenses", "record_mode", `ALTER TABLE lenses ADD COLUMN record_mode TEXT NOT NULL DEFAULT ''`},
 		{"segments", "archived_at", `ALTER TABLE segments ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0`},
+		{"faces", "model", `ALTER TABLE faces ADD COLUMN model TEXT NOT NULL DEFAULT ''`},
 	} {
 		if err := ensureColumn(ctx, s.wdb, c.table, c.column, c.ddl); err != nil {
 			return err
 		}
+	}
+	// Faces enrolled before the model column existed are all 128-d SFace
+	// vectors, and a float32 blob of 128 values is 512 bytes. Backfilling here
+	// keeps them matchable instead of leaving them with an empty model name
+	// that no recognizer ever asks for.
+	if _, err := s.wdb.ExecContext(ctx,
+		`UPDATE faces SET model = 'sface-128' WHERE model = '' AND length(vec) = 512`); err != nil {
+		return fmt.Errorf("store: backfill face model: %w", err)
 	}
 	return nil
 }

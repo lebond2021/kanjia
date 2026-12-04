@@ -26,6 +26,7 @@ type FaceRecord struct {
 	PersonID  int64     `json:"person_id"`
 	ThumbPath string    `json:"thumb_path,omitempty"`
 	Source    string    `json:"source"`
+	Model     string    `json:"model,omitempty"`
 	CreatedAt int64     `json:"created_at"`
 	Vec       []float32 `json:"-"`
 }
@@ -127,26 +128,59 @@ func (s *Store) DeletePerson(ctx context.Context, id int64) error {
 	})
 }
 
-// AddFace stores one embedding for a person.
+// AddFace stores one embedding for a person. The model name is derived from the
+// vector width: a 128-d SFace vector and a 512-d ArcFace vector are not
+// comparable, so matching only ever looks at one model at a time.
 func (s *Store) AddFace(ctx context.Context, personID int64, vec []float32, thumbPath, source string) (FaceRecord, error) {
-	if len(vec) != 128 {
-		return FaceRecord{}, fmt.Errorf("store: face vector must be 128-d, got %d", len(vec))
+	model := ModelForDim(len(vec))
+	if model == "" {
+		return FaceRecord{}, fmt.Errorf("store: face vector must be 128 or 512-d, got %d", len(vec))
 	}
 	ts := nowMS()
 	res, err := s.exec(ctx,
-		`INSERT INTO faces(person_id, vec, thumb_path, source, created_at) VALUES(?,?,?,?,?)`,
-		personID, face.EncodeVec(vec), thumbPath, source, ts)
+		`INSERT INTO faces(person_id, vec, thumb_path, source, model, created_at) VALUES(?,?,?,?,?,?)`,
+		personID, face.EncodeVec(vec), thumbPath, source, model, ts)
 	if err != nil {
 		return FaceRecord{}, fmt.Errorf("store: add face: %w", err)
 	}
 	id, _ := res.LastInsertId()
-	return FaceRecord{ID: id, PersonID: personID, ThumbPath: thumbPath, Source: source, CreatedAt: ts, Vec: vec}, nil
+	return FaceRecord{ID: id, PersonID: personID, ThumbPath: thumbPath, Source: source, Model: model, CreatedAt: ts, Vec: vec}, nil
+}
+
+// ModelForDim maps an embedding width to the recognizer that produces it.
+func ModelForDim(dim int) string {
+	switch dim {
+	case 128:
+		return "sface-128"
+	case 512:
+		return "arcface-r50"
+	}
+	return ""
+}
+
+// UpdateFaceVec replaces the vector of one enrolled face and re-labels it with
+// the model that produced it. Used by the rebuild pass after the recognizer
+// changes.
+func (s *Store) UpdateFaceVec(ctx context.Context, faceID int64, vec []float32) error {
+	model := ModelForDim(len(vec))
+	if model == "" {
+		return fmt.Errorf("store: face vector must be 128 or 512-d, got %d", len(vec))
+	}
+	res, err := s.exec(ctx, `UPDATE faces SET vec = ?, model = ? WHERE id = ?`,
+		face.EncodeVec(vec), model, faceID)
+	if err != nil {
+		return fmt.Errorf("store: update face: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
 }
 
 // ListFaces returns the enrolled faces of one person, newest first.
 func (s *Store) ListFaces(ctx context.Context, personID int64) ([]FaceRecord, error) {
 	rows, err := s.query(ctx,
-		`SELECT id, person_id, thumb_path, source, created_at, vec FROM faces WHERE person_id = ? ORDER BY id DESC`, personID)
+		`SELECT id, person_id, thumb_path, source, model, created_at, vec FROM faces WHERE person_id = ? ORDER BY id DESC`, personID)
 	if err != nil {
 		return nil, fmt.Errorf("store: list faces: %w", err)
 	}
@@ -155,7 +189,7 @@ func (s *Store) ListFaces(ctx context.Context, personID int64) ([]FaceRecord, er
 	for rows.Next() {
 		var f FaceRecord
 		var blob []byte
-		if err := rows.Scan(&f.ID, &f.PersonID, &f.ThumbPath, &f.Source, &f.CreatedAt, &blob); err != nil {
+		if err := rows.Scan(&f.ID, &f.PersonID, &f.ThumbPath, &f.Source, &f.Model, &f.CreatedAt, &blob); err != nil {
 			return nil, err
 		}
 		f.Vec = face.DecodeVec(blob)
@@ -169,8 +203,8 @@ func (s *Store) GetFace(ctx context.Context, personID, faceID int64) (FaceRecord
 	var f FaceRecord
 	var blob []byte
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, person_id, thumb_path, source, created_at, vec FROM faces WHERE id = ? AND person_id = ?`,
-		faceID, personID).Scan(&f.ID, &f.PersonID, &f.ThumbPath, &f.Source, &f.CreatedAt, &blob)
+		`SELECT id, person_id, thumb_path, source, model, created_at, vec FROM faces WHERE id = ? AND person_id = ?`,
+		faceID, personID).Scan(&f.ID, &f.PersonID, &f.ThumbPath, &f.Source, &f.Model, &f.CreatedAt, &blob)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FaceRecord{}, ErrNotFound
 	}
@@ -193,10 +227,13 @@ func (s *Store) DeleteFace(ctx context.Context, personID, faceID int64) error {
 	return nil
 }
 
-// KnownFaces returns every enrolled vector for matching.
-func (s *Store) KnownFaces(ctx context.Context) ([]face.Known, error) {
+// KnownFaces returns every enrolled vector produced by the given model. Rows
+// from another recognizer are skipped: comparing a 128-d SFace vector with a
+// 512-d ArcFace vector would either be impossible or, worse, silently wrong.
+func (s *Store) KnownFaces(ctx context.Context, model string) ([]face.Known, error) {
 	rows, err := s.query(ctx,
-		`SELECT f.person_id, p.name, f.vec FROM faces f JOIN persons p ON p.id = f.person_id`)
+		`SELECT f.person_id, p.name, f.vec FROM faces f JOIN persons p ON p.id = f.person_id
+		 WHERE f.model = ? OR (? = '' AND f.model = '')`, model, model)
 	if err != nil {
 		return nil, fmt.Errorf("store: known faces: %w", err)
 	}
@@ -209,9 +246,47 @@ func (s *Store) KnownFaces(ctx context.Context) ([]face.Known, error) {
 			return nil, err
 		}
 		k.Vec = face.DecodeVec(blob)
-		if len(k.Vec) == 128 {
+		if len(k.Vec) == 128 || len(k.Vec) == 512 {
 			out = append(out, k)
 		}
+	}
+	return out, rows.Err()
+}
+
+// CountFacesWithOtherModel is the cheap version of FacesWithOtherModel: the
+// settings page polls it, so it must not load 512-float vectors.
+func (s *Store) CountFacesWithOtherModel(ctx context.Context, model string) (int, error) {
+	rows, err := s.query(ctx, `SELECT COUNT(*) FROM faces WHERE model <> ?`, model)
+	if err != nil {
+		return 0, fmt.Errorf("store: count stale faces: %w", err)
+	}
+	defer rows.Close()
+	var n int
+	if rows.Next() {
+		if err := rows.Scan(&n); err != nil {
+			return 0, fmt.Errorf("store: count stale faces: %w", err)
+		}
+	}
+	return n, rows.Err()
+}
+
+// FacesWithOtherModel lists enrolled faces that were produced by a different
+// recognizer than the one currently configured.
+func (s *Store) FacesWithOtherModel(ctx context.Context, model string) ([]FaceRecord, error) {	rows, err := s.query(ctx,
+		`SELECT id, person_id, thumb_path, source, model, created_at, vec FROM faces WHERE model <> ? ORDER BY id`, model)
+	if err != nil {
+		return nil, fmt.Errorf("store: stale faces: %w", err)
+	}
+	defer rows.Close()
+	var out []FaceRecord
+	for rows.Next() {
+		var f FaceRecord
+		var blob []byte
+		if err := rows.Scan(&f.ID, &f.PersonID, &f.ThumbPath, &f.Source, &f.Model, &f.CreatedAt, &blob); err != nil {
+			return nil, err
+		}
+		f.Vec = face.DecodeVec(blob)
+		out = append(out, f)
 	}
 	return out, rows.Err()
 }

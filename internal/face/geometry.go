@@ -267,3 +267,40 @@ func CropRGB(src []byte, w, h int, bx Box) ([]byte, int, int) {
 
 // ToRGBA converts an RGB buffer for JPEG encoding.
 func ToRGBA(rgb []byte, w, h int) *image.RGBA { return toRGBA(rgb, w, h) }
+
+// PadRGB grows an image by frac of its size on every side, repeating the edge
+// pixels. Stored face crops are cut tight around the head; detectors that want
+// some context around the face find nothing in them, so the rebuild pastes the
+// crop back into a slightly larger canvas before trying again.
+func PadRGB(src []byte, w, h int, frac float64) ([]byte, int, int) {
+	if frac <= 0 || w <= 0 || h <= 0 || len(src) < w*h*3 {
+		return src, w, h
+	}
+	px := int(float64(w)*frac + 0.5)
+	py := int(float64(h)*frac + 0.5)
+	if px < 1 && py < 1 {
+		return src, w, h
+	}
+	pw, ph := w+2*px, h+2*py
+	out := make([]byte, pw*ph*3)
+	for y := 0; y < ph; y++ {
+		sy := y - py
+		if sy < 0 {
+			sy = 0
+		}
+		if sy >= h {
+			sy = h - 1
+		}
+		for x := 0; x < pw; x++ {
+			sx := x - px
+			if sx < 0 {
+				sx = 0
+			}
+			if sx >= w {
+				sx = w - 1
+			}
+			copy(out[(y*pw+x)*3:(y*pw+x)*3+3], src[(sy*w+sx)*3:(sy*w+sx)*3+3])
+		}
+	}
+	return out, pw, ph
+}

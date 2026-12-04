@@ -365,7 +365,7 @@ kanjia.example.com {
 
 ## 人脸识别
 
-识别分两段：YuNet 找脸 → 五点对齐 → SFace 出 128 维特征，跟人物库里的特征比最近邻（阈值与领先幅度在设置页可调）。模型与特征都只在本机。
+识别分两段：检测器找脸（SCRFD 或 YuNet，按模型文件自动判断）→ 五点对齐 → 特征提取（ArcFace R50 出 512 维，或 SFace 出 128 维），跟人物库里的特征比余弦相似度（阈值与领先幅度在设置页可调）。模型与特征都只在本机。
 
 ### 为什么要从录像里取帧
 
@@ -380,6 +380,27 @@ kanjia.example.com {
 
 抽帧失败、录像还没落盘、镜头没在录，都会回落：`detectCandidates` 先试原生，拿不到就用解码帧，所以「只看实时」的镜头也照常能识别。
 
+### 换模型：SCRFD + ArcFace
+
+默认模型是随包的两个文件：`yunet.onnx`（232 KB，找脸）与 `sface.onnx`（37 MB，128 维特征）。要在同样的画面里认出更多人，换 InsightFace 的 buffalo_l：
+
+| 文件 | 大小 | 作用 |
+|---|---|---|
+| `det_10g.onnx` | 16 MB | SCRFD-10GF，640 输入，9 个输出（3 个 stride × 分数/框/五点） |
+| `w600k_r50.onnx` | 166 MB | ArcFace R50，112×112 输入，512 维特征 |
+
+`face.det_kind` / `face.rec_kind` 默认 `auto`：启动时读模型文件的输入输出形状判断，9 个输出就当 SCRFD、12 个输出就当 YuNet，特征维度决定 `sface-128` 还是 `arcface-r50`。`GET /api/faces/status` 报的是**实际加载**的检测器与维度，不是配置里的字面值。
+
+```bash
+curl -s -X POST http://NAS:8600/api/faces/rebuild -H "Authorization: Bearer $TOKEN"
+# {"ok":true,"result":{"model":"arcface-r50","scanned":1,"updated":1,"failed":0,"no_thumb":0},
+#  "message":"重算了 1 张人脸特征（arcface-r50）"}
+```
+
+**换模型必须重算特征。** 128 维的 SFace 向量和 512 维的 ArcFace 向量是两个无关的空间，不能换算、不能平均、更不能拿来做点积；库里旧模型的向量在查询时会被 `model` 列过滤掉，于是「明明录了人却一个都认不出」——这正是换模型后最容易踩的坑。重算靠的是录入时存下的那张裁剪图：重新检测、重新对齐、重新提特征。裁剪图丢了（`no_thumb`）就只能重新录入。
+
+裁剪图通常贴着脸边，检测器在「脸顶上四边」的图上容易找不到脸，所以重算与「试一张照片」都会在需要时把图放大画布再试一次（先加 35% 边距，再加 90%，最后小图整体放大 2 倍）。
+
 ### 回扫历史
 
 设置页「人脸识别 → 从录像回扫」调 `POST /api/faces/scan`，参数 `{"hours": 24, "limit": 40}`（默认 24 小时 / 40 个事件，上限 14 天 / 200）。它对最近含人的事件逐个抽帧、检测、过闸门，通过的存成候选脸。`limit` 是硬上限，因为每个事件都要 seek 一次录像。
@@ -387,9 +408,11 @@ kanjia.example.com {
 返回体里是分步计数，用来判断瓶颈在哪：
 
 ```json
-{"hours": 24, "scanned": 40, "frames": 40, "faces": 34, "stored": 1,
- "rejected": 32, "skipped": 3, "failed": 0}
+{"hours": 24, "scanned": 60, "frames": 169, "faces": 36, "stored": 7,
+ "rejected": 28, "skipped": 5, "failed": 0}
 ```
+
+`frames` 是实际抽出来的原生帧数（一个事件抽 1–5 帧，所以它比 `scanned` 大），`failed` 只统计「一帧都没抽出来」的事件——抽到帧但没脸，算在 `faces: 0` 里，两者不能混。
 
 `GET /api/faces/status` 的 `counters` 是同一套计数（`events`/`native_ok`/`native_fail`/`detections`/`candidates`/`named`/`rejected:<why>`），设置页会把它显示成一行：「已看 N 个有人事件 · 原生帧 M 张 · 检出 K 张脸 · 存下 S 张 · 丢掉：no_person X / low_score Y」。**没有这行数字时，「没有人脸」和「人脸根本没进画面」是分不清的。**
 
@@ -398,7 +421,7 @@ kanjia.example.com {
 | 键 | 默认 | 作用 |
 |---|---|---|
 | `native` | `true` | 从录像抽原生帧，关掉就退回解码帧 |
-| `sample_frames` | `3` | 一次识别最多抽几帧（间隔 800 ms），够大就提前停 |
+| `sample_frames` | `3` | 一个事件最多抽几帧；实时按事件时刻往前 800 ms 取，回扫在整个事件时长里均匀取，够大就提前停 |
 | `tile` | `960` | 切片边长；0 表示整帧一次检测 |
 | `quality_min` | `0.45` | 留给下一版的质量门限（清晰度/姿态） |
 

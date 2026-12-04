@@ -54,6 +54,8 @@ func (r *Runtime) faceEngine() (*face.Engine, error) {
 		Threads:     r.cfg.AI.Concurrency + 1,
 		MatchThresh: r.cfg.Face.MatchThreshold,
 		MatchMargin: r.cfg.Face.MatchMargin,
+		DetKind:     r.cfg.Face.DetKind,
+		RecKind:     r.cfg.Face.RecKind,
 	})
 	if err != nil {
 		r.faceErr = err
@@ -112,7 +114,7 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 	r.faceStat.addN("candidates", int64(len(cands)))
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	known, err := r.st.KnownFaces(ctx)
+	known, err := r.st.KnownFaces(ctx, eng.ModelName())
 	if err != nil {
 		r.log.Warn("face: load library failed", "err", err)
 		return
@@ -128,7 +130,7 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 		// original segment. Every candidate gets one: the enrolment picker lets
 		// the operator name a face that was never matched to anybody.
 		thumb := r.saveFaceThumb(eventID, i, src, c.Face.Box)
-		if why := rejectReason(c, persons, src); why == "" {
+		if why := rejectReason(c, persons, src, r.faceMinSide()); why == "" {
 			cand := store.FaceCandidate{
 				EventID:   eventID,
 				LensID:    lens,
@@ -318,12 +320,12 @@ const (
 	candidateMinSideFrac = 0.028
 )
 
-func goodCandidate(c face.Candidate, w, h int) bool {
+func goodCandidate(c face.Candidate, w, h int, minSide float64) bool {
 	if c.Face.Score < candidateMinScore {
 		return false
 	}
 	side := math.Min(c.Face.Box.W, c.Face.Box.H)
-	if side < candidateMinSidePx {
+	if side < minSide {
 		return false
 	}
 	short := float64(w)
@@ -428,18 +430,18 @@ func faceLuma(rgb []byte, w, h int, b face.Box) float64 {
 }
 
 // keepFace is the single gate both the live pipeline and the re-scan use.
-func keepFace(c face.Candidate, persons []face.Box, f decode.Frame) bool {
-	return rejectReason(c, persons, f) == ""
+func keepFace(c face.Candidate, persons []face.Box, f decode.Frame, minSide float64) bool {
+	return rejectReason(c, persons, f, minSide) == ""
 }
 
 // rejectReason names the gate that dropped a candidate, or "" when it passes.
 // Without it "no faces" is indistinguishable from "a face was there and got
 // thrown away", which is exactly the question this pipeline kept raising.
-func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame) string {
+func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame, minSide float64) string {
 	if c.Face.Score < candidateMinScore {
 		return "low_score"
 	}
-	if !goodCandidate(c, f.W, f.H) {
+	if !goodCandidate(c, f.W, f.H, minSide) {
 		return "too_small"
 	}
 	if !insidePerson(c.Face.Box, persons, f.W) {
@@ -449,6 +451,17 @@ func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame) string {
 		return "too_dark"
 	}
 	return ""
+}
+
+// faceMinSide is the smallest face worth keeping: the configured minimum, but
+// never below the hard floor. A 24 px face is already a stretch for a 112 px
+// recogniser; the default config asks for 40.
+func (r *Runtime) faceMinSide() float64 {
+	side := float64(r.cfg.Face.MinFacePx)
+	if side < candidateMinSidePx {
+		return candidateMinSidePx
+	}
+	return side
 }
 
 // personRegions returns padded boxes around person detections. Faces sit near
@@ -598,7 +611,7 @@ func (r *Runtime) EnrollFace(ctx context.Context, personID int64, img []byte, so
 	if err != nil {
 		return store.FaceRecord{}, err
 	}
-	cands, err := eng.DetectAndEmbed(rgb, w, h)
+	cands, canvas, cw, ch, err := detectInCropCanvas(eng, rgb, w, h)
 	if err != nil {
 		return store.FaceRecord{}, err
 	}
@@ -612,7 +625,7 @@ func (r *Runtime) EnrollFace(ctx context.Context, personID int64, img []byte, so
 		}
 	}
 	var thumb string
-	if p := r.saveFaceThumb(personID, int(time.Now().UnixNano()%100000), decode.Frame{RGB: rgb, W: w, H: h}, best.Face.Box); p != "" {
+	if p := r.saveFaceThumb(personID, int(time.Now().UnixNano()%100000), decode.Frame{RGB: canvas, W: cw, H: ch}, best.Face.Box); p != "" {
 		thumb = p
 	}
 	return r.st.AddFace(ctx, personID, best.Vec, thumb, source)
@@ -628,11 +641,24 @@ func (r *Runtime) TestFace(ctx context.Context, img []byte) ([]FaceProbe, error)
 	if err != nil {
 		return nil, err
 	}
-	cands, err := eng.DetectAndEmbed(rgb, w, h)
+	cands, _, cw, ch, err := detectInCropCanvas(eng, rgb, w, h)
 	if err != nil {
 		return nil, err
 	}
-	known, err := r.st.KnownFaces(ctx)
+	// A padded or upscaled canvas moves the boxes; report them in the uploaded
+	// image's coordinates so the person check and the UI both make sense.
+	if cw != w || ch != h {
+		sx, sy := float64(w)/float64(cw), float64(h)/float64(ch)
+		for i := range cands {
+			b := &cands[i].Face.Box
+			b.X, b.Y, b.W, b.H = b.X*sx, b.Y*sy, b.W*sx, b.H*sy
+			for j := range cands[i].Face.Landmarks {
+				cands[i].Face.Landmarks[j][0] *= sx
+				cands[i].Face.Landmarks[j][1] *= sy
+			}
+		}
+	}
+	known, err := r.st.KnownFaces(ctx, eng.ModelName())
 	if err != nil {
 		return nil, err
 	}
@@ -656,7 +682,7 @@ func (r *Runtime) TestFace(ctx context.Context, img []byte) ([]FaceProbe, error)
 			PersonID: m.PersonID,
 			Match:    round3(m.Score),
 			Matched:  ok,
-			Rejected: rejectReason(c, persons, frame),
+			Rejected: rejectReason(c, persons, frame, r.faceMinSide()),
 		})
 	}
 	return out, nil
@@ -703,14 +729,14 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 	if len(cands) == 0 {
 		return 0, nil
 	}
-	known, err := r.st.KnownFaces(ctx)
+	known, err := r.st.KnownFaces(ctx, eng.ModelName())
 	if err != nil {
 		return 0, err
 	}
 	stored := 0
 	persons := personPixels(dets, fr)
 	for i, c := range cands {
-		if why := rejectReason(c, persons, fr); why != "" {
+		if why := rejectReason(c, persons, fr, r.faceMinSide()); why != "" {
 			r.log.Info("face: scan rejected", "event", eventID, "why", why,
 				"score", round3(c.Face.Score), "side", math.Round(math.Min(c.Face.Box.W, c.Face.Box.H)))
 			continue
@@ -796,7 +822,16 @@ type FaceStatus struct {
 	// at, how many native frames came out, how many faces the detector found and
 	// which gate dropped the rest.
 	Counters map[string]int64 `json:"counters,omitempty"`
-	Error    string           `json:"error,omitempty"`
+	// Detector, Model and Dim report what is actually loaded, not what the
+	// config asked for: "auto" follows the model file.
+	Detector string `json:"detector,omitempty"`
+	Model    string `json:"model,omitempty"`
+	Dim      int    `json:"dim,omitempty"`
+	// FacesStale counts enrolled vectors that came from another recognizer. They
+	// can never match the current model, so the count is the "press rebuild"
+	// hint rather than a detail.
+	FacesStale int    `json:"faces_stale,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 // FaceStatus gathers the state shown in the settings page.
@@ -829,6 +864,13 @@ func (r *Runtime) FaceStatus(ctx context.Context) FaceStatus {
 			st.Error = err.Error()
 		}
 		return st
+	} else {
+		st.Detector = eng.DetectorName()
+		st.Model = eng.ModelName()
+		st.Dim = eng.Dim()
+		if n, err := r.st.CountFacesWithOtherModel(ctx, st.Model); err == nil {
+			st.FacesStale = n
+		}
 	}
 	st.Ready = true
 	return st

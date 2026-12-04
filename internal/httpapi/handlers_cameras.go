@@ -90,6 +90,7 @@ type Live interface {
 	ScanEventFaces(ctx context.Context, eventID int64) (int, error)
 	ScanRecentFaces(ctx context.Context, max int) (stored, scanned int, err error)
 	ScanNativeFaces(ctx context.Context, hours, limit int) (runtime.NativeScanResult, error)
+	RebuildFaces(ctx context.Context) (runtime.RebuildReport, error)
 	ReconcileRecordings(ctx context.Context, dryRun bool) (runtime.ReconcileReport, error)
 	LastReconcile() *runtime.ReconcileReport
 	BackfillClips(ctx context.Context, limit int, dryRun bool) (runtime.BackfillReport, error)

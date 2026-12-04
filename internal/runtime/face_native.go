@@ -31,11 +31,50 @@ func (r *Runtime) detectCandidates(eng *face.Engine, lens string, f decode.Frame
 	return r.detectFaces(eng, f, dets), f
 }
 
-// nativeCandidates samples a few frames before the event moment and keeps the
-// best one. Each sample costs an ffmpeg seek (~200-400 ms), so it stops as soon
-// as it has a face large enough to recognise; faces in this scene arrive within
-// a second of the motion trigger.
+// nativeCandidates samples a few frames before the live event moment and keeps
+// the best one. Each sample costs an ffmpeg seek (~200-400 ms), so it stops as
+// soon as it has a face large enough to recognise; faces in this scene arrive
+// within a second of the motion trigger.
 func (r *Runtime) nativeCandidates(eng *face.Engine, lens string, at time.Time) ([]face.Candidate, decode.Frame, bool) {
+	n := r.sampleCount()
+	times := make([]time.Time, 0, n)
+	for i := 0; i < n; i++ {
+		times = append(times, at.Add(-time.Duration(i)*800*time.Millisecond))
+	}
+	cands, frame, _ := r.sampleFrames(eng, lens, times)
+	return cands, frame, len(cands) > 0
+}
+
+// nativeCandidatesWindow samples across a whole recorded event. The re-scan
+// knows when the event started and ended, so it can look at the moment the
+// person actually walked into frame instead of guessing from the start.
+func (r *Runtime) nativeCandidatesWindow(eng *face.Engine, lens string, start, end time.Time) ([]face.Candidate, decode.Frame, int) {
+	return r.sampleFrames(eng, lens, windowTimes(start, end, r.sampleCount()))
+}
+
+// windowTimes spreads n samples over an event. Midpoints of n equal slices mean
+// n=1 lands in the middle of the event, which is where a person is most likely
+// to be fully in frame. Events longer than 12 s are clipped: after that the
+// recording has moved on and the seek costs more than the extra sample buys.
+func windowTimes(start, end time.Time, n int) []time.Time {
+	if n < 1 {
+		n = 1
+	}
+	span := end.Sub(start)
+	if span < 900*time.Millisecond {
+		span = 900 * time.Millisecond
+	}
+	if span > 12*time.Second {
+		span = 12 * time.Second
+	}
+	out := make([]time.Time, 0, n)
+	for i := 0; i < n; i++ {
+		out = append(out, start.Add(span*time.Duration(2*i+1)/time.Duration(2*n)))
+	}
+	return out
+}
+
+func (r *Runtime) sampleCount() int {
 	n := r.cfg.Face.SampleFrames
 	if n < 1 {
 		n = 1
@@ -43,10 +82,15 @@ func (r *Runtime) nativeCandidates(eng *face.Engine, lens string, at time.Time) 
 	if n > 5 {
 		n = 5
 	}
+	return n
+}
+
+// sampleFrames pulls one native frame per timestamp and keeps the best result.
+func (r *Runtime) sampleFrames(eng *face.Engine, lens string, times []time.Time) ([]face.Candidate, decode.Frame, int) {
 	var best []face.Candidate
 	var bestFrame decode.Frame
-	for i := 0; i < n; i++ {
-		t := at.Add(-time.Duration(i) * 800 * time.Millisecond)
+	sampled := 0
+	for _, t := range times {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		rgb, w, h, err := r.nativeFrame(ctx, lens, t)
 		cancel()
@@ -56,6 +100,7 @@ func (r *Runtime) nativeCandidates(eng *face.Engine, lens string, at time.Time) 
 			continue
 		}
 		r.faceStat.add("native_ok")
+		sampled++
 		got, err := eng.DetectTiledAndEmbed(rgb, w, h, r.cfg.Face.Tile)
 		if err != nil {
 			r.faceStat.add("tile_fail")
@@ -70,7 +115,7 @@ func (r *Runtime) nativeCandidates(eng *face.Engine, lens string, at time.Time) 
 			break
 		}
 	}
-	return best, bestFrame, len(best) > 0
+	return best, bestFrame, sampled
 }
 
 // betterCandidates prefers more faces, then a larger face. One big face beats

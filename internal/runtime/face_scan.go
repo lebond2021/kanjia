@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"kanjia/internal/ai"
-	"kanjia/internal/decode"
 	"kanjia/internal/face"
 	"kanjia/internal/store"
 )
@@ -90,27 +89,25 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 			res.Skipped++
 			continue
 		}
-		at := time.UnixMilli(ev.StartMS).Add(1500 * time.Millisecond)
-		fctx, cancel := context.WithTimeout(ctx, 12*time.Second)
-		rgb, w, h, err := r.nativeFrame(fctx, ev.LensID, at)
-		cancel()
-		if err != nil {
+		// Sample across the event: the person may walk in after the trigger, and
+		// one instant in the middle of a 20 s event is a coin flip.
+		start := time.UnixMilli(ev.StartMS)
+		end := time.UnixMilli(ev.EndMS)
+		if ev.EndMS <= ev.StartMS {
+			end = start.Add(time.Second)
+		}
+		cands, src, sampled := r.nativeCandidatesWindow(eng, ev.LensID, start, end)
+		if sampled == 0 {
 			res.Failed++
-			r.log.Debug("face scan: no frame", "event", ev.ID, "err", err)
+			r.log.Debug("face scan: no frame", "event", ev.ID)
 			continue
 		}
 		res.Scanned++
-		res.Frames++
-		cands, err := eng.DetectTiledAndEmbed(rgb, w, h, r.cfg.Face.Tile)
-		if err != nil {
-			res.Failed++
-			continue
-		}
+		res.Frames += sampled
 		res.Faces += len(cands)
 		if len(cands) == 0 {
 			continue
 		}
-		src := decode.Frame{RGB: rgb, W: w, H: h, At: at}
 		// The same gates as the live path: a face that is not attached to a
 		// person the detector saw is usually a picture frame or a wall clock.
 		// Without this the scan stored the framed 福 on this camera twice.
@@ -119,7 +116,7 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 			_ = json.Unmarshal([]byte(ev.Detections), &dets)
 		}
 		persons := personPixels(dets, src)
-		known, err := r.st.KnownFaces(ctx)
+		known, err := r.st.KnownFaces(ctx, eng.ModelName())
 		if err != nil {
 			return res, err
 		}
@@ -127,7 +124,7 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 			if i >= 3 {
 				break
 			}
-			if why := rejectReason(c, persons, src); why != "" {
+			if why := rejectReason(c, persons, src, r.faceMinSide()); why != "" {
 				res.Rejected++
 				r.faceStat.add("scan_rejected:" + why)
 				continue
