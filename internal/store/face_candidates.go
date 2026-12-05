@@ -44,9 +44,29 @@ func (s *Store) InsertFaceCandidate(ctx context.Context, c FaceCandidate) (int64
 	return res.LastInsertId()
 }
 
+// candidateOrder turns the API's sort name into SQL. The value is spliced into
+// the query, so it is a whitelist and not a pass-through.
+func candidateOrder(order string) string {
+	switch order {
+	case "quality":
+		return "quality DESC, score DESC, id DESC"
+	case "score":
+		return "score DESC, id DESC"
+	default:
+		return "id DESC"
+	}
+}
+
 // ListFaceCandidates returns newest first. onlyUnknown hides faces already
 // matched to a person, which is what the enrolment picker wants by default.
 func (s *Store) ListFaceCandidates(ctx context.Context, limit int, onlyUnknown bool) ([]FaceCandidate, error) {
+	return s.ListFaceCandidatesSorted(ctx, limit, onlyUnknown, "")
+}
+
+// ListFaceCandidatesSorted is the same list with an order the caller picks.
+// Sorting by quality puts the frames a person can actually be recognised from
+// at the top, which is what the enrolment picker should show first.
+func (s *Store) ListFaceCandidatesSorted(ctx context.Context, limit int, onlyUnknown bool, order string) ([]FaceCandidate, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 24
 	}
@@ -55,7 +75,7 @@ func (s *Store) ListFaceCandidates(ctx context.Context, limit int, onlyUnknown b
 	if onlyUnknown {
 		q += ` WHERE person_id = 0`
 	}
-	q += ` ORDER BY id DESC LIMIT ?`
+	q += ` ORDER BY ` + candidateOrder(order) + ` LIMIT ?`
 	rows, err := s.query(ctx, q, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: list face candidates: %w", err)

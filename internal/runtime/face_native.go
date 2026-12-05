@@ -85,8 +85,14 @@ func (r *Runtime) sampleCount() int {
 	return n
 }
 
-// sampleFrames pulls one native frame per timestamp and keeps the best result.
+// sampleFrames pulls one native frame per timestamp and merges what it sees.
+//
+// Every decoded frame is kept for the vote: the same face across three frames
+// averages into one steadier vector, and a face that only one frame caught
+// still survives as its own track. The best frame is remembered separately
+// because thumbnails are cut from real pixels, not from an average.
 func (r *Runtime) sampleFrames(eng *face.Engine, lens string, times []time.Time) ([]face.Candidate, decode.Frame, int) {
+	var perFrame [][]face.Candidate
 	var best []face.Candidate
 	var bestFrame decode.Frame
 	sampled := 0
@@ -108,6 +114,7 @@ func (r *Runtime) sampleFrames(eng *face.Engine, lens string, times []time.Time)
 			continue
 		}
 		r.faceStat.addN("detections", int64(len(got)))
+		perFrame = append(perFrame, got)
 		if betterCandidates(got, best) {
 			best, bestFrame = got, decode.Frame{RGB: rgb, W: w, H: h, At: t}
 		}
@@ -115,7 +122,15 @@ func (r *Runtime) sampleFrames(eng *face.Engine, lens string, times []time.Time)
 			break
 		}
 	}
-	return best, bestFrame, sampled
+	if len(perFrame) == 0 {
+		return nil, bestFrame, sampled
+	}
+	merged := face.TrackCandidates(perFrame, 0.3)
+	r.faceStat.addN("tracks", int64(len(merged)))
+	if len(perFrame) > 1 {
+		r.faceStat.add("multi_frame")
+	}
+	return merged, bestFrame, sampled
 }
 
 // betterCandidates prefers more faces, then a larger face. One big face beats

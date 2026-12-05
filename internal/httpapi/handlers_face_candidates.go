@@ -32,7 +32,8 @@ func (s *Server) handleListFaceCandidates(w http.ResponseWriter, r *http.Request
 		}
 	}
 	onlyUnknown := r.URL.Query().Get("scope") != "all"
-	list, err := s.d.Store.ListFaceCandidates(r.Context(), limit, onlyUnknown)
+	sort := r.URL.Query().Get("sort")
+	list, err := s.d.Store.ListFaceCandidatesSorted(r.Context(), limit, onlyUnknown, sort)
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "list_failed", "message": err.Error()})
 		return
@@ -46,7 +47,7 @@ func (s *Server) handleListFaceCandidates(w http.ResponseWriter, r *http.Request
 			Thumb: "/api/faces/candidates/" + strconv.FormatInt(c.ID, 10) + "/thumb",
 		})
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"candidates": out, "count": len(out)})
+	writeJSON(w, http.StatusOK, map[string]any{"candidates": out, "count": len(out), "sort": sort})
 }
 
 func (s *Server) handleFaceCandidateThumb(w http.ResponseWriter, r *http.Request) {

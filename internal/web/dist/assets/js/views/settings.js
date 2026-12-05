@@ -2200,6 +2200,11 @@ async function renderFace() {
               <button type="button" class="chip-btn on" data-scope="unknown">还没命名</button>
               <button type="button" class="chip-btn" data-scope="all">全部（含已识别）</button>
               <button type="button" class="btn sm ghost" id="fpScan">${icon("refresh")}扫描最近事件</button>
+              <select class="sel-sm" id="fpSort" title="列表顺序">
+                <option value="recent">最近</option>
+                <option value="quality">最清晰</option>
+                <option value="score">检测分最高</option>
+              </select>
               <span class="field-help" id="fpInfo"></span>
             </div>
             <div class="face-pick mt-2" id="fpGrid"><div class="msg">加载中…</div></div>
@@ -2212,12 +2217,14 @@ async function renderFace() {
         });
         const grid = m.body.querySelector("#fpGrid");
         const info = m.body.querySelector("#fpInfo");
+        const sortSel = m.body.querySelector("#fpSort");
+        const curSort = () => (sortSel ? sortSel.value : "recent");
         const go = m.foot.querySelector("#fpGo");
         const urls = [];
         let picked = 0;
         const release = () => { urls.forEach((u) => URL.revokeObjectURL(u)); urls.length = 0; };
 
-        const load = async (scope) => {
+        const load = async (scope, sort) => {
           release();
           picked = 0;
           go.disabled = true;
@@ -2225,7 +2232,7 @@ async function renderFace() {
           info.textContent = "";
           let list = [];
           try {
-            list = (await api(`/api/faces/candidates?limit=24&scope=${scope}`)).candidates || [];
+            list = (await api(`/api/faces/candidates?limit=24&scope=${scope}&sort=${sort || "recent"}`)).candidates || [];
           } catch (err) {
             grid.innerHTML = `<div class="empty">${icon("alert")}<b>读取失败</b>${esc(err.message)}</div>`;
             return;
@@ -2266,7 +2273,7 @@ async function renderFace() {
           const b = e.target.closest("button[data-scope]");
           if (!b) return;
           m.body.querySelectorAll("#fpScope .chip-btn").forEach((el) => el.classList.toggle("on", el === b));
-          load(b.dataset.scope);
+          load(b.dataset.scope, curSort());
         };
 
         const scan = m.body.querySelector("#fpScan");
@@ -2279,7 +2286,7 @@ async function renderFace() {
             if (j.stored > 0) toast(`找到 ${j.stored} 张人脸`, "ok");
             else toast(j.message || "最近的事件里没有可用的人脸", "warn", 4500);
             const cur = m.body.querySelector("#fpScope .chip-btn.on");
-            await load(cur ? cur.dataset.scope : "unknown");
+            await load(cur ? cur.dataset.scope : "unknown", curSort());
           } catch (err) {
             toast(err.message, "err", 4500);
           }
@@ -2320,7 +2327,11 @@ async function renderFace() {
           }
         };
 
-        load("unknown");
+        if (sortSel) sortSel.onchange = () => {
+          const on = m.body.querySelector("#fpScope .chip-btn.on");
+          load(on ? on.dataset.scope : "unknown", curSort());
+        };
+        load("unknown", curSort());
       };
     });
 
