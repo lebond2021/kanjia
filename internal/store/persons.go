@@ -309,6 +309,45 @@ func (s *Store) ReplaceEventFaces(ctx context.Context, eventID int64, faces []Ev
 	})
 }
 
+// SetEventFacePerson labels one event with a person, so the events page shows
+// the name as soon as the operator names a candidate. Naming happens after the
+// event was written, and the recognition that runs on the next frame may never
+// see the same visit again - without this the card stays nameless until a full
+// rescan.
+func (s *Store) SetEventFacePerson(ctx context.Context, eventID, personID int64, name string, score float64) error {
+	if eventID <= 0 || personID <= 0 {
+		return ErrNotFound
+	}
+	return s.writeTx(ctx, "set event face person", func(tx *sql.Tx) error {
+		var have int
+		if err := tx.QueryRowContext(ctx,
+			`SELECT COUNT(*) FROM event_faces WHERE event_id = ? AND person_id = ?`,
+			eventID, personID).Scan(&have); err != nil {
+			return err
+		}
+		if have > 0 {
+			_, err := tx.ExecContext(ctx,
+				`UPDATE event_faces SET name = ?, score = MAX(score, ?) WHERE event_id = ? AND person_id = ?`,
+				name, score, eventID, personID)
+			return err
+		}
+		// An unnamed row of the same event is the face that was just named.
+		res, err := tx.ExecContext(ctx,
+			`UPDATE event_faces SET person_id = ?, name = ?, score = ? WHERE event_id = ? AND person_id = 0`,
+			personID, name, score, eventID)
+		if err != nil {
+			return fmt.Errorf("store: label event face: %w", err)
+		}
+		if n, _ := res.RowsAffected(); n > 0 {
+			return nil
+		}
+		_, err = tx.ExecContext(ctx,
+			`INSERT INTO event_faces(event_id, person_id, name, score, created_at) VALUES(?,?,?,?,?)`,
+			eventID, personID, name, score, nowMS())
+		return err
+	})
+}
+
 // EventFacesFor batches the face rows of several events.
 func (s *Store) EventFacesFor(ctx context.Context, ids []int64) (map[int64][]EventFace, error) {
 	out := make(map[int64][]EventFace, len(ids))

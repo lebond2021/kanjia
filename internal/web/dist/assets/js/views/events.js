@@ -72,6 +72,9 @@ export function render(root, query = {}) {
       <span class="chip-btn hide" id="evPersonChip" title="点击取消">
         <span id="evPersonName"></span> ${icon("x")}
       </span>
+      <label class="toolbar-field"><span>人物</span>
+        <select id="evPerson"><option value="">全部人物</option></select>
+      </label>
       <label class="toolbar-field"><span>镜头</span>
         <select id="evLens">
           <option value="">全部镜头</option>
@@ -214,6 +217,20 @@ export function render(root, query = {}) {
     return out;
   }
 
+  // faceButtons renders the recognised names inline with the event type. The
+  // name is the answer the operator actually wants ("who was that"), so it sits
+  // on the same line as the type instead of a row of its own.
+  function faceButtons(e) {
+    const seen = new Set();
+    const out = [];
+    for (const f of e.faces || []) {
+      if (!f.name || !f.person_id || seen.has(f.person_id)) continue;
+      seen.add(f.person_id);
+      out.push(`<button class="ev-face-btn" data-person="${f.person_id}" data-name="${esc(f.name)}" title="只看这个人的事件">${esc(f.name)}</button>`);
+    }
+    return out.length ? ` · ${out.join("、")}` : "";
+  }
+
   function card(e) {
     const sel = state.selected.has(e.id);
     const names = [...new Set((e.faces || []).filter((f) => f.name).map((f) => f.name))];
@@ -229,17 +246,13 @@ export function render(root, query = {}) {
       <div class="ev-shot"><img loading="lazy" decoding="async" src="${mediaURL(`/api/events/${e.id}/thumb?w=480`)}" srcset="${mediaURL(`/api/events/${e.id}/thumb?w=480`)} 480w, ${mediaURL(`/api/events/${e.id}/thumb`)} 960w" sizes="(max-width: 720px) 45vw, 232px" alt=""
         onerror="this.parentNode.classList.add('missing')"><span class="ev-shot-ph">无快照</span></div>
       <div class="meta">
-        <span class="ev-type"><i style="background:${colorOf(e.type)}"></i><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}${e._n > 1 ? ` <span class="badge">×${e._n}</span>` : ""}</span>
+        <span class="ev-type"><i style="background:${colorOf(e.type)}"></i><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}${e._n > 1 ? ` <span class="badge">×${e._n}</span>` : ""}${faceButtons(e)}</span>
         <span title="${esc(fmtT(e.start_ms))}">${when}</span>
       </div>
       <div class="ev-sub">
         <span>${e.score ? "分数 " + e.score.toFixed(2) : "无分数"}</span>
         <span>${e.clip_path ? "有切片" : "仅快照"}${e.handled ? " · 已处理" : ""}</span>
       </div>
-      ${names.length ? `<div class="ev-face">${icon("user")}${
-        [...new Set((e.faces || []).filter((f) => f.name && f.person_id))]
-          .map((f) => `<button class="ev-face-btn" data-person="${f.person_id}" data-name="${esc(f.name)}">${esc(f.name)}</button>`)
-          .join("、")}</div>` : ""}
       ${ruleName(e) ? `<div class="ev-rule">${icon("filter")}<span>${esc(ruleName(e))}</span></div>` : ""}
     </div>`;
   }
@@ -291,9 +304,29 @@ export function render(root, query = {}) {
     });
   }
 
+  // loadPersons fills the dropdown with the people who actually have a stored
+  // face; an empty library leaves just "全部人物" rather than a list of names
+  // that can never match.
+  async function loadPersons() {
+    const sel = $("evPerson");
+    if (!sel) return;
+    try {
+      const res = await api("/api/persons");
+      const rows = (res.persons || []).filter((p) => (p.face_count || 0) > 0);
+      sel.insertAdjacentHTML("beforeend", rows
+        .map((p) => `<option value="${p.id}">${esc(p.name)}</option>`)
+        .join(""));
+      sel.value = String(state.person || "");
+    } catch {
+      // Clicking a name on a card still filters, so a failed fetch is not fatal.
+    }
+  }
+
   function setPerson(id, name) {
     state.person = id || 0;
     state.personName = name || "";
+    const sel = $("evPerson");
+    if (sel) sel.value = String(state.person || "");
     const chip = $("evPersonChip");
     chip.classList.toggle("hide", !state.person);
     $("evPersonName").textContent = state.personName;
@@ -312,6 +345,8 @@ export function render(root, query = {}) {
       const e = await api("/api/events/" + id);
       const dets = safeParse(e.detections);
       const dur = Math.max(1, e.end_ms - e.start_ms);
+      const who = [...new Set((e.faces || []).filter((f) => f.name).map((f) => f.name))];
+      if (who.length) m.setTitle(`${who.join("、")} 出现在 ${lensName(e.lens_id)}`);
       const media = e.clip_path
         ? `<video id="evClip" controls autoplay playsinline src="${mediaURL(`/api/events/${id}/clip`)}"></video>`
         : `<div class="ev-shot big"><img src="${mediaURL(`/api/events/${id}/thumb`)}" alt="事件快照"
@@ -323,7 +358,9 @@ export function render(root, query = {}) {
             <div class="chips">
               <span class="badge" style="color:${colorOf(e.type)};border-color:${colorOf(e.type)}55">${esc(labelOf(e.type))}</span>
               <span class="badge">${esc(lensName(e.lens_id))}</span>
-              ${e.has_person ? '<span class="badge warn">有人</span>' : ""}
+              ${who.length
+                ? `<span class="badge ok">${icon("user")}${esc(who.join("、"))}</span>`
+                : (e.has_person ? '<span class="badge warn">有人</span>' : "")}
               <span class="badge ${e.handled ? "ok" : ""}">${e.handled ? "已处理" : "未处理"}</span>
             </div>
             <dl class="kv">
@@ -516,6 +553,11 @@ export function render(root, query = {}) {
     load(true);
   };
   $("evPersonChip").onclick = () => setPerson(0, "");
+  $("evPerson").onchange = (e) => {
+    const sel = e.target;
+    setPerson(Number(sel.value) || 0, sel.selectedOptions[0]?.textContent || "");
+  };
+  loadPersons();
   // Typing fires on every keystroke; wait for a pause so the server sees one
   // query instead of one per character.
   let qTimer = null;

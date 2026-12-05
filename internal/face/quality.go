@@ -11,6 +11,11 @@ type Quality struct {
 	Sharpness  float64 `json:"sharpness"`
 	Brightness float64 `json:"brightness"`
 	Frontality float64 `json:"frontality"`
+	// Saturation is mean chroma of the crop. Night mode (IR illuminators, no
+	// colour filter) collapses it near zero, and an ArcFace vector built from a
+	// grey face is not comparable with the daylight vectors in the library.
+	Saturation float64 `json:"saturation"`
+	Night      bool    `json:"night"`
 	Score      float64 `json:"score"`
 }
 
@@ -21,6 +26,8 @@ func Score(rgb []byte, w, h int, f Face) Quality {
 	q := Quality{Brightness: faceMean(rgb, w, h, f.Box)}
 	q.Sharpness = tenengrad(rgb, w, h, f.Box)
 	q.Frontality = frontality(f.Landmarks)
+	q.Saturation = roundQ(saturation(rgb, w, h, f.Box))
+	q.Night = q.Saturation < nightSaturation && q.Brightness > 50
 	exposure := 1 - math.Abs(q.Brightness-118)/118
 	if exposure < 0 {
 		exposure = 0
@@ -30,6 +37,38 @@ func Score(rgb []byte, w, h int, f Face) Quality {
 	q.Brightness = float64(int(q.Brightness*10+0.5)) / 10
 	q.Frontality = roundQ(q.Frontality)
 	return q
+}
+
+// nightSaturation is the chroma below which a frame is night vision rather than
+// a dim colour scene. Measured on this installation: daylight faces sit at
+// 0.12-0.35, the IR frames at 0.01-0.04.
+const nightSaturation = 0.06
+
+// saturation is the mean (max-min)/max of the three channels over a box: 0 for
+// grey, approaching 1 for a saturated colour.
+func saturation(rgb []byte, w, h int, b Box) float64 {
+	x0, y0, x1, y1 := boxBounds(w, h, b)
+	if x1 <= x0 || y1 <= y0 {
+		return 0
+	}
+	var sum float64
+	var n int
+	for y := y0; y < y1; y++ {
+		for x := x0; x < x1; x++ {
+			i := (y*w + x) * 3
+			r, g, bl := float64(rgb[i]), float64(rgb[i+1]), float64(rgb[i+2])
+			mx := math.Max(r, math.Max(g, bl))
+			mn := math.Min(r, math.Min(g, bl))
+			if mx > 0 {
+				sum += (mx - mn) / mx
+			}
+			n++
+		}
+	}
+	if n == 0 {
+		return 0
+	}
+	return sum / float64(n)
 }
 
 func roundQ(v float64) float64 { return float64(int(v*1000+0.5)) / 1000 }

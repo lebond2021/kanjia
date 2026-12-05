@@ -166,6 +166,11 @@ type lensAI struct {
 	// into an event of the same kind and never for longer than aiEventMaxSpan.
 	eventStart atomic.Int64
 	eventKind  atomic.Value
+	// lastFaceMS throttles the extra recognition pass on a merged event: a person
+	// standing in frame keeps extending the row, and without it the name would
+	// only ever come from the first frame - if that frame happened to catch him
+	// turning away, the event stays nameless for the whole visit.
+	lastFaceMS atomic.Int64
 	closed     atomic.Bool
 	// dropped counts frames whose detections were swallowed by the two gates, so
 	// "no events" can be told apart from "no detection".
@@ -186,6 +191,12 @@ const aiEventMaxSpan = 120 * time.Second
 // shouldMergeAI decides whether the current burst extends the open event.
 // Merging needs all three: the previous detection was recent, it was the same
 // kind of object, and the open row has not been stretched past aiEventMaxSpan.
+// faceExtendEveryMS is how often a merged event gets another recognition pass.
+// Recognition costs 40-80 ms; ten seconds is well under one pass per person
+// entering frame, and it is short enough that a lingering visitor is named
+// while the event is still open.
+const faceExtendEveryMS = 10_000
+
 func shouldMergeAI(now, lastFire, eventStart int64, openKind, kind string, gap int64) bool {
 	if openKind == "" || openKind != kind {
 		return false
@@ -608,6 +619,11 @@ func (r *Runtime) recordAIEvent(a *lensAI, f decode.Frame, dets []ai.Detection) 
 		a.lastFire.Store(now)
 		if err := r.st.ExtendEvent(ctx, openID, now+8000); err != nil {
 			r.log.Warn("ai: event extend failed", "lens", a.lens, "err", err)
+		}
+		if r.cfg.Face.Enabled && hasPerson && now-a.lastFaceMS.Load() >= faceExtendEveryMS {
+			a.lastFaceMS.Store(now)
+			fr := decode.Frame{RGB: append([]byte(nil), f.RGB...), W: f.W, H: f.H, At: f.At}
+			go r.recognizeEvent(openID, a.lens, fr, dets)
 		}
 		return
 	}

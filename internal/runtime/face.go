@@ -130,7 +130,7 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 		// original segment. Every candidate gets one: the enrolment picker lets
 		// the operator name a face that was never matched to anybody.
 		thumb := r.saveFaceThumb(eventID, i, src, c.Face.Box)
-		if why, q := rejectReason(c, persons, src, r.faceMinSide(), r.faceQualityMin()); why == "" {
+		if why, q := rejectReason(c, persons, src, r.faceGatesFor()); why == "" {
 			cand := store.FaceCandidate{
 				EventID:   eventID,
 				LensID:    lens,
@@ -140,14 +140,19 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 				Quality:   round3(q.Score),
 				State:     m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
 			}
-			if ok {
+			// A night-vision face is grey: the vector cannot be compared with the
+			// daylight samples, so it is kept as a candidate for the operator to
+			// confirm, but it does not get a name and does not enter the library.
+			if ok && !q.Night {
 				cand.PersonID = m.PersonID
 				cand.Name = m.Name
+			} else if q.Night {
+				cand.State = face.StateUnknown
 			}
 			if _, err := r.storeCandidate(ctx, cand, c.Vec, src.At); err != nil {
 				r.log.Debug("face: candidate store failed", "event", eventID, "err", err)
 			}
-			if ok {
+			if ok && !q.Night {
 				r.growPerson(ctx, m.PersonID, c.Vec, thumb, m.Score, q.Score)
 			}
 		} else {
@@ -169,10 +174,7 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 	if n, err := r.st.PruneFaceCandidates(ctx, 500); err == nil && n > 0 {
 		r.log.Debug("face: pruned candidates", "n", n)
 	}
-	if len(rows) == 0 {
-		return
-	}
-	if err := r.st.ReplaceEventFaces(ctx, eventID, rows); err != nil {
+	if err := r.replaceFacesKeepingNames(ctx, eventID, rows); err != nil {
 		r.log.Warn("face: store failed", "event", eventID, "err", err)
 		return
 	}
@@ -434,21 +436,29 @@ func faceLuma(rgb []byte, w, h int, b face.Box) float64 {
 	return float64(sum) / float64(n)
 }
 
+// faceGates bundles the numeric floors, so adding one does not touch every
+// call site with another positional argument.
+type faceGates struct {
+	minSide    float64
+	minQuality float64
+	minFrontal float64
+}
+
 // keepFace is the single gate both the live pipeline and the re-scan use.
 func keepFace(c face.Candidate, persons []face.Box, f decode.Frame, minSide float64) bool {
-	why, _ := rejectReason(c, persons, f, minSide, 0)
+	why, _ := rejectReason(c, persons, f, faceGates{minSide: minSide})
 	return why == ""
 }
 
 // rejectReason names the gate that dropped a candidate, or "" when it passes.
 // Without it "no faces" is indistinguishable from "a face was there and got
 // thrown away", which is exactly the question this pipeline kept raising.
-func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame, minSide, minQuality float64) (string, face.Quality) {
+func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame, g faceGates) (string, face.Quality) {
 	q := face.Score(f.RGB, f.W, f.H, c.Face)
 	if c.Face.Score < candidateMinScore {
 		return "low_score", q
 	}
-	if !goodCandidate(c, f.W, f.H, minSide) {
+	if !goodCandidate(c, f.W, f.H, g.minSide) {
 		return "too_small", q
 	}
 	if !insidePerson(c.Face.Box, persons, f.W) {
@@ -457,7 +467,10 @@ func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame, minSide,
 	if q.Brightness < faceMinLuma {
 		return "too_dark", q
 	}
-	if minQuality > 0 && q.Score < minQuality {
+	if g.minFrontal > 0 && q.Frontality < g.minFrontal {
+		return "side_face", q
+	}
+	if g.minQuality > 0 && q.Score < g.minQuality {
 		return "low_quality", q
 	}
 	return "", q
@@ -467,6 +480,17 @@ func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame, minSide,
 // crop that passed the size and person gates", which is the old behaviour.
 func (r *Runtime) faceQualityMin() float64 {
 	return r.cfg.Face.QualityMin
+}
+
+// faceFrontalMin rejects profiles: a side view aligns to the template badly, and
+// the vector it produces is closer to a stranger than to the same person.
+func (r *Runtime) faceFrontalMin() float64 {
+	return r.cfg.Face.FrontalityMin
+}
+
+// faceGatesFor reads the three floors in one place.
+func (r *Runtime) faceGatesFor() faceGates {
+	return faceGates{minSide: r.faceMinSide(), minQuality: r.faceQualityMin(), minFrontal: r.faceFrontalMin()}
 }
 
 // faceMinSide is the smallest face worth keeping: the configured minimum, but
@@ -691,7 +715,7 @@ func (r *Runtime) TestFace(ctx context.Context, img []byte) ([]FaceProbe, error)
 	out := make([]FaceProbe, 0, len(cands))
 	for _, c := range cands {
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
-		why, q := rejectReason(c, persons, frame, r.faceMinSide(), r.faceQualityMin())
+		why, q := rejectReason(c, persons, frame, r.faceGatesFor())
 		out = append(out, FaceProbe{
 			Score:    round3(c.Face.Score),
 			Quality:  round3(q.Score),
@@ -752,9 +776,10 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 		return 0, err
 	}
 	stored := 0
+	rows := make([]store.EventFace, 0, len(cands))
 	persons := personPixels(dets, fr)
 	for i, c := range cands {
-		why, q := rejectReason(c, persons, fr, r.faceMinSide(), r.faceQualityMin())
+		why, q := rejectReason(c, persons, fr, r.faceGatesFor())
 		if why != "" {
 			r.log.Info("face: scan rejected", "event", eventID, "why", why,
 				"score", round3(c.Face.Score), "quality", round3(q.Score),
@@ -770,15 +795,27 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 			Vec: face.EncodeVec(c.Vec), Score: round3(c.Face.Score), Quality: round3(q.Score),
 			State: m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
 		}
-		if ok {
+		if ok && !q.Night {
 			cand.PersonID = m.PersonID
 			cand.Name = m.Name
+		} else if q.Night {
+			cand.State = face.StateUnknown
 		}
 		if _, err := r.storeCandidate(ctx, cand, c.Vec, fr.At); err != nil {
 			r.log.Debug("face: scan store failed", "event", eventID, "err", err)
 			continue
 		}
 		stored++
+		if ok && !q.Night {
+			rows = append(rows, store.EventFace{EventID: eventID, PersonID: m.PersonID, Name: m.Name, Score: round3(m.Score)})
+		}
+	}
+	if len(rows) > 0 {
+		// A rescan is what makes enrolment retroactive: the operator names a
+		// candidate, then every event with that face gets the name.
+		if err := r.replaceFacesKeepingNames(ctx, eventID, rows); err != nil {
+			r.log.Debug("face: scan label failed", "event", eventID, "err", err)
+		}
 	}
 	if _, err := r.st.PruneFaceCandidates(ctx, 500); err != nil {
 		r.log.Debug("face: prune failed", "err", err)
@@ -919,6 +956,35 @@ func decodeImageRGB(data []byte) ([]byte, int, int, error) {
 }
 
 func round3(v float64) float64 { return float64(int(v*1000+0.5)) / 1000 }
+
+// replaceFacesKeepingNames writes the face rows of one event, but never throws
+// away a name it already has. Recognition runs again whenever the event is
+// extended, and a later frame can miss the face (turned away, in shadow) - the
+// operator should not see the name blink out because of one bad frame.
+func (r *Runtime) replaceFacesKeepingNames(ctx context.Context, eventID int64, rows []store.EventFace) error {
+	named := false
+	for _, row := range rows {
+		if row.Name != "" {
+			named = true
+			break
+		}
+	}
+	if !named {
+		old, err := r.st.EventFacesFor(ctx, []int64{eventID})
+		if err != nil {
+			return err
+		}
+		for _, f := range old[eventID] {
+			if f.Name != "" {
+				return nil
+			}
+		}
+	}
+	if len(rows) == 0 {
+		return nil
+	}
+	return r.st.ReplaceEventFaces(ctx, eventID, rows)
+}
 
 // notifyFaces sends a follow-up alert when a recognised person is on the
 // allowlist. Events with no allowlist (or no match) keep the generic alert that

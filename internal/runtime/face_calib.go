@@ -73,6 +73,14 @@ func (r *Runtime) EnrollFromCandidate(ctx context.Context, candidateID, personID
 	if err := r.st.MarkFaceCandidatePerson(ctx, candidateID, personID, person.Name); err == nil {
 		r.log.Info("face: enrolled from candidate", "candidate", candidateID, "person", person.Name)
 	}
+	// The event that produced this crop should carry the name right away: the
+	// operator named a face he can see on that card, and waiting for a rescan
+	// (or for the same person to walk past again) makes the feature look broken.
+	if c.EventID > 0 {
+		if err := r.st.SetEventFacePerson(ctx, c.EventID, personID, person.Name, c.Score); err != nil {
+			r.log.Debug("face: label event failed", "event", c.EventID, "err", err)
+		}
+	}
 	return rec, nil
 }
 

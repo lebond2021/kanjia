@@ -124,7 +124,7 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 			if i >= 3 {
 				break
 			}
-			why, q := rejectReason(c, persons, src, r.faceMinSide(), r.faceQualityMin())
+			why, q := rejectReason(c, persons, src, r.faceGatesFor())
 			if why != "" {
 				res.Rejected++
 				r.faceStat.add("scan_rejected:" + why)
@@ -141,9 +141,11 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 				Quality:   round3(q.Score),
 				State:     m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
 			}
-			if ok {
+			if ok && !q.Night {
 				cand.PersonID = m.PersonID
 				cand.Name = m.Name
+			} else if q.Night {
+				cand.State = face.StateUnknown
 			}
 			if _, err := r.storeCandidate(ctx, cand, c.Vec, start); err == nil {
 				res.Stored++

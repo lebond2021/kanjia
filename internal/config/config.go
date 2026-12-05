@@ -183,6 +183,9 @@ type Face struct {
 	// QualityMin is the floor for sharpness after normalisation (0..1). Faces
 	// below it are counted and dropped instead of being enrolled.
 	QualityMin float64 `yaml:"quality_min"`
+	// FrontalityMin rejects profiles: a turned head aligns badly and its vector
+	// drifts towards strangers. 0 disables the gate.
+	FrontalityMin float64 `yaml:"frontality_min"`
 	// DetKind and RecKind pick the model family: auto|yunet|scrfd and
 	// auto|sface|arcface. "auto" reads the model file and follows it, which is
 	// what an install wants after swapping in buffalo_l.
@@ -655,6 +658,7 @@ func (c Config) Validate() error {
 	checkInt("face_sample_frames", c.Face.SampleFrames, 1, 9)
 	checkInt("face_tile", c.Face.Tile, 0, 4096)
 	checkFloat("face_quality_min", c.Face.QualityMin, 0, 0.99)
+	checkFloat("face_frontality_min", c.Face.FrontalityMin, 0, 0.99)
 	checkInt("face_cooldown_sec", c.Face.CooldownSec, 0, 3600)
 	switch c.Face.DetKind {
 	case "", "auto", "yunet", "scrfd":
