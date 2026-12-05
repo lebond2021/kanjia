@@ -2244,9 +2244,10 @@ async function renderFace() {
           grid.innerHTML = list.map((c) => {
             const state = c.state === "suspect" ? " · 拿不准" : (c.name ? ` · ${esc(c.name)}` : "");
             const q = c.quality ? ` · 质量 ${c.quality}` : "";
-            return `<button type="button" class="face-item${c.state === "suspect" ? " suspect" : ""}" data-cid="${c.id}" title="${fmtDate(c.created_at)} · 分数 ${c.score}${q}">
+            const times = c.seen > 1 ? ` · 出现 ${c.seen} 次` : "";
+            return `<button type="button" class="face-item${c.state === "suspect" ? " suspect" : ""}" data-cid="${c.id}" title="${fmtDate(c.created_at)} · 分数 ${c.score}${q}${times}">
             <img data-cid="${c.id}" alt="人脸">
-            <span>${fmtDate(c.created_at).slice(5)}${state}</span></button>`;
+            <span>${fmtDate(c.created_at).slice(5)}${state}${c.seen > 1 ? ` ×${c.seen}` : ""}</span></button>`;
           }).join("");
           await Promise.all(list.map(async (c) => {
             try {

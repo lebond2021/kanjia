@@ -145,7 +145,7 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 				cand.PersonID = m.PersonID
 				cand.Name = m.Name
 			}
-			if _, err := r.st.InsertFaceCandidate(ctx, cand); err == nil {
+			if _, err := r.storeCandidate(ctx, cand, c.Vec, start); err == nil {
 				res.Stored++
 			}
 		}

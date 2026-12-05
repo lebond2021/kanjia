@@ -132,15 +132,60 @@ func Cosine(a, b []float32) float64 {
 // Best picks the closest person. It returns ok=false when the best score is
 // below threshold or when the runner-up (a different person) is within margin:
 // between two similar people an unknown label is better than a wrong name.
+//
+// Each person is scored twice — best single sample and the centroid of all
+// their samples — and the better of the two counts. One enrolment is a single
+// viewpoint; a centroid of three cancels part of that bias, while the single
+// best sample keeps a good angle from being averaged away.
 func Best(probe []float32, lib []Embedding, threshold, margin float64) (Match, bool) {
-	best := Match{Score: -1}
+	type person struct {
+		id    int64
+		name  string
+		score float64
+		sum   []float32
+		n     int
+	}
+	byID := map[int64]*person{}
+	var order []*person
 	for _, e := range lib {
+		if len(e.Vec) != len(probe) || len(probe) == 0 {
+			continue
+		}
 		s := Cosine(probe, e.Vec)
-		if s > best.Score {
+		p := byID[e.PersonID]
+		if p == nil {
+			p = &person{id: e.PersonID, name: e.Name, score: s, sum: make([]float32, len(probe))}
+			byID[e.PersonID] = p
+			order = append(order, p)
+		}
+		if s > p.score {
+			p.score = s
+		}
+		for i := range e.Vec {
+			p.sum[i] += e.Vec[i]
+		}
+		p.n++
+	}
+	for _, p := range order {
+		if p.n < 2 {
+			continue
+		}
+		mean := make([]float32, len(p.sum))
+		for i := range p.sum {
+			mean[i] = p.sum[i] / float32(p.n)
+		}
+		if c := Cosine(probe, mean); c > p.score {
+			p.score = c
+		}
+	}
+	best := Match{Score: -1, Second: -1}
+	for _, p := range order {
+		switch {
+		case p.score > best.Score:
 			best.Second = best.Score
-			best.Score, best.PersonID, best.Name = s, e.PersonID, e.Name
-		} else if s > best.Second && e.PersonID != best.PersonID {
-			best.Second = s
+			best.Score, best.PersonID, best.Name = p.score, p.id, p.name
+		case p.score > best.Second:
+			best.Second = p.score
 		}
 	}
 	if best.Score < threshold {

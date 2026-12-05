@@ -21,6 +21,7 @@ type candidateView struct {
 	PersonID  int64   `json:"person_id"`
 	Name      string  `json:"name"`
 	CreatedAt int64   `json:"created_at"`
+	Seen      int     `json:"seen"`
 	Thumb     string  `json:"thumb"`
 }
 
@@ -43,7 +44,7 @@ func (s *Server) handleListFaceCandidates(w http.ResponseWriter, r *http.Request
 		out = append(out, candidateView{
 			ID: c.ID, EventID: c.EventID, LensID: c.LensID, Score: c.Score,
 			Quality: c.Quality, State: c.State,
-			PersonID: c.PersonID, Name: c.Name, CreatedAt: c.CreatedAt,
+			PersonID: c.PersonID, Name: c.Name, CreatedAt: c.CreatedAt, Seen: c.Seen,
 			Thumb: "/api/faces/candidates/" + strconv.FormatInt(c.ID, 10) + "/thumb",
 		})
 	}

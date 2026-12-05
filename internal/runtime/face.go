@@ -144,8 +144,11 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 				cand.PersonID = m.PersonID
 				cand.Name = m.Name
 			}
-			if _, err := r.st.InsertFaceCandidate(ctx, cand); err != nil {
+			if _, err := r.storeCandidate(ctx, cand, c.Vec, src.At); err != nil {
 				r.log.Debug("face: candidate store failed", "event", eventID, "err", err)
+			}
+			if ok {
+				r.growPerson(ctx, m.PersonID, c.Vec, thumb, m.Score, q.Score)
 			}
 		} else {
 			r.faceStat.add("rejected:" + why)
@@ -771,7 +774,7 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 			cand.PersonID = m.PersonID
 			cand.Name = m.Name
 		}
-		if _, err := r.st.InsertFaceCandidate(ctx, cand); err != nil {
+		if _, err := r.storeCandidate(ctx, cand, c.Vec, fr.At); err != nil {
 			r.log.Debug("face: scan store failed", "event", eventID, "err", err)
 			continue
 		}

@@ -24,6 +24,11 @@ type FaceCandidate struct {
 	PersonID  int64   `json:"person_id"`
 	Name      string  `json:"name"`
 	CreatedAt int64   `json:"created_at"`
+	// Seen counts how many times this face was spotted inside the merge
+	// window, so the picker can say "same person, three times" instead of
+	// listing three near-identical crops.
+	Seen       int   `json:"seen"`
+	LastSeenMS int64 `json:"last_seen_at"`
 }
 
 // InsertFaceCandidate stores one detection. Vector is 128-d float32 bytes.
@@ -35,9 +40,10 @@ func (s *Store) InsertFaceCandidate(ctx context.Context, c FaceCandidate) (int64
 		c.CreatedAt = nowMS()
 	}
 	res, err := s.exec(ctx, `
-		INSERT OR IGNORE INTO face_candidates(event_id, lens_id, thumb_path, vec, score, quality, state, person_id, name, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?)`,
-		c.EventID, c.LensID, c.ThumbPath, c.Vec, c.Score, c.Quality, c.State, c.PersonID, c.Name, c.CreatedAt)
+		INSERT OR IGNORE INTO face_candidates(event_id, lens_id, thumb_path, vec, score, quality, state, person_id, name, created_at, seen, last_seen_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
+		c.EventID, c.LensID, c.ThumbPath, c.Vec, c.Score, c.Quality, c.State, c.PersonID, c.Name, c.CreatedAt,
+		maxInt(c.Seen, 1), c.LastSeenMS)
 	if err != nil {
 		return 0, fmt.Errorf("store: insert face candidate: %w", err)
 	}
@@ -70,7 +76,7 @@ func (s *Store) ListFaceCandidatesSorted(ctx context.Context, limit int, onlyUnk
 	if limit <= 0 || limit > 200 {
 		limit = 24
 	}
-	q := `SELECT id, event_id, lens_id, thumb_path, score, quality, state, person_id, name, created_at
+	q := `SELECT id, event_id, lens_id, thumb_path, score, quality, state, person_id, name, created_at, seen, last_seen_at
 	      FROM face_candidates`
 	if onlyUnknown {
 		q += ` WHERE person_id = 0`
@@ -84,7 +90,7 @@ func (s *Store) ListFaceCandidatesSorted(ctx context.Context, limit int, onlyUnk
 	out := make([]FaceCandidate, 0, limit)
 	for rows.Next() {
 		var c FaceCandidate
-		if err := rows.Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Score, &c.Quality, &c.State, &c.PersonID, &c.Name, &c.CreatedAt); err != nil {
+		if err := rows.Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Score, &c.Quality, &c.State, &c.PersonID, &c.Name, &c.CreatedAt, &c.Seen, &c.LastSeenMS); err != nil {
 			return nil, err
 		}
 		out = append(out, c)
@@ -96,9 +102,9 @@ func (s *Store) ListFaceCandidatesSorted(ctx context.Context, limit int, onlyUnk
 func (s *Store) GetFaceCandidate(ctx context.Context, id int64) (FaceCandidate, error) {
 	var c FaceCandidate
 	err := s.db.QueryRowContext(ctx, `
-		SELECT id, event_id, lens_id, thumb_path, vec, score, quality, state, person_id, name, created_at
+		SELECT id, event_id, lens_id, thumb_path, vec, score, quality, state, person_id, name, created_at, seen, last_seen_at
 		FROM face_candidates WHERE id = ?`, id).
-		Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Vec, &c.Score, &c.Quality, &c.State, &c.PersonID, &c.Name, &c.CreatedAt)
+		Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Vec, &c.Score, &c.Quality, &c.State, &c.PersonID, &c.Name, &c.CreatedAt, &c.Seen, &c.LastSeenMS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return FaceCandidate{}, ErrNotFound
 	}
@@ -120,6 +126,53 @@ func (s *Store) DeleteFaceCandidate(ctx context.Context, id int64) error {
 	res, err := s.exec(ctx, `DELETE FROM face_candidates WHERE id = ?`, id)
 	if err != nil {
 		return fmt.Errorf("store: delete face candidate: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return ErrNotFound
+	}
+	return nil
+}
+
+// RecentFaceCandidates returns the candidates of one lens newer than sinceMS,
+// vectors included: the caller compares them to decide whether the face it just
+// saw is a new sighting or the same person again.
+func (s *Store) RecentFaceCandidates(ctx context.Context, lensID string, sinceMS int64, limit int) ([]FaceCandidate, error) {
+	if limit <= 0 || limit > 200 {
+		limit = 50
+	}
+	rows, err := s.query(ctx, `
+		SELECT id, event_id, lens_id, thumb_path, vec, score, quality, state, person_id, name, created_at, seen, last_seen_at
+		FROM face_candidates WHERE lens_id = ? AND created_at >= ?
+		ORDER BY id DESC LIMIT ?`, lensID, sinceMS, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: recent face candidates: %w", err)
+	}
+	defer rows.Close()
+	out := make([]FaceCandidate, 0, limit)
+	for rows.Next() {
+		var c FaceCandidate
+		if err := rows.Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Vec, &c.Score,
+			&c.Quality, &c.State, &c.PersonID, &c.Name, &c.CreatedAt, &c.Seen, &c.LastSeenMS); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
+// BumpFaceCandidate records another sighting on an existing row: the count
+// grows, the score and quality keep the best of the two, and the thumbnail is
+// replaced only when the new frame is clearer than the stored one.
+func (s *Store) BumpFaceCandidate(ctx context.Context, id int64, seen int, score, quality float64,
+	state string, personID int64, name, thumb string, lastSeenMS int64) error {
+	res, err := s.exec(ctx, `
+		UPDATE face_candidates
+		SET seen = ?, score = ?, quality = ?, state = ?, person_id = ?, name = ?,
+		    thumb_path = CASE WHEN ? <> '' THEN ? ELSE thumb_path END, last_seen_at = ?
+		WHERE id = ?`,
+		seen, score, quality, state, personID, name, thumb, thumb, lastSeenMS, id)
+	if err != nil {
+		return fmt.Errorf("store: bump face candidate: %w", err)
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
