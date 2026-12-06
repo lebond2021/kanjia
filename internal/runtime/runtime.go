@@ -109,6 +109,9 @@ type Runtime struct {
 	// bus carries new events and alerts to the SSE endpoint.
 	bus *EventBus
 
+	// stripMu serialises preview-strip builds; the cache-hit path skips it.
+	stripMu sync.Mutex
+
 	ctx        context.Context
 	httpClient *http.Client
 	cancel     context.CancelFunc

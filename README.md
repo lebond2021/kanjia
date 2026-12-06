@@ -170,7 +170,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 相机与镜头：`GET|POST /api/cameras`（`source:"rtsp"` 走 RTSP 接入，返回探测到的 `stream`）、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`GET /api/xiaomi/devices`、`POST /api/cameras/import`、`GET /api/onvif/discover`、`POST /api/onvif/stream`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
 
-录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`（`/hls/{lens}/h264-720/…` 走转码档，见「HLS 的两档」）、`POST /api/webrtc/{lens}`（WHEP：SDP offer 换 answer）、`GET /api/webrtc/viewers`、`GET /api/export/plan`、`GET /api/export`。
+录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /api/thumbs/strip`（回放时间轴下方的预览条，见「回放预览条」）、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`（`/hls/{lens}/h264-720/…` 走转码档，见「HLS 的两档」）、`POST /api/webrtc/{lens}`（WHEP：SDP offer 换 answer）、`GET /api/webrtc/viewers`、`GET /api/export/plan`、`GET /api/export`。
 
 事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/stream`（SSE，见下）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb`（可加 `?w=480` 缩放，见下）、`GET /api/events/{id}/clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
 
@@ -186,7 +186,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 `PUT /api/settings` 是部分更新（只改请求里出现的字段）。保存后守护进程会重启一次（约 3–5 秒）——MIoT 库的 CS2 线程在同进程内重建会踩到已释放内存（实测 SIGSEGV），所以宁可重启。
 
-`?t=<token>` 可用于 `/media/`、`/api/live/`、`/hls/`、`/api/events/`、`/api/preview`、`/api/export`，方便 `<video>` 直接引用。
+`?t=<token>` 可用于 `/media/`、`/api/live/`、`/hls/`、`/api/events/`、`/api/thumbs/`、`/api/preview`、`/api/export`，方便 `<video>`/`<img>` 直接引用。
 
 `GET /api/events/{id}/thumb?w=480` 会在服务端把 960×960 的原图缩到 480 宽再发（JPEG q78，约 46 KB 而不是 185 KB）。`w` 只接受 64–960，超出范围或者不传就发原图——缩略图是磁盘上的原文件，缩放不落盘、不产生新文件。事件卡片用的是 `?w=480` 加 `srcset`，手机上按 45vw 取图。
 
@@ -245,6 +245,45 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 - 默认从「现在」开始（当天正在录像时），否则从当天最后一段录像开始。
 
 回放用的 `?from=` 转码流是「从请求的偏移处重新起算」的，所以同步时每一路都按当前时钟重新请求，而不是在同一个流里拖 seek——这是多路能对齐的关键。
+
+## 回放预览条
+
+时间轴告诉你「哪一段有录像」，不告诉你「里面是什么」。一天三十多个小时的空院子，只能一段一段点进去看。`#/playback` 的时间轴下面因此多了一条预览带：**十二格，每格两小时，一格一帧**，鼠标移上去显示当前格覆盖的时间范围。
+
+```
+GET /api/thumbs/strip?lens=<镜头>&from=<毫秒>&to=<毫秒>&cols=12
+```
+
+| 参数 | 说明 |
+| --- | --- |
+| `lens` | 镜头 ID，含 `#` 时要 URL 编码（`14e50f073c83a0d2%232`） |
+| `from` / `to` | 毫秒时间戳；跨度上限 24 小时，反了或超了返回 400 |
+| `cols` | 格数，默认 12，夹到 4–24 |
+
+返回 `image/jpeg`，宽度 `cols × 160`、高 90。响应头带上映射需要的几何：
+
+- `X-Strip-Cols`、`X-Strip-Cell-Ms`：格数与每格毫秒数；
+- `X-Strip-Frames`：真正取到画面的格数（`cols` 减去取帧失败的格）；从缓存返回时不带这个头，因为没人解码去数；
+- `X-Strip-Cached: 1`：这次是缓存命中。
+
+几个实现上的取舍：
+
+- **一格一次 ffmpeg seek**（约 200–400 ms），十二格就是三到八秒。所以它是缓存而不是「每次悬停算一次」：结果落在 `cache/strips/<lens>-<from>-<to>-<cols>.jpg`，30 分钟内直接复用，第二次请求 20 ms。缓存目录由 `storage.cache_dir` 管，超限时会被 `POST /api/cache/purge` 一起清掉——清掉了会重建，不影响正确性。
+- **取不到画面的格留空**，不是把上一帧复制过去。空白的格子恰好说明「这两个小时没有录像」，比一张看起来有内容的假图诚实。
+- **跨度上限 24 小时**：页面一次只看一天，放宽了只是给「把 from 写成上周」留一个挖矿口。
+- **不做逐格接口**。悬停时按需取一帧听起来更准，但鼠标滑过一条时间轴会发出几十个请求，每个都起一次 ffmpeg；一格两小时的精度已经够分辨「白天/夜间红外」「有人/没人」。
+
+想看某一天：
+
+```bash
+TOKEN=$(curl -s -X POST http://192.168.50.20:8600/api/auth/login \
+  -H 'Content-Type: application/json' \
+  -d '{"username":"admin","password":"***"}' | python3 -c 'import json,sys;print(json.load(sys.stdin)["token"])')
+
+curl -s -D- -o runs/today.jpg \
+  -H "Authorization: Bearer $TOKEN" \
+  "http://192.168.50.20:8600/api/thumbs/strip?lens=4f83d53103567a43%231&from=1796659200000&to=1796745600000&cols=12"
+```
 
 ## 录像模式
 

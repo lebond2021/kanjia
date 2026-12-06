@@ -72,6 +72,9 @@ type Live interface {
 	SetLensOverrides(lensID, settings string)
 	EffectiveLens(settings string) (threshold float64, cooldownSec int, source string)
 	HLSFile(lens, name string, p runtime.HLSProfile) (string, error)
+	// ThumbStrip builds the preview band the playback timeline paints under
+	// itself: N frames sampled across one span, as a single JPEG.
+	ThumbStrip(ctx context.Context, spec runtime.StripSpec) (runtime.Strip, error)
 	// PTZ talks to the MIoT cloud; XiaomiDevices borrows the same session to
 	// list the account's cameras for the import picker.
 	PTZCapabilities(ctx context.Context, lensID string) (runtime.PTZCapabilities, error)

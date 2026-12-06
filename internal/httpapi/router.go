@@ -117,6 +117,7 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST /api/recordings/delete", s.requireAuth(s.handleBulkDeleteRecordings))
 	mux.HandleFunc("GET /api/stats/series", s.requireAuth(s.handleSeries))
 	mux.HandleFunc("GET /api/timeline", s.requireAuth(s.handleTimeline))
+	mux.HandleFunc("GET /api/thumbs/strip", s.requireAuth(s.handleThumbStrip))
 	mux.HandleFunc("GET /media/{id}", s.requireAuth(s.handleMedia))
 
 	// events

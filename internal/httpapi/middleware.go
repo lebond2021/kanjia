@@ -220,6 +220,7 @@ func bearerFrom(r *http.Request) string {
 	// accepted for the endpoints the frontend feeds straight into <video>/<img>.
 	if strings.HasPrefix(r.URL.Path, "/media/") || strings.HasPrefix(r.URL.Path, "/api/live/") ||
 		strings.HasPrefix(r.URL.Path, "/hls/") || strings.HasPrefix(r.URL.Path, "/api/events/") ||
+		strings.HasPrefix(r.URL.Path, "/api/thumbs/") ||
 		strings.HasPrefix(r.URL.Path, "/api/preview") || strings.HasPrefix(r.URL.Path, "/api/export") {
 		if v := r.URL.Query().Get("t"); v != "" {
 			return v

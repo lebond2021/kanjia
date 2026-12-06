@@ -45,6 +45,11 @@ export async function render(root, query = {}) {
   let detItems = [];          // event rows for the index list, oldest first
   let detPoints = [];         // histogram buckets for the ribbon
   let detLoading = false;
+  // Preview band under the timeline: one JPEG of `stripCols` cells spanning the
+  // day, fetched once per day/lens and cached by the server for 30 minutes.
+  let stripFrom = 0;
+  let stripTo = 0;
+  const stripCols = 12;
 
   // Declared before the HTML because the control bar renders the quality menu.
   // h=0 means "original": no transcode, which only works when the browser can
@@ -130,6 +135,12 @@ export async function render(root, query = {}) {
             <button class="btn sm ghost" id="pbNow">→ 最新</button>
           </div>
           <canvas class="tl-canvas" id="pbTl"></canvas>
+          <div class="tl-strip" id="pbStripWrap">
+            <img class="tl-strip-img hide" id="pbStrip" alt="">
+            <div class="tl-strip-empty" id="pbStripHint">缩略图加载中…</div>
+            <div class="tl-strip-cursor hide" id="pbStripCursor"></div>
+            <div class="tl-strip-tip hide" id="pbStripTip"></div>
+          </div>
           <div class="tl-legend">
             <span><i style="background:#2f81f7"></i>录像</span>
             <span><i style="background:${colorOf("person")}"></i>人</span>
@@ -188,9 +199,14 @@ export async function render(root, query = {}) {
   const tl = new Timeline($("pbTl"), {
     onSeek: (t) => startAt(t),
     onSelect: (a, b) => { selRange = { from: a, to: b }; startAt(a, b); },
+    onHover: (t) => hoverStrip(t),
     onZoom: (from, to) => {
       $("pbRange").textContent = rangeLabel(from, to);
     },
+  });
+  $("pbTl").addEventListener("pointerleave", () => {
+    $("pbStripCursor").classList.add("hide");
+    $("pbStripTip").classList.add("hide");
   });
 
   // "00:00 – 00:00" reads like a bug; a full-day view names the day instead.
@@ -261,6 +277,7 @@ export async function render(root, query = {}) {
     renderList();
     detItems = [];
     detPoints = [];
+    loadStrip(from, to);
     if (pane === "detect") loadDetections();
     // Warm the first segment while the user is still picking a spot: the server
     // starts its transcode on demand, so having the element already buffering
@@ -273,6 +290,60 @@ export async function render(root, query = {}) {
       $("pbClock").textContent = fmtHMS(first.start_ms);
     }
     if (seekMS) { const t = seekMS; seekMS = 0; startAt(t); }
+  }
+
+  // The strip answers "what is in this day" before the user clicks: twelve
+  // frames across 24 h, drawn as one JPEG. It costs the server a dozen ffmpeg
+  // seeks the first time and nothing afterwards, so it is fetched per day
+  // rather than per hover.
+  function loadStrip(from, to) {
+    stripFrom = from;
+    stripTo = to;
+    const img = $("pbStrip");
+    const hint = $("pbStripHint");
+    img.classList.add("hide");
+    hint.classList.remove("hide");
+    if (!segments.length) {
+      hint.textContent = "这一天没有录像";
+      return;
+    }
+    hint.textContent = "缩略图加载中…";
+    const url = mediaURL(
+      `/api/thumbs/strip?lens=${encodeURIComponent(lens)}&from=${from}&to=${to}&cols=${stripCols}`
+    );
+    // A detached Image keeps a failed request from leaving a broken icon in
+    // the band; only a load that still matches the current day is painted.
+    const probe = new Image();
+    probe.onload = () => {
+      if (stripFrom !== from || stripTo !== to) return;
+      img.src = probe.src;
+      img.classList.remove("hide");
+      hint.classList.add("hide");
+    };
+    probe.onerror = () => {
+      if (stripFrom !== from || stripTo !== to) return;
+      hint.textContent = "这一天没有可用的缩略图";
+    };
+    probe.src = url;
+  }
+
+  // Hovering the timeline shows which cell the cursor is over and what span it
+  // covers — a preview that is two hours wide is still enough to tell daylight
+  // from IR, or a car from an empty yard.
+  function hoverStrip(t) {
+    const cursor = $("pbStripCursor");
+    const tip = $("pbStripTip");
+    if (!stripTo || stripTo <= stripFrom) return;
+    const frac = Math.min(1, Math.max(0, (t - stripFrom) / (stripTo - stripFrom)));
+    cursor.style.left = `calc(${(frac * 100).toFixed(3)}% - 1px)`;
+    cursor.classList.remove("hide");
+    const cellMS = (stripTo - stripFrom) / stripCols;
+    const i = Math.min(stripCols - 1, Math.floor(frac * stripCols));
+    const a = stripFrom + i * cellMS;
+    tip.textContent = `${fmtHMS(a)} – ${fmtHMS(a + cellMS)}`;
+    // Keep the label inside the band: at the far right it would hang off.
+    tip.style.left = `${Math.min(86, Math.max(0, frac * 100 - 6)).toFixed(2)}%`;
+    tip.classList.remove("hide");
   }
 
   function renderList() {
