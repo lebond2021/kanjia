@@ -375,6 +375,12 @@ class BoardActivity : Activity() {
                 restartAll()
             }
             .setNegativeButton("取消", null)
+            .setNeutralButton("换服务器") { _, _ ->
+                Prefs.clearSession()
+                startActivity(Intent(this, com.lebond2021.kanjia.discover.DiscoverActivity::class.java)
+                    .addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
+                finish()
+            }
             .show()
     }
 

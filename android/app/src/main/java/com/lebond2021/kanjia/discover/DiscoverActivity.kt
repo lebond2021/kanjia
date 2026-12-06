@@ -18,6 +18,7 @@ import android.widget.LinearLayout
 import android.widget.ListView
 import android.widget.TextView
 import com.lebond2021.kanjia.R
+import com.lebond2021.kanjia.board.BoardActivity
 import com.lebond2021.kanjia.data.Prefs
 import com.lebond2021.kanjia.data.Urls
 import com.lebond2021.kanjia.login.LoginActivity
@@ -37,6 +38,13 @@ class DiscoverActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         Prefs.init(this)
+        // A saved session goes straight to the board. A dead token is caught
+        // by the board's own 401 path, which clears it and asks for a login.
+        if (Prefs.token.isNotEmpty() && Prefs.server.isNotEmpty()) {
+            startActivity(Intent(this, BoardActivity::class.java))
+            finish()
+            return
+        }
         setContentView(build())
         seedRecent()
         startScan()
