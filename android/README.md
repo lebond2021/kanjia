@@ -68,3 +68,10 @@ CI（`.github/workflows/android.yml`）从仓库 Secrets 读同名四个值，�
 ```bash
 ./gradlew :app:assembleRelease -PversionCode=2 -PversionName=1.0.1
 ```
+## 运行时的几个约定
+
+- 冷启动：存着 token 就直接进看板，不再扫网段；token 被拒（401）才回登录页。
+- 设置里的「换服务器」清掉登录态并回到扫描页，换机器、换地址都走这里。
+- 焦点：窗口拿到焦点时先给第一格；格子在 touch mode 下也可焦点（isFocusableInTouchMode），遥控器第一次按方向键还会补一次。
+- 看门狗：15 秒没进 STATE_READY 就当卡住，标「重连中…」并重试。服务端只等 6 秒关键帧，15 秒足以区分「慢」和「死」。
+- 1080p：模拟器软解会落后，实体盒子有硬解一般没事；默认仍是 720p。
