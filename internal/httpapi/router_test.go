@@ -29,6 +29,13 @@ type harness struct {
 
 func newHarness(t *testing.T) *harness {
 	t.Helper()
+	return newHarnessWith(t, nil)
+}
+
+// newHarnessWith is newHarness plus a running side. Tests that only read the
+// database pass nil and get the "runtime_unavailable" answers.
+func newHarnessWith(t *testing.T, live Live) *harness {
+	t.Helper()
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, "config.yaml")
 	if err := os.WriteFile(cfgPath, []byte("data_dir: "+filepath.ToSlash(dir)+"\n"), 0o600); err != nil {
@@ -59,7 +66,7 @@ func newHarness(t *testing.T) *harness {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = sink.Close() })
-	srv := httptest.NewServer(New(Deps{Cfg: cfg, Store: st, Auth: as, Log: log, Logs: sink}))
+	srv := httptest.NewServer(New(Deps{Cfg: cfg, Store: st, Auth: as, Log: log, Logs: sink, Live: live}))
 	t.Cleanup(srv.Close)
 	return &harness{srv: srv, cfg: cfg, st: st, as: as, logs: sink}
 }

@@ -28,7 +28,9 @@ import com.lebond2021.kanjia.data.Api
 import com.lebond2021.kanjia.data.ApiException
 import com.lebond2021.kanjia.data.Prefs
 import com.lebond2021.kanjia.data.Urls
+import com.lebond2021.kanjia.events.EventsActivity
 import com.lebond2021.kanjia.login.LoginActivity
+import com.lebond2021.kanjia.service.EventService
 import org.json.JSONArray
 import java.util.concurrent.Executors
 
@@ -64,7 +66,19 @@ class BoardActivity : Activity() {
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         setContentView(build())
+        askNotifications()
+        if (Prefs.watch) EventService.start(this)
         loadLenses()
+    }
+
+    // Android 13+ needs an explicit grant before a notification is visible. The
+    // stream still runs without it; it just cannot tell the user anything.
+    private fun askNotifications() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.TIRAMISU) return
+        if (checkSelfPermission(android.Manifest.permission.POST_NOTIFICATIONS) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        ) return
+        requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 41)
     }
 
     override fun onStart() {
@@ -142,6 +156,9 @@ class BoardActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
         }
         topBar.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        topBar.addView(barButton("事件") {
+            startActivity(Intent(this, EventsActivity::class.java))
+        })
         topBar.addView(barButton("刷新") { loadLenses() })
         topBar.addView(barButton("设置") { openSettings() })
         column.addView(topBar)
@@ -366,12 +383,21 @@ class BoardActivity : Activity() {
         }
         box.addView(mute)
 
+        val watch = CheckBox(this).apply {
+            text = "后台事件提醒（常驻一条通知）"
+            isChecked = Prefs.watch
+            setTextColor(getColor(R.color.text))
+        }
+        box.addView(watch)
+
         AlertDialog.Builder(this)
             .setTitle("播放设置")
             .setView(box)
             .setPositiveButton("应用") { _, _ ->
                 Prefs.height = heights[pick]
                 Prefs.muted = mute.isChecked
+                Prefs.watch = watch.isChecked
+                if (watch.isChecked) EventService.start(this) else EventService.stop(this)
                 restartAll()
             }
             .setNegativeButton("取消", null)

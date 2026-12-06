@@ -213,6 +213,7 @@ class LoginActivity : Activity() {
 
     private fun openBoard() {
         submit.isEnabled = true
+        if (Prefs.watch) com.lebond2021.kanjia.service.EventService.start(this)
         startActivity(Intent(this, BoardActivity::class.java))
         finish()
     }

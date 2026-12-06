@@ -172,7 +172,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`（`/hls/{lens}/h264-720/…` 走转码档，见「HLS 的两档」）、`POST /api/webrtc/{lens}`（WHEP：SDP offer 换 answer）、`GET /api/webrtc/viewers`、`GET /api/export/plan`、`GET /api/export`。
 
-事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb`（可加 `?w=480` 缩放，见下）、`GET /api/events/{id}/clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
+事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/stream`（SSE，见下）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb`（可加 `?w=480` 缩放，见下）、`GET /api/events/{id}/clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
 
 人脸与人物：`GET|POST /api/persons`、`PATCH|DELETE /api/persons/{id}`、`GET|POST /api/persons/{id}/faces`、`DELETE /api/persons/{id}/faces/{fid}`、`GET /api/persons/{id}/faces/{fid}/thumb`、`GET /api/faces/status`、`POST /api/faces/test`、`POST /api/faces/scan`、`GET /api/faces/candidates`、`GET|DELETE /api/faces/candidates/{id}`、`POST /api/faces/candidates/scan`。
 
@@ -378,6 +378,33 @@ curl -H "Authorization: Bearer $T" \
 
 转码参数：`libx264 -preset veryfast -profile:v main -pix_fmt yuv420p -g 50 -keyint_min 50 -sc_threshold 0 -force_key_frames expr:gte(t,n_forced*2) -b:v 2000k -maxrate 2500k -bufsize 4000k`，2 秒一个关键帧，所以分片也是 2 秒——首帧比直通快，代价是码率上限 2.5 Mbps。
 
+## 事件推送与回看
+
+浏览器是轮询的：概览页每 5 秒问一次 `/api/events`。手机在后台时轮询会被系统掐掉，所以安卓客户端改用服务端主动推送——一条长连接，事件一入库就到达。
+
+```
+GET /api/events/stream          # text/event-stream
+Authorization: Bearer <token>
+```
+
+先回一行 `retry: 3000`，之后每条事件是：
+
+```
+event: event
+data: {"kind":"event","event":{...}}
+```
+
+`event:` 有两种：`event`（新事件）与 `alert`（运行告警）。每 25 秒发一行 `: ping` 注释心跳——中间的代理和手机基带都会在 30–60 秒空闲后掐连接，心跳比断线重连便宜。
+
+限制：每个账号最多 4 条并发流（第 5 条 429 `too_many_streams`），全服最多 16 个订阅者（`busBuffer` 32 条环形缓冲，满了**丢最旧的帧而不是阻塞**——慢客户端不该拖住识别线程）。`GET /metrics` 的 `kanjia_event_streams` 就是当前连接数。
+
+安卓端（`android/`）：
+
+- **事件页**：从看板顶栏进，缩略图 + 类型 + 镜头名 + 时间 + 分数，没有切片的事件标「无切片」，点开提示而不是黑屏。
+- **切片回放**：`GET /api/events/{id}/clip`，`ProgressiveMediaSource`（切片是 MP4，不是 HLS），播完循环。
+- **后台提醒**：前台服务持着 SSE，来一条事件发一条通知，标题带人名与镜头名（`爸 出现在 yard 镜头1`），点通知直接进事件页。设置里可以关掉。
+- **通知的镜头名**：事件里只有 `lens_id`，而 `lens_id` 的前半段是相机 ID。服务启动时拉一次 `/api/cameras` 建映射，拿不到就退回 ID。
+
 ## 手机与 PWA
 
 窄屏（≤720px）会换成手机外壳：导航变成底部 7 格（带安全区内边距），事件列表两列，弹窗按 `100dvh` 收口。不需要单独打包 App。
@@ -407,7 +434,9 @@ kanjia.example.com {
 - **看板**：2×2 的宫格，每格一路，标题显示「看家 · N 路 · 服务器」，右上「刷新」「设置」；设置里选 720p（默认）/1080p/原画、默认静音，还有「换服务器」清掉登录态回扫描页。
 - **播放**：走 /hls/{lens}/h264-720/index.m3u8；直通档是 HEVC，手机和电视盒子解不了，所以默认用服务端转好的 H.264。断线按 1/2/4/8 秒退避，之后每 15 秒重试；15 秒还没进入 READY 就当卡住，标「重连中…」并重建播放器。原画解不了时降级到 720p。
 - **遥控器**：方向键在格子间移焦点（青色描边），OK 放大单画面，返回退宫格；放大时按返回键退全屏，再按一次退出 App。冷启动后焦点默认在第一格。
-- **不做**：录像回放、事件列表、云台、推送。要这些用网页。
+- **事件**：顶栏「事件」进列表——缩略图、类型、镜头、时间、分数，没有切片的那条会标「无切片」，点开是提示而不是黑屏；有切片的点开全屏播放，播完循环。列表里行本身可点（遥控器上先移焦点再按 OK）。
+- **后台提醒**：开着 App 或退到后台都保持一条 SSE（`/api/events/stream`），来事件发一条通知，标题是「爸 出现在 yard 镜头1」这种，点通知直接进事件页。系统会在状态栏常驻一条「正在监听事件」——前台服务必须有通知，这是 Android 的规矩。设置里可以关掉。
+- **不做**：录像回放（时间轴）、云台、双向对讲。要这些用网页。
 
 自己编（需要 JDK 17 + Android SDK 34）：
 
@@ -755,6 +784,7 @@ curl -s -X PATCH "$BASE/api/users/<id>" -H "Authorization: Bearer $TOKEN" -H 'Co
 | `kanjia_alerts_open` | 未解除的告警数 |
 | `kanjia_webrtc_viewers{lens}` | 这一路的 WebRTC 观看者数（有观看者时才出现） |
 | `kanjia_log_entries_total{level}` | 进程启动以来各等级的日志条数，`warn` 持续上涨说明有事在反复发生 |
+| `kanjia_event_streams` | 当前打开的 SSE 连接数（安卓客户端的后台提醒就靠它），长期为 0 说明推送没连上 |
 
 这个端点**要求认证**（它会暴露相机 id、存储路径和计数），Prometheus 抓取时带上同一个 token 即可：
 

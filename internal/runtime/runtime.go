@@ -106,6 +106,9 @@ type Runtime struct {
 	camStatus map[string]int
 	alerts    alertWatch
 
+	// bus carries new events and alerts to the SSE endpoint.
+	bus *EventBus
+
 	ctx        context.Context
 	httpClient *http.Client
 	cancel     context.CancelFunc
@@ -124,7 +127,8 @@ type cameraRun struct {
 // New creates the supervisor. Nothing is opened until Start.
 func New(cfg config.Config, st *store.Store, log *slog.Logger) *Runtime {
 	return &Runtime{cfg: cfg, st: st, log: log, cams: make(map[string]*cameraRun),
-		camStatus: make(map[string]int), httpClient: &http.Client{Timeout: 10 * time.Second}}
+		camStatus: make(map[string]int), bus: newEventBus(),
+		httpClient: &http.Client{Timeout: 10 * time.Second}}
 }
 
 // Start opens the MIoT library, starts every enabled camera and launches the

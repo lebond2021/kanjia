@@ -3,6 +3,7 @@ package httpapi
 import (
 	"log/slog"
 	"net/http"
+	"sync"
 	"time"
 
 	"kanjia/internal/auth"
@@ -29,6 +30,10 @@ type Deps struct {
 // Server holds the dependencies and the handler methods.
 type Server struct {
 	d Deps
+
+	// streamMu guards streams, the per-account count of open event streams.
+	streamMu sync.Mutex
+	streams  map[string]int
 }
 
 // New builds the full HTTP handler with routes mounted and middleware applied.
@@ -39,7 +44,7 @@ func New(d Deps) http.Handler {
 	if d.Started.IsZero() {
 		d.Started = time.Now()
 	}
-	s := &Server{d: d}
+	s := &Server{d: d, streams: make(map[string]int)}
 
 	mux := http.NewServeMux()
 
@@ -144,6 +149,9 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("PATCH /api/schedules/{id}", s.requireAuth(s.handleUpdateSchedule))
 	mux.HandleFunc("DELETE /api/schedules/{id}", s.requireAuth(s.handleDeleteSchedule))
 	mux.HandleFunc("GET /api/events/stats", s.requireAuth(s.handleEventStats))
+	// The stream lives under /api/events so the browser and the phone can both
+	// find it next to the list they already call.
+	mux.HandleFunc("GET /api/events/stream", s.requireAuth(s.handleEventStream))
 	mux.HandleFunc("GET /api/events/{id}", s.requireAuth(s.handleGetEvent))
 	mux.HandleFunc("GET /hls/{lens}/{file}", s.requireAuth(s.handleHLS))
 	mux.HandleFunc("GET /hls/{lens}/{profile}/{file}", s.requireAuth(s.handleHLSProfile))

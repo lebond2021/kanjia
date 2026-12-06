@@ -141,6 +141,14 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Open event streams. Zero while the phone is asleep, one to four when
+	// someone is watching; a number stuck at the cap means a client died
+	// without closing its socket.
+	if s.d.Live != nil {
+		metric("kanjia_event_streams", "Open SSE streams to /api/events/stream.", "gauge")
+		fmt.Fprintf(&b, "kanjia_event_streams %d\n", s.d.Live.EventStreamCount())
+	}
+
 	// Storage: free space is the signal the disk_low alert watches, so it needs
 	// to be scrapeable rather than only visible in the settings page.
 	if sum := s.buildStorageSummary(ctx); sum.Recordings.Path != "" {

@@ -77,6 +77,15 @@ func (s *statusRecorder) Write(b []byte) (int, error) {
 	return n, err
 }
 
+// Flush forwards to the wrapped writer. Without this the recorder would hide
+// http.Flusher and every streaming handler (SSE, MJPEG preview) would see a
+// writer that cannot flush.
+func (s *statusRecorder) Flush() {
+	if f, ok := s.ResponseWriter.(http.Flusher); ok {
+		f.Flush()
+	}
+}
+
 // logger writes one line per request. Only problems are visible by default:
 // 5xx at error (with the handler's own error text), 4xx at warn, and everything
 // else at debug. Before this, 11k INFO lines a day buried the two real errors.

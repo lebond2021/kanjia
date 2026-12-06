@@ -212,6 +212,7 @@ func (r *Runtime) raiseAlert(ctx context.Context, a store.Alert) {
 		return
 	}
 	r.log.Warn("alert raised", "kind", saved.Kind, "subject", saved.Subject, "detail", saved.Detail)
+	r.publishAlert(saved)
 	r.notifyAlert(ctx, saved)
 }
 

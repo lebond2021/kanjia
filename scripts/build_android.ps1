@@ -59,5 +59,8 @@ $size = [math]::Round((Get-Item $out).Length / 1MB, 2)
 Write-Host "APK: $out ($size MB)"
 
 if ($env:JAVA_HOME -and (Test-Path "$env:ANDROID_HOME\build-tools\34.0.0\apksigner.bat")) {
-    & "$env:ANDROID_HOME\build-tools\34.0.0\apksigner.bat" verify --print-certs $out | Select-Object -First 3
+    # Capture first, then slice: piping a native command into Select-Object -First
+    # closes the pipe early and apksigner waits forever on the write.
+    $certs = & "$env:ANDROID_HOME\build-tools\34.0.0\apksigner.bat" verify --print-certs $out
+    $certs | Select-Object -First 3
 }

@@ -651,6 +651,7 @@ func (r *Runtime) recordAIEvent(a *lensAI, f decode.Frame, dets []ai.Detection) 
 	a.eventStart.Store(now)
 	a.eventKind.Store(kind)
 	r.log.Info("ai event", "lens", a.lens, "id", id, "kind", kind, "objects", len(dets), "score", score)
+	r.publishEvent(ev)
 	r.notifyEvent(ev)
 	go r.cutClip(id, a.lens, now-1500, now+8000)
 	if r.cfg.Face.Enabled && hasPerson {
@@ -713,7 +714,8 @@ func (r *Runtime) recordRuleEvents(a *lensAI, f decode.Frame, dets []ai.Detectio
 		ev.ID = id
 		r.log.Info("rule event", "lens", a.lens, "id", id, "rule", t.Rule.ID,
 			"kind", t.Rule.Kind, "track", t.TrackID, "detail", t.Detail)
-		r.notifyEvent(ev)
+		r.publishEvent(ev)
+	r.notifyEvent(ev)
 		go r.cutClip(id, a.lens, now-1000, now+6000)
 	}
 }

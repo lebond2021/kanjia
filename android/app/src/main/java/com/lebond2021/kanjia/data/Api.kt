@@ -23,6 +23,16 @@ object Net {
         .callTimeout(2500, TimeUnit.MILLISECONDS)
         .retryOnConnectionFailure(false)
         .build()
+
+    /**
+     * No read timeout: the event stream is one response that stays open until
+     * something goes wrong. A read timeout here would close it every 30 s.
+     */
+    val stream: OkHttpClient = OkHttpClient.Builder()
+        .connectTimeout(5, TimeUnit.SECONDS)
+        .readTimeout(0, TimeUnit.MILLISECONDS)
+        .retryOnConnectionFailure(true)
+        .build()
 }
 
 class Api(private val server: String, private val token: String? = null) {

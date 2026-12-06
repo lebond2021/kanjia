@@ -108,6 +108,11 @@ type Live interface {
 	// RestartService asks systemd to bring the daemon back up. It is used after
 	// a restore, where the process must reopen a database it just replaced.
 	RestartService(reason string)
+	// SubscribeEvents opens a stream of newly stored events and alerts for the
+	// SSE endpoint. The second return value releases the subscription.
+	SubscribeEvents() (<-chan runtime.EventNote, func())
+	// EventStreamCount reports how many streams are open, for /metrics.
+	EventStreamCount() int
 }
 
 // ---------- cameras ----------

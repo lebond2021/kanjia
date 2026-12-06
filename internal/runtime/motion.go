@@ -491,6 +491,7 @@ func (r *Runtime) recordMotionEvent(m *lensMotion, f decode.Frame, score float64
 	m.eventID.Store(id)
 	m.lastFire.Store(now)
 	r.log.Info("motion event", "lens", m.lens, "id", id, "score", score)
+	r.publishEvent(ev)
 	r.notifyEvent(ev)
 	go r.cutClip(id, m.lens, now-2000, now+8000)
 }

@@ -59,6 +59,11 @@ object Prefs {
         get() = p().getBoolean("muted", true)
         set(v) = p().edit().putBoolean("muted", v).apply()
 
+    /** Keep the event stream open in the background and show notifications. */
+    var watch: Boolean
+        get() = p().getBoolean("watch", true)
+        set(v) = p().edit().putBoolean("watch", v).apply()
+
     fun recent(): List<String> {
         val raw = p().getString("recent", "[]").orEmpty()
         return try {
