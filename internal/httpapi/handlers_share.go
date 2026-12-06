@@ -270,7 +270,7 @@ func (s *Server) handleShareHLS(w http.ResponseWriter, r *http.Request) {
 		writeShareErr(w, http.StatusServiceUnavailable, "取流未就绪")
 		return
 	}
-	path, err := s.d.Live.HLSFile(lens, name)
+	path, err := s.d.Live.HLSFile(lens, name, runtime.HLSProfile{})
 	if err != nil {
 		writeShareErr(w, http.StatusNotFound, "文件不存在")
 		return

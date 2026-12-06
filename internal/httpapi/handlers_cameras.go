@@ -71,7 +71,7 @@ type Live interface {
 	LensZoneMask(lensID string) (uint64, bool)
 	SetLensOverrides(lensID, settings string)
 	EffectiveLens(settings string) (threshold float64, cooldownSec int, source string)
-	HLSFile(lens, name string) (string, error)
+	HLSFile(lens, name string, p runtime.HLSProfile) (string, error)
 	// PTZ talks to the MIoT cloud; XiaomiDevices borrows the same session to
 	// list the account's cameras for the import picker.
 	PTZCapabilities(ctx context.Context, lensID string) (runtime.PTZCapabilities, error)

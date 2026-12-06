@@ -3,8 +3,32 @@ package httpapi
 import (
 	"net/http"
 	"os"
+	"strconv"
 	"strings"
+
+	"kanjia/internal/runtime"
 )
+
+// hlsProfileFromQuery reads ?codec=h264&height=720. Anything else means "copy
+// the source through", which is what the browser player asks for.
+func hlsProfileFromQuery(r *http.Request) (runtime.HLSProfile, error) {
+	q := r.URL.Query()
+	switch strings.ToLower(strings.TrimSpace(q.Get("codec"))) {
+	case "", "copy", "source":
+		return runtime.HLSProfile{}, nil
+	case "h264", "avc":
+	default:
+		return runtime.HLSProfile{}, errBadRequest("codec must be h264 or copy")
+	}
+	h := 720
+	if v, err := strconv.Atoi(q.Get("height")); err == nil {
+		if v < 240 || v > 2160 {
+			return runtime.HLSProfile{}, errBadRequest("height must be 240..2160")
+		}
+		h = v
+	}
+	return runtime.HLSProfile{Codec: "h264", Height: h}, nil
+}
 
 // handleHLS serves the on-disk fMP4 HLS playlist and its segments for one lens.
 func (s *Server) handleHLS(w http.ResponseWriter, r *http.Request) {
@@ -14,7 +38,12 @@ func (s *Server) handleHLS(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, errBadRequest("missing lens or file"))
 		return
 	}
-	path, err := s.d.Live.HLSFile(lens, name)
+	profile, err := hlsProfileFromQuery(r)
+	if err != nil {
+		writeErr(w, err)
+		return
+	}
+	path, err := s.d.Live.HLSFile(lens, name, profile)
 	if err != nil {
 		writeErr(w, err)
 		return

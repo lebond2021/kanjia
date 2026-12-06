@@ -25,14 +25,45 @@ type hlsSession struct {
 	done   chan struct{}
 }
 
-// HLSFile makes sure the playlist for one lens exists and returns the absolute
-// path of a file inside its directory. Only the whitelisted names produced by
-// ffmpeg are served.
-func (r *Runtime) HLSFile(lens, name string) (string, error) {
+// HLSProfile says what ffmpeg should do with the stream. The zero value copies
+// the source through, which is what a browser with HEVC support wants; a
+// transcode profile re-encodes to H.264 at a fixed height, for phones and TV
+// boxes whose decoder cannot take four 1440p HEVC streams at once.
+type HLSProfile struct {
+	Codec  string // "" or "copy"; "h264" to transcode
+	Height int    // output height for h264, ignored when copying
+}
+
+func (p HLSProfile) key() string {
+	if p.Codec == "" || p.Codec == "copy" {
+		return ""
+	}
+	h := p.Height
+	if h <= 0 {
+		h = 720
+	}
+	return p.Codec + "-" + itoa(int64(h))
+}
+
+// suffix is appended to the per-lens cache directory so the copy and the
+// transcoded variant never share files.
+func (p HLSProfile) suffix() string {
+	if k := p.key(); k == "" {
+		return ""
+	}
+	return "-" + p.key()
+}
+
+func (p HLSProfile) transcode() bool { return p.key() != "" }
+
+// HLSFile makes sure the playlist for one lens and profile exists and returns
+// the absolute path of a file inside its directory. Only the whitelisted names
+// produced by ffmpeg are served.
+func (r *Runtime) HLSFile(lens, name string, p HLSProfile) (string, error) {
 	if !validHLSName(name) {
 		return "", fmt.Errorf("invalid hls file name")
 	}
-	s, err := r.ensureHLS(lens)
+	s, err := r.ensureHLS(lens, p)
 	if err != nil {
 		return "", err
 	}
@@ -72,20 +103,21 @@ func validHLSName(name string) bool {
 	return true
 }
 
-func (r *Runtime) ensureHLS(lens string) (*hlsSession, error) {
+func (r *Runtime) ensureHLS(lens string, p HLSProfile) (*hlsSession, error) {
 	cam, _, ok := cutLens(lens)
 	if !ok {
 		return nil, fmt.Errorf("bad lens %q", lens)
 	}
+	key := lens + "|" + p.key()
 	r.hlsMu.Lock()
 	defer r.hlsMu.Unlock()
 	if r.hls == nil {
 		r.hls = make(map[string]*hlsSession)
 	}
-	if s, ok := r.hls[lens]; ok {
+	if s, ok := r.hls[key]; ok {
 		return s, nil
 	}
-	dir := filepath.Join(r.cfg.Storage.CacheDir, "hls", sanitizeLens(lens))
+	dir := filepath.Join(r.cfg.Storage.CacheDir, "hls", sanitizeLens(lens)+p.suffix())
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return nil, err
 	}
@@ -135,10 +167,6 @@ peek:
 		}
 	}
 
-	tag := "avc1"
-	if codec == media.CodecH265 {
-		tag = "hvc1" // Safari only plays HEVC when the sample entry is hvc1
-	}
 	segSec := r.cfg.HLS.SegmentSec
 	if segSec <= 0 {
 		segSec = 2
@@ -147,18 +175,7 @@ peek:
 	if listSize <= 0 {
 		listSize = 6
 	}
-	args := []string{
-		"-hide_banner", "-loglevel", "error", "-nostdin",
-		"-fflags", "nobuffer", "-flags", "low_delay",
-		"-f", codecArg(codec), "-i", "pipe:0",
-		"-c", "copy", "-an", "-tag:v", tag,
-		"-f", "hls", "-hls_time", itoa(int64(segSec)), "-hls_list_size", itoa(int64(listSize)),
-		"-hls_flags", "delete_segments+independent_segments+omit_endlist",
-		"-hls_segment_type", "fmp4",
-		"-hls_fmp4_init_filename", "init.mp4",
-		"-hls_segment_filename", filepath.Join(dir, "seg%d.m4s"),
-		filepath.Join(dir, "index.m3u8"),
-	}
+	args := hlsArgs(p, codec, dir, segSec, listSize)
 	cmd := exec.CommandContext(ctx, r.cfg.FFmpegPath(), args...)
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
@@ -212,9 +229,49 @@ peek:
 		}
 	}()
 
-	r.hls[lens] = s
-	r.log.Info("hls: session started", "lens", lens, "codec", codec.String())
+	r.hls[key] = s
+	r.log.Info("hls: session started", "lens", lens, "profile", p.key(), "codec", codec.String())
 	return s, nil
+}
+
+// hlsArgs builds the ffmpeg command line. Copying keeps the source untouched;
+// transcoding pins H.264 main at the requested height so a phone can decode
+// four tiles without touching its HEVC decoder.
+func hlsArgs(p HLSProfile, codec media.Codec, dir string, segSec, listSize int) []string {
+	args := []string{
+		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-fflags", "nobuffer", "-flags", "low_delay",
+		"-f", codecArg(codec), "-i", "pipe:0",
+	}
+	if p.transcode() {
+		h := p.Height
+		if h <= 0 {
+			h = 720
+		}
+		args = append(args,
+			"-vf", "scale=-2:"+itoa(int64(h)),
+			"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main",
+			"-pix_fmt", "yuv420p",
+			"-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
+			"-force_key_frames", "expr:gte(t,n_forced*2)",
+			"-b:v", "2000k", "-maxrate", "2500k", "-bufsize", "4000k",
+			"-an", "-tag:v", "avc1",
+		)
+	} else {
+		tag := "avc1"
+		if codec == media.CodecH265 {
+			tag = "hvc1" // Safari only plays HEVC when the sample entry is hvc1
+		}
+		args = append(args, "-c", "copy", "-an", "-tag:v", tag)
+	}
+	return append(args,
+		"-f", "hls", "-hls_time", itoa(int64(segSec)), "-hls_list_size", itoa(int64(listSize)),
+		"-hls_flags", "delete_segments+independent_segments+omit_endlist",
+		"-hls_segment_type", "fmp4",
+		"-hls_fmp4_init_filename", "init.mp4",
+		"-hls_segment_filename", filepath.Join(dir, "seg%d.m4s"),
+		filepath.Join(dir, "index.m3u8"),
+	)
 }
 
 // hlsSweeper stops sessions nobody has fetched for 30 seconds.
@@ -234,11 +291,11 @@ func (r *Runtime) hlsSweeper() {
 				idle = 30_000
 			}
 			r.hlsMu.Lock()
-			for lens, s := range r.hls {
+			for key, s := range r.hls {
 				if now-s.last.Load() > idle {
-					r.log.Info("hls: idle session closed", "lens", lens)
+					r.log.Info("hls: idle session closed", "session", key)
 					s.cancel()
-					delete(r.hls, lens)
+					delete(r.hls, key)
 				}
 			}
 			r.hlsMu.Unlock()

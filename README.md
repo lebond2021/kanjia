@@ -169,7 +169,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 相机与镜头：`GET|POST /api/cameras`（`source:"rtsp"` 走 RTSP 接入，返回探测到的 `stream`）、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`GET /api/xiaomi/devices`、`POST /api/cameras/import`、`GET /api/onvif/discover`、`POST /api/onvif/stream`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
 
-录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`、`POST /api/webrtc/{lens}`（WHEP：SDP offer 换 answer）、`GET /api/webrtc/viewers`、`GET /api/export/plan`、`GET /api/export`。
+录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`（`?codec=h264&height=720` 走转码档，见「HLS 的两档」）、`POST /api/webrtc/{lens}`（WHEP：SDP offer 换 answer）、`GET /api/webrtc/viewers`、`GET /api/export/plan`、`GET /api/export`。
 
 事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb`（可加 `?w=480` 缩放，见下）、`GET /api/events/{id}/clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
 
@@ -343,6 +343,36 @@ curl -X POST http://HOST:8600/api/webrtc/4f83d53103567a43%231 \
 | `grid` | 自适应宫格（`auto-fit minmax(420px,1fr)`） |
 | `wall` | 固定 2×2 四宫格 |
 | `carousel` | 轮播，一次一路 |
+
+### HLS 的两档：直通与 720p 转码
+
+浏览器播的是 `/api/live/<lens>` 的 fMP4（本来就会转码），`/hls/<lens>/` 一直是**原画直通**：把 2560×1440 的 HEVC 原样切成 fMP4 分片。桌面浏览器有硬件解码，四路没问题；手机和电视盒子同时解四路 1440p HEVC 会直接掉帧或者黑屏。
+
+所以 `/hls/` 多了两个查询参数：
+
+| 参数 | 值 | 效果 |
+|---|---|---|
+| `codec` | 空 / `copy` / `source` | 原画直通（默认，`hvc1`） |
+| `codec` | `h264` / `avc` | 转码成 H.264 main |
+| `height` | 240–2160，默认 720 | 转码档的输出高度，宽度按比例 |
+
+```bash
+curl -H "Authorization: Bearer $T" \
+  'http://192.168.50.20:8600/hls/<lens>/index.m3u8?codec=h264&height=720'
+```
+
+实测（`runs/hls_check.py`，同一路镜头、同一时刻）：
+
+| 档位 | 分片 | ffprobe |
+|---|---|---|
+| 直通 | 3.0 秒一片 | `hevc` / `hvc1` / 2560×1440 |
+| `codec=h264&height=720` | 2.0 秒一片 | `h264` / `avc1` / 1280×720 |
+
+会话按 **`lens + 档位`** 建，不是按观看者建：三个人同时看同一路 720p，只有一个 ffmpeg。直通与转码各自一份 `cache/hls/<lens>/` 与 `cache/hls/<lens>-h264-720/`，互不覆盖。30 秒没人取流仍然关会话。
+
+共享链接（`/api/share/<token>/hls/...`）**只给直通档**：分享出去的是原画，不给匿名观看者开转码进程。
+
+转码参数：`libx264 -preset veryfast -profile:v main -pix_fmt yuv420p -g 50 -keyint_min 50 -sc_threshold 0 -force_key_frames expr:gte(t,n_forced*2) -b:v 2000k -maxrate 2500k -bufsize 4000k`，2 秒一个关键帧，所以分片也是 2 秒——首帧比直通快，代价是码率上限 2.5 Mbps。
 
 ## 手机与 PWA
 
