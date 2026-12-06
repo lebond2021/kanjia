@@ -170,7 +170,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 相机与镜头：`GET|POST /api/cameras`（`source:"rtsp"` 走 RTSP 接入，返回探测到的 `stream`）、`PATCH|DELETE /api/cameras/{id}`、`POST /api/cameras/reload`、`GET /api/xiaomi/devices`、`POST /api/cameras/import`、`GET /api/onvif/discover`、`POST /api/onvif/stream`、`PATCH /api/lenses/{id}`、`GET|PUT /api/lenses/{id}/settings`、`GET|PUT /api/lenses/{id}/zones`、`GET|PUT /api/lenses/{id}/rules`。
 
-录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`（`?codec=h264&height=720` 走转码档，见「HLS 的两档」）、`POST /api/webrtc/{lens}`（WHEP：SDP offer 换 answer）、`GET /api/webrtc/viewers`、`GET /api/export/plan`、`GET /api/export`。
+录像与直播：`GET /api/recordings`、`GET /api/recordings/stats`、`DELETE /api/recordings/{id}`、`POST /api/recordings/delete`、`GET /api/timeline`、`GET /media/{id}`（Range）、`GET /api/live/{lens}`、`GET /hls/{lens}/…`（`/hls/{lens}/h264-720/…` 走转码档，见「HLS 的两档」）、`POST /api/webrtc/{lens}`（WHEP：SDP offer 换 answer）、`GET /api/webrtc/viewers`、`GET /api/export/plan`、`GET /api/export`。
 
 事件与检测：`GET /api/events`（`lens`/`type`/`from`/`to`/`handled`/`clip`/`person`/`q` 过滤，返回 `count` 与 `total`）、`GET /api/events/{id}`、`POST /api/events/{id}/handled`、`DELETE /api/events/{id}`、`GET /api/events/{id}/thumb`（可加 `?w=480` 缩放，见下）、`GET /api/events/{id}/clip`、`GET /api/detections`、`GET /api/ai/status`、`POST /api/ai/test`、`GET /api/preview?lens=`。
 
@@ -349,25 +349,28 @@ curl -X POST http://HOST:8600/api/webrtc/4f83d53103567a43%231 \
 
 浏览器播的是 `/api/live/<lens>` 的 fMP4（本来就会转码），`/hls/<lens>/` 一直是**原画直通**：把 2560×1440 的 HEVC 原样切成 fMP4 分片。桌面浏览器有硬件解码，四路没问题；手机和电视盒子同时解四路 1440p HEVC 会直接掉帧或者黑屏。
 
-所以 `/hls/` 多了两个查询参数：
+所以 `/hls/` 多了档位，档位是**路径段**，不是查询参数：
 
-| 参数 | 值 | 效果 |
-|---|---|---|
-| `codec` | 空 / `copy` / `source` | 原画直通（默认，`hvc1`） |
-| `codec` | `h264` / `avc` | 转码成 H.264 main |
-| `height` | 240–2160，默认 720 | 转码档的输出高度，宽度按比例 |
+| 路径 | 效果 |
+|---|---|
+| `/hls/<lens>/index.m3u8` | 原画直通（默认，`hvc1`） |
+| `/hls/<lens>/copy/index.m3u8` | 同上，写明白 |
+| `/hls/<lens>/h264-720/index.m3u8` | 转码成 H.264 main，高 720 |
+| `/hls/<lens>/h264-1080/index.m3u8` | 同上，高 1080（240–2160） |
 
 ```bash
 curl -H "Authorization: Bearer $T" \
-  'http://192.168.50.20:8600/hls/<lens>/index.m3u8?codec=h264&height=720'
+  'http://192.168.50.20:8600/hls/<lens>/h264-720/index.m3u8'
 ```
 
-实测（`runs/hls_check.py`，同一路镜头、同一时刻）：
+**为什么在路径里而不是 `?codec=h264`**：HLS 播放器会把 `seg0.m4s` 相对于播放列表的 URL 解析，按 RFC 3986，相对引用会**丢掉查询串**。档位放查询里，只有播放列表本身带 `codec=h264`，分片请求会退回直通档，手机拿到的还是 HEVC——播不出来。放路径里，相对请求天然继承。`?codec=h264&height=720` 仍然认（v0.24.0 发过），但客户端应该用路径形式。
+
+实测（`runs/hls_check.py`、`runs/hls_path_check.py`，同一路镜头、同一时刻）：
 
 | 档位 | 分片 | ffprobe |
 |---|---|---|
 | 直通 | 3.0 秒一片 | `hevc` / `hvc1` / 2560×1440 |
-| `codec=h264&height=720` | 2.0 秒一片 | `h264` / `avc1` / 1280×720 |
+| `h264-720` | 2.0 秒一片 | `h264` / `avc1` / 1280×720 |
 
 会话按 **`lens + 档位`** 建，不是按观看者建：三个人同时看同一路 720p，只有一个 ffmpeg。直通与转码各自一份 `cache/hls/<lens>/` 与 `cache/hls/<lens>-h264-720/`，互不覆盖。30 秒没人取流仍然关会话。
 
@@ -402,7 +405,7 @@ kanjia.example.com {
 - **找服务器**：打开后自动扫本机所在的 /24 网段（`192.168.50.1` … `.254`，32 并发、250 ms 超时），逐个打 `GET /api/version`，返回里有 `version` 就认作看家服务端。列表里标出「上次连接」和版本号；只扫到一个时直接进登录页。没有 mDNS 广播可用——服务端不对外宣告自己，扫描是唯一不依赖额外协议的办法。
 - **登录**：用户名 + 密码；开了两步验证会多出动态码输入框；首次登录被要求改密时，App 内直接改（两次输入，≥8 位），改完自动进看板。token 存在 `EncryptedSharedPreferences`，下次冷启动直接用，401 才回登录页。
 - **看板**：2×2 四宫格，每格一路，顶栏显示「看家 · N 路 · 服务器」，右侧「刷新」「设置」。设置里可选 720p（默认）/1080p/原画，以及默认静音。
-- **播放**：走 `/hls/{lens}/index.m3u8?codec=h264&height=720`——直通档是 HEVC，手机和多数电视盒子解不了，所以默认请求服务端转码的 H.264。断流按 1/2/4/8 秒退避重连，之后每 15 秒重试；原画解不了时降级到 720p。
+- **播放**：走 `/hls/{lens}/h264-720/index.m3u8`——直通档是 HEVC，手机和多数电视盒子解不了，所以默认请求服务端转码的 H.264。断流按 1/2/4/8 秒退避重连，之后每 15 秒重试；原画解不了时降级到 720p。
 - **遥控器**：方向键在格子间移焦点，OK 放大单画面，返回退宫格；放大时返回键先退全屏，不会直接退出 App。
 - **不做**：录像回放、事件列表、云台、推送。要这些用网页。
 

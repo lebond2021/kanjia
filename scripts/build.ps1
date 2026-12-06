@@ -25,7 +25,9 @@ if (Test-Path (Join-Path $repo '.git')) {
     $ErrorActionPreference = 'Continue'
     $commit = (& git -C $repo rev-parse --short HEAD 2>$null)
     if (-not $commit) { $commit = 'dev' }
-    $version = (& git -C $repo describe --tags --always --dirty 2>$null)
+    # --match keeps the Android tags (android-v*) out of the server version:
+    # without it `git describe` would stamp the server with the newest APK tag.
+    $version = (& git -C $repo describe --tags --match 'v[0-9]*' --always --dirty 2>$null)
     if (-not $version) { $version = $commit }
     $ErrorActionPreference = $prev
 }

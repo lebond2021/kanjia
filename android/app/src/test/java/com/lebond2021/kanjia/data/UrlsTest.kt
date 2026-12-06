@@ -18,14 +18,14 @@ class UrlsTest {
     }
 
     @Test
-    fun hlsUrlCarriesTheProfile() {
+    fun theProfileIsAPathSegmentSoSegmentsInheritIt() {
         val lens = "14e50f073c83a0d2#2"
         assertEquals(
-            "http://nas:8600/hls/14e50f073c83a0d2%232/index.m3u8?codec=h264&height=720",
+            "http://nas:8600/hls/14e50f073c83a0d2%232/h264-720/index.m3u8",
             Urls.hls("http://nas:8600", lens, 720)
         )
         assertEquals(
-            "http://nas:8600/hls/14e50f073c83a0d2%232/index.m3u8?codec=h264&height=1080",
+            "http://nas:8600/hls/14e50f073c83a0d2%232/h264-1080/index.m3u8",
             Urls.hls("nas:8600", lens, 1080)
         )
         assertEquals(

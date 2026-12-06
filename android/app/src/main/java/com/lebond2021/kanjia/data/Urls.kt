@@ -19,9 +19,14 @@ object Urls {
     fun encodeSegment(s: String): String =
         URLEncoder.encode(s, "UTF-8").replace("+", "%20")
 
-    /** height 0 means "copy the source through". */
+    /**
+     * The profile lives in the path, not in a query string: ExoPlayer resolves
+     * "seg0.m4s" against the media URL and drops the query, so a `?codec=h264`
+     * would only apply to the playlist and the segments would arrive as HEVC.
+     * height 0 means "copy the source through".
+     */
     fun hls(server: String, lens: String, height: Int): String {
-        val query = if (height <= 0) "" else "?codec=h264&height=$height"
-        return "${normalize(server)}/hls/${encodeSegment(lens)}/index.m3u8$query"
+        val base = "${normalize(server)}/hls/${encodeSegment(lens)}"
+        return if (height <= 0) "$base/index.m3u8" else "$base/h264-$height/index.m3u8"
     }
 }
