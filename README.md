@@ -421,7 +421,16 @@ export KANJIA_KEYSTORE_FILE=/path/kanjia-release.jks
 export KANJIA_KEYSTORE_PASSWORD=…   KANJIA_KEY_ALIAS=kanjia   KANJIA_KEY_PASSWORD=…
 ```
 
-CI 在 `.github/workflows/android.yml`：`workflow_dispatch` 手动跑，或推 `android-v*` 标签自动出 APK 并挂到 release。四个签名值来自仓库 Secrets（`KANJIA_KEYSTORE_B64` 是密钥库的 base64），缺失时退化成 debug 签名。密钥库与口令另有离线备份在 NAS 的 `/vol5/1000/kanjia/android/`——**丢了就再也签不出能覆盖安装的升级包**。
+密钥库与口令另有离线备份在 NAS 的 `/vol5/1000/kanjia/android/`（本机 `C:\Android\keystore\`）——**丢了就再也签不出能覆盖安装的升级包**。
+
+本机一键构建（推荐）：
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_android.ps1
+# 产物 dist\kanjia-android-1.0.0.apk；换版本号加 -VersionName 1.0.1 -VersionCode 2
+```
+
+`.github/workflows/android.yml` 里也有一套 CI（推 `android-v*` 标签出包并挂 release），但**这个账号的 GitHub Actions 是关闭状态**（`Actions has been disabled for this user`），所以现在只能本机构建、手动 `gh release create` 上传 APK。哪天 Actions 恢复了，那套流程不用改。
 
 ## 数据目录
 

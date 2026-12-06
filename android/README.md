@@ -21,6 +21,13 @@ app/src/test/java/...   UrlsTest、ScannerTest（纯 JVM，不碰网络）
 
 需要 JDK 17 与 Android SDK Platform 34（`local.properties` 里写 `sdk.dir=…`，这个文件被 gitignore）。
 
+```powershell
+# 仓库根目录，一条命令跑单测 + 签正式包 + 验签
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_android.ps1
+```
+
+或者手动：
+
 ```bash
 cd android
 ./gradlew :app:testDebugUnitTest :app:assembleRelease
@@ -43,7 +50,7 @@ export KANJIA_KEY_PASSWORD=…
 ./gradlew :app:assembleRelease
 ```
 
-CI（`.github/workflows/android.yml`）从仓库 Secrets 读同名四个值，其中 `KANJIA_KEYSTORE_B64` 是密钥库的 base64。离线备份在 NAS 的 `/vol5/1000/kanjia/android/`（`kanjia-release.jks` + `keystore-password.txt`）。
+CI（`.github/workflows/android.yml`）从仓库 Secrets 读同名四个值，其中 `KANJIA_KEYSTORE_B64` 是密钥库的 base64。**这个账号的 Actions 目前是关闭的**（`Actions has been disabled for this user`），所以 CI 跑不起来，只能本机用上面的脚本构建、再 `gh release create` 手动挂 APK。Actions 恢复后那套流程可以直接用。离线备份在 NAS 的 `/vol5/1000/kanjia/android/`（`kanjia-release.jks` + `keystore-password.txt`）。
 
 **换了密钥库就再也覆盖安装不了**——Android 只认同一个签名，升级只能卸载重装，登录态也会一起没。
 
