@@ -1,5 +1,5 @@
 /dist/
-data/
+/data/
 *.db
 *.db-wal
 *.db-shm
@@ -30,3 +30,15 @@ scripts/_seg.txt
 cmd/pwcheck/
 cmd/pwhash/
 scripts/_users_hash.py
+
+# android build output and local SDK pointer
+android/.gradle/
+android/build/
+android/app/build/
+android/local.properties
+android/.idea/
+android/*.iml
+*.apk
+*.aab
+*.jks
+*.keystore

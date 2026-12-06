@@ -25,6 +25,7 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 | 共享 | 免登录看板（只读、可换链、可停用/过期；宫格/四宫格/轮播/全屏）、`kj_…` API 密钥（read/write scope） |
 | 运维 | 分时段计划、按类型保留、备份/恢复、诊断包（自动脱敏）、录像索引对账、切片补齐、存储巡检、`/metrics` 指标 |
 | 云台 | 预置位 / 校准 / 移动追踪（走 MIoT spec RPC；方向键未做） |
+| 客户端 | 安卓 APK（手机 / 安卓 TV）：自动扫局域网找服务端、账号登录、2×2 四宫格直播、遥控器操作；只读，不带管理 |
 
 ## 快速开始
 
@@ -392,6 +393,35 @@ kanjia.example.com {
     reverse_proxy 127.0.0.1:8600
 }
 ```
+
+## 安卓 App
+
+网页在手机浏览器里能用，但每次都要输地址、桌面图标点开是浏览器壳。`android/` 下是一个原生客户端，只做一件事：**打开就是四宫格直播**。
+
+- **装**：`kanjia-android-<版本>.apk` 侧载到手机或安卓 TV（`adb install -r`，或电视上用「电视卫士/U 盘安装」）。包名 `com.lebond2021.kanjia`，minSdk 23（Android 6.0），targetSdk 34。
+- **找服务器**：打开后自动扫本机所在的 /24 网段（`192.168.50.1` … `.254`，32 并发、250 ms 超时），逐个打 `GET /api/version`，返回里有 `version` 就认作看家服务端。列表里标出「上次连接」和版本号；只扫到一个时直接进登录页。没有 mDNS 广播可用——服务端不对外宣告自己，扫描是唯一不依赖额外协议的办法。
+- **登录**：用户名 + 密码；开了两步验证会多出动态码输入框；首次登录被要求改密时，App 内直接改（两次输入，≥8 位），改完自动进看板。token 存在 `EncryptedSharedPreferences`，下次冷启动直接用，401 才回登录页。
+- **看板**：2×2 四宫格，每格一路，顶栏显示「看家 · N 路 · 服务器」，右侧「刷新」「设置」。设置里可选 720p（默认）/1080p/原画，以及默认静音。
+- **播放**：走 `/hls/{lens}/index.m3u8?codec=h264&height=720`——直通档是 HEVC，手机和多数电视盒子解不了，所以默认请求服务端转码的 H.264。断流按 1/2/4/8 秒退避重连，之后每 15 秒重试；原画解不了时降级到 720p。
+- **遥控器**：方向键在格子间移焦点，OK 放大单画面，返回退宫格；放大时返回键先退全屏，不会直接退出 App。
+- **不做**：录像回放、事件列表、云台、推送。要这些用网页。
+
+自己编（需要 JDK 17 + Android SDK 34）：
+
+```bash
+cd android
+./gradlew :app:testDebugUnitTest :app:assembleRelease
+# 没给密钥库时产物是 app-release-unsigned.apk，可先用 debug 包侧载
+```
+
+签名走环境变量，密钥库不进仓库（仓库是公开的）：
+
+```bash
+export KANJIA_KEYSTORE_FILE=/path/kanjia-release.jks
+export KANJIA_KEYSTORE_PASSWORD=…   KANJIA_KEY_ALIAS=kanjia   KANJIA_KEY_PASSWORD=…
+```
+
+CI 在 `.github/workflows/android.yml`：`workflow_dispatch` 手动跑，或推 `android-v*` 标签自动出 APK 并挂到 release。四个签名值来自仓库 Secrets（`KANJIA_KEYSTORE_B64` 是密钥库的 base64），缺失时退化成 debug 签名。密钥库与口令另有离线备份在 NAS 的 `/vol5/1000/kanjia/android/`——**丢了就再也签不出能覆盖安装的升级包**。
 
 ## 数据目录
 

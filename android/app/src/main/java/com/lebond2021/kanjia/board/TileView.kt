@@ -1,0 +1,181 @@
+package com.lebond2021.kanjia.board
+
+import android.content.Context
+import android.graphics.Color
+import android.graphics.Typeface
+import android.graphics.drawable.GradientDrawable
+import android.util.TypedValue
+import android.view.Gravity
+import android.view.View
+import android.widget.FrameLayout
+import android.widget.TextView
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.datasource.DefaultHttpDataSource
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.hls.HlsMediaSource
+import androidx.media3.ui.PlayerView
+import com.lebond2021.kanjia.R
+
+/**
+ * One camera in the wall: a PlayerView, the lens name, and a state badge.
+ * Playback is owned here so a tile can be moved between the grid and the
+ * full-screen host without recreating the player.
+ */
+class TileView(context: Context) : FrameLayout(context) {
+
+    val playerView = PlayerView(context)
+    private val nameView = TextView(context)
+    private val stateView = TextView(context)
+    private val idle = TextView(context)
+
+    var lensId: String = ""
+        private set
+    var lensName: String = ""
+        private set
+    var player: ExoPlayer? = null
+        private set
+    var onExpand: ((TileView) -> Unit)? = null
+    var onPlaybackError: ((TileView) -> Unit)? = null
+    var onReady: ((TileView) -> Unit)? = null
+
+    private var listening: Player.Listener? = null
+
+    init {
+        setBackgroundColor(context.getColor(R.color.tile))
+        outlineProvider = null
+
+        playerView.useController = false
+        playerView.setShutterBackgroundColor(context.getColor(R.color.tile))
+        playerView.setKeepContentOnPlayerReset(true)
+        addView(playerView, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        idle.text = "等待画面"
+        idle.setTextColor(context.getColor(R.color.dim))
+        idle.setTextSize(TypedValue.COMPLEX_UNIT_SP, 14f)
+        idle.gravity = Gravity.CENTER
+        addView(idle, LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.MATCH_PARENT))
+
+        nameView.setTextColor(Color.WHITE)
+        nameView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        nameView.setTypeface(nameView.typeface, Typeface.BOLD)
+        nameView.setShadowLayer(6f, 0f, 1f, Color.BLACK)
+        nameView.setPadding(dp(10), dp(6), dp(10), dp(6))
+        addView(
+            nameView,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.BOTTOM or Gravity.START
+                marginStart = dp(8)
+                bottomMargin = dp(8)
+            }
+        )
+
+        stateView.setTextColor(context.getColor(R.color.dim))
+        stateView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 12f)
+        stateView.setShadowLayer(6f, 0f, 1f, Color.BLACK)
+        stateView.setPadding(dp(10), dp(4), dp(10), dp(4))
+        addView(
+            stateView,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.TOP or Gravity.END
+                marginEnd = dp(8)
+                topMargin = dp(8)
+            }
+        )
+
+        isFocusable = true
+        isClickable = true
+        setOnClickListener { onExpand?.invoke(this) }
+        onFocusChangeListener = OnFocusChangeListener { _, has ->
+            background = GradientDrawable().apply {
+                cornerRadius = dp(6).toFloat()
+                setColor(context.getColor(R.color.tile))
+                setStroke(dp(if (has) 3 else 1), context.getColor(if (has) R.color.accent else R.color.bg))
+            }
+        }
+        background = GradientDrawable().apply {
+            cornerRadius = dp(6).toFloat()
+            setColor(context.getColor(R.color.tile))
+            setStroke(dp(1), context.getColor(R.color.bg))
+        }
+    }
+
+    fun bind(id: String, name: String) {
+        lensId = id
+        lensName = name
+        nameView.text = name
+    }
+
+    fun setState(text: String, colorRes: Int) {
+        stateView.text = text
+        stateView.setTextColor(context.getColor(colorRes))
+    }
+
+    fun play(url: String, token: String, muted: Boolean) {
+        stop()
+        idle.visibility = View.GONE
+        setState("连接中…", R.color.warn)
+
+        val headers = mapOf("Authorization" to "Bearer $token")
+        val source = DefaultHttpDataSource.Factory()
+            .setDefaultRequestProperties(headers)
+            .setConnectTimeoutMs(8_000)
+            .setReadTimeoutMs(30_000)
+            .setAllowCrossProtocolRedirects(true)
+            .setUserAgent("kanjia-android/1.0")
+        val media = HlsMediaSource.Factory(source)
+            .setAllowChunklessPreparation(true)
+            .createMediaSource(MediaItem.fromUri(url))
+
+        val p = ExoPlayer.Builder(context).build()
+        p.volume = if (muted) 0f else 1f
+        p.playWhenReady = true
+        p.setMediaSource(media)
+        val listener = object : Player.Listener {
+            override fun onPlaybackStateChanged(state: Int) {
+                when (state) {
+                    Player.STATE_READY -> {
+                        setState("直播", R.color.ok)
+                        onReady?.invoke(this@TileView)
+                    }
+                    Player.STATE_BUFFERING -> setState("缓冲…", R.color.warn)
+                    Player.STATE_ENDED -> onPlaybackError?.invoke(this@TileView)
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                setState("重连中…", R.color.bad)
+                onPlaybackError?.invoke(this@TileView)
+            }
+        }
+        p.addListener(listener)
+        listening = listener
+        playerView.player = p
+        player = p
+        p.prepare()
+    }
+
+    fun setMuted(muted: Boolean) {
+        player?.volume = if (muted) 0f else 1f
+    }
+
+    fun stop() {
+        player?.let { p ->
+            listening?.let { p.removeListener(it) }
+            p.stop()
+            p.release()
+        }
+        listening = null
+        player = null
+        playerView.player = null
+    }
+
+    fun showIdle(text: String) {
+        idle.text = text
+        idle.visibility = View.VISIBLE
+        setState("", R.color.dim)
+    }
+
+    private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+}

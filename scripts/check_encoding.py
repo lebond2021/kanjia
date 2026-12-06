@@ -19,7 +19,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent.parent
 SKIP_DIRS = {".git", "dist", "node_modules", ".idea", ".vscode", "runs",
-             "__pycache__", ".venv"}
+             "__pycache__", ".venv", "build", ".gradle", ".kotlin"}
 TEXT_EXT = {".go", ".js", ".mjs", ".cjs", ".ts", ".css", ".html", ".json", ".md",
             ".sql", ".yml", ".yaml", ".ps1", ".psm1", ".bat", ".cmd", ".sh",
             ".py", ".txt", ".mod", ".sum", ".toml", ".webmanifest", ".svg",
