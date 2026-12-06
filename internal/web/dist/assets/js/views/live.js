@@ -1,10 +1,16 @@
 // views/live.js — multi-camera live wall with per-tile stream control.
+//
+// Streams are owned by streams.js, not by this view: leaving the page moves the
+// <video> elements off-screen and keeps them playing, so coming back is instant
+// instead of a fresh four-way negotiation.
 
 import { S, lensList, liveStats } from "../store.js";
 import { esc } from "../util.js";
 import { modal, toast, icon } from "../ui.js";
 import { api, token } from "../api.js";
-import { LivePlayer, snapshot, supportsHEVC } from "../player.js";
+import { snapshot, supportsHEVC } from "../player.js";
+import { pool } from "../streams.js";
+import { createCarousel, renderDots, pauseOnHover } from "../carousel.js";
 
 export function render(root, query = {}) {
   const lenses = lensList();
@@ -17,13 +23,21 @@ export function render(root, query = {}) {
   let layout = solo ? 1 : Number(localStorage.getItem("kanjia_live_layout") || 0) || Math.min(4, Math.max(1, lenses.length));
   if (![1, 2, 4].includes(layout)) layout = 4;
   let muted = localStorage.getItem("kanjia_live_muted") !== "0";
+  let mode = localStorage.getItem("kanjia_live_mode") === "carousel" ? "carousel" : "grid";
+  let carouselSec = clampSec(localStorage.getItem("kanjia_live_carousel_sec"));
+  let active = 0;
+  let carousel = null;
+  let monitoring = false;
 
-  const players = new Map(); // lensID -> LivePlayer
+  // lensID -> { entry, onState }. The pool owns the element; this map only
+  // remembers what this view borrowed.
+  const entries = new Map();
   const tiles = new Map();   // lensID -> {nodes}
+  const rtcSet = new Set();  // tiles handed over to a peer connection
 
   root.innerHTML = `
     <div class="page-head">
-      <div><h2>实时</h2><p class="sub">低延迟 fMP4 直播；单画面看细节，宫格看全局。键盘 1–9 选镜头，Esc 回宫格。</p></div>
+      <div><h2>实时</h2><p class="sub">低延迟 fMP4 直播；单画面看细节，宫格看全局。切换页面画面不会断，键盘 1–9 选镜头，Esc 回宫格。</p></div>
       <div class="page-actions">
         <span class="badge" id="lvCodec"></span>
         <span class="badge" id="lvCount"></span>
@@ -33,6 +47,7 @@ export function render(root, query = {}) {
       <div class="seg" id="lvLayout" role="group" aria-label="布局">
         ${[1, 2, 4].map((n) => `<button data-n="${n}" class="${n === layout ? "on" : ""}">${n === 1 ? "单画面" : n === 2 ? "2 宫格" : "4 宫格"}</button>`).join("")}
       </div>
+      <button class="btn ghost sm" id="lvMonitor">${icon("expand")}监看</button>
       <button class="btn ghost sm" id="lvMute">${icon("volume")}${muted ? "全部静音" : "全部有声"}</button>
       <button class="btn ghost sm" id="lvReload">${icon("refresh")}重新连接</button>
       <span class="grow"></span>
@@ -44,33 +59,59 @@ export function render(root, query = {}) {
         </select>
       </label>
     </div>
-    <div class="grid-live" id="lvGrid"></div>`;
+    <div class="grid-live" id="lvGrid"></div>
+    <div class="monitor-bar" id="lvMonBar">
+      <div class="seg" id="lvMonMode" role="group" aria-label="监看布局">
+        <button data-m="grid">四宫格</button>
+        <button data-m="carousel">轮播</button>
+      </div>
+      <label class="mono-sec">每路
+        <select id="lvMonSec">${[8, 12, 20, 30].map((n) => `<option value="${n}" ${n === carouselSec ? "selected" : ""}>${n} 秒</option>`).join("")}</select>
+      </label>
+      <div class="mono-dots" id="lvDots"></div>
+      <span class="grow"></span>
+      <button class="btn sm ghost" id="lvMonExit">退出监看</button>
+    </div>`;
 
   const grid = root.querySelector("#lvGrid");
   const codecBadge = root.querySelector("#lvCodec");
   const qualitySel = root.querySelector("#lvQuality");
-  // Default comes from the server config so a fresh browser matches what the
-  // daemon sends; an explicit choice in this browser always wins.
+  const monBar = root.querySelector("#lvMonBar");
+  const dots = root.querySelector("#lvDots");
   const cfgCodec = (S.cfg && S.cfg.live_codec) === "hevc" ? "hevc" : "h264";
   const cfgHeight = (S.cfg && S.cfg.live_height) || 720;
   let quality = localStorage.getItem("kanjia_live_quality") || (cfgCodec === "hevc" ? "hevc" : String(cfgHeight));
   if (![...qualitySel.options].some((o) => o.value === quality)) quality = "720";
   qualitySel.value = quality;
   codecBadge.textContent = quality === "hevc" ? "原画 HEVC" : quality + "p 转码";
+
+  const streamOpts = () => ({
+    codec: quality === "hevc" ? "hevc" : "h264",
+    height: quality === "hevc" ? 0 : Number(quality) || 720,
+  });
+
   qualitySel.onchange = () => {
     quality = qualitySel.value;
     localStorage.setItem("kanjia_live_quality", quality);
     codecBadge.textContent = quality === "hevc" ? "原画 HEVC" : quality + "p 转码";
-    for (const p of players.values()) p.stop();
-    players.clear();
-    tiles.clear();
-    grid.innerHTML = "";
+    // A different codec/height is a different stream: the pooled one cannot be
+    // reused, so drop them and let the next mount open the new quality.
+    for (const { entry } of entries.values()) pool.stopOne(entry.key);
+    entries.clear();
     mountTiles();
   };
 
-  function visibleLenses() {
+  function tilesFor() {
     if (solo) return lenses.filter((l) => l.id === solo);
+    if (mode === "carousel") return lenses;
     return lenses.slice(0, layout);
+  }
+
+  function shouldStream(l, i) {
+    if (rtcSet.has(l.id)) return false;
+    if (mode !== "carousel" || solo) return true;
+    const n = lenses.length;
+    return i === active || i === (active + 1) % n;
   }
 
   // PTZ is cloud-only and model dependent: the MIoT spec of a camera either has
@@ -138,16 +179,16 @@ export function render(root, query = {}) {
   }
 
   // A MIoT camera with no LAN address is registered on the account but lives on
-// another network. The cloud will not hand out a relay, so the tile must say
-// so instead of spinning forever.
-function awayCamera(cam) {
-  return !!cam && cam.source !== "rtsp" && !cam.host;
-}
+  // another network. The cloud will not hand out a relay, so the tile must say
+  // so instead of spinning forever.
+  function awayCamera(cam) {
+    return !!cam && cam.source !== "rtsp" && !cam.host;
+  }
 
-function tileHTML(l) {    const st = liveStats(l.cam.id);
-    return `<div class="tile" data-lens="${esc(l.id)}">
+  function tileHTML(l, i) {
+    const st = liveStats(l.cam.id);
+    return `<div class="tile${mode === "carousel" && !solo ? (i === active ? " on" : "") : ""}" data-lens="${esc(l.id)}" data-i="${i}">
       <div class="stage">
-        <video muted playsinline autoplay preload="none"></video>
         <div class="overlay-top">
           <span class="name">${esc(l.name)}</span>
           <span class="badge" data-role="state">连接中</span>
@@ -162,6 +203,7 @@ function tileHTML(l) {    const st = liveStats(l.cam.id);
           ${solo ? `<button class="btn sm" data-act="grid">返回宫格</button>` : `<button class="btn sm" data-act="solo">单画面</button>`}
         </div>
         <div class="offline hide" data-role="offline"><div class="spinner"></div><div>正在连接画面…</div></div>
+        <div class="idle hide" data-role="idle"><div>轮播等待中</div></div>
         <div class="away hide" data-role="away">
           <div class="away-t">这台相机在别的网络</div>
           <div class="away-d">云端没有给出它的局域网地址，本机取不到码流。把那个网段接到本机（VPN / 子网路由），或在这个站点换一台支持 RTSP 的相机。</div>
@@ -172,9 +214,10 @@ function tileHTML(l) {    const st = liveStats(l.cam.id);
 
   // WebRTC hands the tile to a peer connection for sub-second latency. It is a
   // per-tile choice, not the default: MSE survives bad networks better and
-  // keeps working on browsers without WebRTC.
+  // keeps working on browsers without WebRTC. A peer connection cannot be parked
+  // off-screen the way a MediaSource can, so this mode ends when the page does.
   let rtcPC = null;
-  async function startWebRTC(l, video, node, mse) {
+  async function startWebRTC(l, video, node) {
     if (!window.RTCPeerConnection) { toast("这个浏览器不支持 WebRTC", "warn"); return; }
     const btn = node.querySelector('[data-act="rtc"]');
     const badge = node.querySelector('[data-role="state"]');
@@ -196,7 +239,8 @@ function tileHTML(l) {    const st = liveStats(l.cam.id);
           toast("WebRTC 断开了，回到默认直播", "warn");
           try { pc.close(); } catch (_) {}
           if (rtcPC === pc) rtcPC = null;
-          mse.start();
+          rtcSet.delete(l.id);
+          mountTiles();
         }
       };
       await pc.setLocalDescription(await pc.createOffer());
@@ -218,7 +262,10 @@ function tileHTML(l) {    const st = liveStats(l.cam.id);
         throw new Error(msg || `HTTP ${res.status}`);
       }
       const answer = await res.text();
-      mse.stop(); // one decoder at a time; both playing would fight for the network
+      // One decoder at a time; both playing would fight for the network.
+      const held = entries.get(l.id);
+      if (held) { pool.stopOne(held.entry.key); entries.delete(l.id); }
+      rtcSet.add(l.id);
       await pc.setRemoteDescription({ type: "answer", sdp: answer });
       badge.className = "badge ok dot";
       badge.textContent = "低延迟";
@@ -231,77 +278,116 @@ function tileHTML(l) {    const st = liveStats(l.cam.id);
     } catch (e) {
       if (pc) { try { pc.close(); } catch (_) {} }
       if (rtcPC === pc) rtcPC = null;
-      mse.start();
       badge.className = "badge";
       badge.textContent = "连接中";
       toast("WebRTC 没连上：" + e.message, "err", 4000);
+      mountTiles();
     } finally {
       btn.disabled = false;
     }
   }
 
+  function releaseAll() {
+    for (const { entry, onState } of entries.values()) pool.release(entry, onState);
+    entries.clear();
+  }
+
+  function attachStream(l, node, i) {
+    const stage = node.querySelector(".stage");
+    const stateBadge = node.querySelector('[data-role="state"]');
+    const offline = node.querySelector('[data-role="offline"]');
+    const idle = node.querySelector('[data-role="idle"]');
+    const entry = pool.acquire({ lens: l.id, ...streamOpts() });
+    const onState = (state) => {
+      if (state === "live") {
+        stateBadge.className = "badge ok dot";
+        stateBadge.textContent = "直播";
+        offline.classList.add("hide");
+        idle.classList.add("hide");
+      } else if (state === "reconnecting") {
+        stateBadge.className = "badge warn dot";
+        stateBadge.textContent = "重连中";
+        offline.classList.remove("hide");
+      } else {
+        stateBadge.className = "badge";
+        stateBadge.textContent = "连接中";
+        offline.classList.remove("hide");
+      }
+    };
+    pool.attach(entry, stage, onState);
+    entry.video.muted = muted;
+    entries.set(l.id, { entry, onState });
+
+    entry.video.addEventListener("playing", () => {
+      stateBadge.className = "badge ok dot";
+      stateBadge.textContent = "直播";
+      offline.classList.add("hide");
+      idle.classList.add("hide");
+    }, { once: true });
+    node._lensIndex = i;
+    return entry;
+  }
+
+  function syncStreams() {
+    const list = tilesFor();
+    for (const [i, l] of list.entries()) {
+      const want = shouldStream(l, i);
+      const have = entries.get(l.id);
+      if (want && !have) {
+        const node = grid.querySelector(`[data-lens="${cssEscape(l.id)}"]`);
+        if (node) attachStream(l, node, i);
+      } else if (!want && have) {
+        pool.release(have.entry, have.onState);
+        entries.delete(l.id);
+        const node = grid.querySelector(`[data-lens="${cssEscape(l.id)}"]`);
+        const idle = node && node.querySelector('[data-role="idle"]');
+        if (idle) idle.classList.remove("hide");
+      }
+    }
+  }
+
+  function setActive(i, { manual = false } = {}) {
+    active = i;
+    if (mode !== "carousel" || solo) return;
+    grid.querySelectorAll(".tile").forEach((n) => {
+      n.classList.toggle("on", Number(n.dataset.i) === i);
+    });
+    renderDots(dots, lenses.length, i, (k) => { carousel && carousel.jump(k); });
+    syncStreams();
+    if (manual && carousel) carousel.pause();
+  }
+
   function mountTiles() {
     if (rtcPC) { try { rtcPC.close(); } catch (_) {} rtcPC = null; }
-    // stop players that are no longer visible
-    const keep = new Set(visibleLenses().map((l) => l.id));
-    for (const [id, p] of players) if (!keep.has(id)) { p.stop(); players.delete(id); }
-
-    grid.className = "grid-live n" + (solo ? 1 : layout);
-    grid.innerHTML = visibleLenses().map(tileHTML).join("");
+    releaseAll();
+    const list = tilesFor();
+    grid.className = "grid-live n" + (solo ? 1 : layout) + (mode === "carousel" && !solo ? " carousel" : "");
+    grid.innerHTML = list.map((l, i) => tileHTML(l, i)).join("");
     tiles.clear();
+    root.querySelector("#lvCount").textContent = `${list.length}/${lenses.length} 路`;
 
-    for (const l of visibleLenses()) {
+    for (const [i, l] of list.entries()) {
       const node = grid.querySelector(`[data-lens="${cssEscape(l.id)}"]`);
       if (!node) continue;
-      const video = node.querySelector("video");
       const stateBadge = node.querySelector('[data-role="state"]');
       const statsBadge = node.querySelector('[data-role="stats"]');
       const resEl = node.querySelector('[data-role="res"]');
       const offline = node.querySelector('[data-role="offline"]');
       const away = node.querySelector('[data-role="away"]');
-      tiles.set(l.id, { node, video, stateBadge, statsBadge, resEl, offline, away, camID: l.cam.id });
+      tiles.set(l.id, { node, stateBadge, statsBadge, resEl, offline, away, camID: l.cam.id });
 
       if (awayCamera(l.cam)) {
         stateBadge.className = "badge warn dot";
         stateBadge.textContent = "异地";
         offline.classList.add("hide");
         away.classList.remove("hide");
-        // Nothing on this tile can work without a stream; leave fullscreen on.
         for (const b of node.querySelectorAll("[data-act]")) if (b.dataset.act !== "fs") b.disabled = true;
         continue;
       }
 
-      const p = new LivePlayer(video, {
-        lens: l.id,
-        codec: quality === "hevc" ? "hevc" : "h264",
-        height: quality === "hevc" ? 0 : Number(quality) || 720,
-        onState: (state) => {
-          if (state === "live") {
-            stateBadge.className = "badge ok dot";
-            stateBadge.textContent = "直播";
-            offline.classList.add("hide");
-          } else if (state === "reconnecting") {
-            stateBadge.className = "badge warn dot";
-            stateBadge.textContent = "重连中";
-            offline.classList.remove("hide");
-          } else {
-            stateBadge.className = "badge";
-            stateBadge.textContent = "连接中";
-            offline.classList.remove("hide");
-          }
-        },
-      });
-      video.addEventListener("playing", () => {
-        stateBadge.className = "badge ok dot";
-        stateBadge.textContent = "直播";
-        offline.classList.add("hide");
-      });
-      players.set(l.id, p);
-      video.muted = muted;
-      p.start();
-
       node.querySelector('[data-act="snap"]').onclick = () => {
-        if (!snapshot(video, `${l.cam.name}-${Date.now()}.png`)) toast("画面还没准备好", "warn");
+        const v = node.querySelector(".stage video");
+        if (!v || !snapshot(v, `${l.cam.name}-${Date.now()}.png`)) toast("画面还没准备好", "warn");
       };
       node.querySelector('[data-act="fs"]').onclick = () => {
         const st = node.querySelector(".stage");
@@ -313,23 +399,46 @@ function tileHTML(l) {    const st = liveStats(l.cam.id);
       const gridBtn = node.querySelector('[data-act="grid"]');
       if (gridBtn) gridBtn.onclick = () => { solo = ""; mountTiles(); };
       node.querySelector('[data-act="rtc"]').onclick = () => {
-        startWebRTC(l, video, node, p);
+        const v = node.querySelector(".stage video");
+        if (v) startWebRTC(l, v, node);
+        else toast("画面还没准备好", "warn");
       };
       setupPTZ(node.querySelector('[data-act="ptz"]'), l);
     }
 
-    root.querySelector("#lvCount").textContent = `${visibleLenses().length}/${lenses.length} 路`;
-    // ensure exactly one playing element per tile and re-layout safely
+    syncStreams();
+    if (mode === "carousel" && !solo) {
+      if (!carousel) carousel = makeCarousel();
+      renderDots(dots, lenses.length, active, (k) => { carousel && carousel.jump(k); });
+      carousel.start();
+    } else if (carousel) {
+      carousel.stop();
+    }
     root.querySelectorAll("#lvLayout button").forEach((b) => b.classList.toggle("on", Number(b.dataset.n) === layout));
+    root.querySelectorAll("#lvMonMode button").forEach((b) => b.classList.toggle("on", b.dataset.m === mode));
+  }
+
+  function makeCarousel() {
+    return createCarousel({
+      count: lenses.length,
+      sec: carouselSec,
+      onChange: (i) => setActive(i),
+      prewarm: (i) => {
+        const l = lenses[i];
+        if (!l || rtcSet.has(l.id) || entries.has(l.id)) return;
+        const node = grid.querySelector(`[data-lens="${cssEscape(l.id)}"]`);
+        if (node) attachStream(l, node, i);
+      },
+    });
   }
 
   // stats refresh
   const statsTimer = setInterval(() => {
     for (const [id, t] of tiles) {
-      const p = players.get(id);
-      if (!p) continue;
-      const s = p.stats();
-      const kb = p.bytes / 1024;
+      const held = entries.get(id);
+      if (!held) continue;
+      const s = held.entry.player.stats();
+      const kb = held.entry.player.bytes / 1024;
       t.resEl.textContent = `${s.width || 0}×${s.height || 0} · ${(kb / 1024).toFixed(1)} MB 已接收`;
       const st = liveStats(t.camID);
       t.statsBadge.textContent = st && st.subs ? `订阅 ${st.subs} · 丢帧 ${st.drops}` : "";
@@ -341,24 +450,76 @@ function tileHTML(l) {    const st = liveStats(l.cam.id);
     if (!b) return;
     layout = Number(b.dataset.n);
     solo = "";
+    mode = "grid";
     localStorage.setItem("kanjia_live_layout", String(layout));
+    localStorage.setItem("kanjia_live_mode", "grid");
     mountTiles();
   };
   root.querySelector("#lvMute").onclick = (e) => {
     muted = !muted;
     localStorage.setItem("kanjia_live_muted", muted ? "1" : "0");
-    e.currentTarget.textContent = muted ? "全部静音" : "全部有声";
-    for (const [, t] of tiles) t.video.muted = muted;
+    e.currentTarget.innerHTML = icon("volume") + (muted ? "全部静音" : "全部有声");
+    for (const { entry } of entries.values()) entry.video.muted = muted;
   };
   root.querySelector("#lvReload").onclick = () => {
-    for (const [, p] of players) p.stop();
-    players.clear();
+    for (const { entry } of entries.values()) pool.stopOne(entry.key);
+    entries.clear();
     mountTiles();
   };
 
+  function enterMonitor(m) {
+    monitoring = true;
+    mode = m;
+    localStorage.setItem("kanjia_live_mode", m);
+    if (m === "grid") layout = 4;
+    root.classList.add("monitor");
+    monBar.classList.remove("hide");
+    mountTiles();
+    const el = root;
+    if (el.requestFullscreen) el.requestFullscreen().catch(() => {});
+  }
+
+  function exitMonitor() {
+    monitoring = false;
+    root.classList.remove("monitor");
+    monBar.classList.add("hide");
+    if (carousel) { carousel.stop(); carousel = null; }
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    mode = "grid";
+    mountTiles();
+  }
+
+  root.querySelector("#lvMonitor").onclick = () => enterMonitor(mode === "carousel" ? "carousel" : "grid");
+  root.querySelector("#lvMonExit").onclick = exitMonitor;
+  root.querySelector("#lvMonMode").onclick = (e) => {
+    const b = e.target.closest("button[data-m]");
+    if (!b || b.dataset.m === mode) return;
+    mode = b.dataset.m;
+    localStorage.setItem("kanjia_live_mode", mode);
+    if (carousel) { carousel.stop(); carousel = null; }
+    mountTiles();
+  };
+  root.querySelector("#lvMonSec").onchange = (e) => {
+    carouselSec = clampSec(e.target.value);
+    localStorage.setItem("kanjia_live_carousel_sec", String(carouselSec));
+    if (carousel) carousel.setSec(carouselSec);
+  };
+  const onFsChange = () => {
+    if (monitoring && !document.fullscreenElement) exitMonitor();
+  };
+  document.addEventListener("fullscreenchange", onFsChange);
+
   const onKey = (e) => {
     if (e.target.matches("input,select,textarea")) return;
-    const list = visibleLenses();
+    // Escape is the only way out on a keyboard, and requestFullscreen is not
+    // guaranteed: without this, a browser that refused full screen would trap the
+    // operator in a fixed overlay with no exit.
+    if (monitoring && e.key === "Escape") { exitMonitor(); return; }
+    if (monitoring && mode === "carousel" && carousel) {
+      if (e.key === "ArrowRight") { carousel.next(); return; }
+      if (e.key === "ArrowLeft") { carousel.prev(); return; }
+    }
+    const list = tilesFor();
     const n = Number(e.key);
     if (n >= 1 && n <= list.length) {
       solo = list[n - 1].id;
@@ -370,24 +531,42 @@ function tileHTML(l) {    const st = liveStats(l.cam.id);
       root.querySelector("#lvMute").click();
     }
   };
+  // The tab going to the background must not tear anything down: the pooled
+  // streams keep buffering, and trim() drops the backlog when they come back.
   const onVis = () => {
-    for (const [, p] of players) {
-      if (document.hidden) p.pause();
-      else p.resume();
+    for (const { entry } of entries.values()) {
+      if (document.hidden) continue;
+      entry.video.play().catch(() => {});
     }
   };
   document.addEventListener("keydown", onKey);
   document.addEventListener("visibilitychange", onVis);
+  if (mode === "carousel" && !solo) {
+    // Opening the page with carousel as the remembered mode should not require a
+    // second click.
+    monBar.classList.remove("hide");
+  }
 
   mountTiles();
+  pauseOnHover(grid, { pause() { if (carousel) carousel.pause(); }, resume() { if (carousel) carousel.resume(); } });
 
   return () => {
     clearInterval(statsTimer);
     document.removeEventListener("keydown", onKey);
     document.removeEventListener("visibilitychange", onVis);
-    for (const [, p] of players) p.stop();
-    players.clear();
+    document.removeEventListener("fullscreenchange", onFsChange);
+    if (carousel) { carousel.stop(); carousel = null; }
+    if (rtcPC) { try { rtcPC.close(); } catch (_) {} rtcPC = null; }
+    if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
+    // Hand the streams back to the pool instead of stopping them: the operator
+    // is very likely to come back, and re-negotiating four streams takes seconds.
+    releaseAll();
   };
+}
+
+function clampSec(v) {
+  const n = Number(v);
+  return [8, 12, 20, 30].includes(n) ? n : 12;
 }
 
 function cssEscape(s) {

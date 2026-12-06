@@ -32,6 +32,9 @@ async function dispatch() {
   const handler = routes.get(r.path) || routes.get("/overview");
   if (dispose) { try { dispose(); } catch (e) { console.error(e); } dispose = null; }
   current = r;
+  // The live stream pool reads this to decide whether a stream is "in the
+  // background" and needs its own stop control.
+  document.body.dataset.view = r.path;
 
   const host = document.getElementById("view");
   host.innerHTML = "";

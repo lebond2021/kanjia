@@ -1815,7 +1815,7 @@ export async function render(root) {
       return `<span class="badge ok">可用</span>`;
     };
     const boardRows = boards.map((b) => `<tr>
-      <td>${esc(b.name)}<div class="ev-sub">${b.lenses.length} 路 · ${b.layout === "wall" ? "电视墙" : "宫格"}${b.show_events ? " · 事件条" : ""}</div></td>
+      <td>${esc(b.name)}<div class="ev-sub">${b.lenses.length} 路 · ${b.layout === "wall" ? "四宫格" : b.layout === "carousel" ? "轮播" : "宫格"}${b.show_events ? " · 事件条" : ""}</div></td>
       <td>${stateOf(b)}</td>
       <td class="num">${b.expires_ms ? fmtDate(b.expires_ms) : "永久"}</td>
       <td class="num">${b.last_seen_ms ? fmtAgo(b.last_seen_ms) : "—"}</td>
@@ -1839,7 +1839,7 @@ export async function render(root) {
         <div class="card-body">
           <div class="form-grid">
             <label class="field c4"><span>名称</span><input id="bdName" placeholder="客厅大屏"></label>
-            <label class="field c3"><span>布局</span><select id="bdLayout"><option value="grid">宫格</option><option value="wall">电视墙</option></select></label>
+            <label class="field c3"><span>布局</span><select id="bdLayout"><option value="grid">宫格（自适应）</option><option value="wall">四宫格（固定 2×2）</option><option value="carousel">轮播</option></select></label>
             <label class="field c3"><span>有效期（天）</span><input id="bdDays" type="number" min="0" max="3650" value="7" placeholder="0 = 永久"></label>
             <label class="field c6"><span>包含镜头</span><div class="chk-grid">${lensCells}</div></label>
             <label class="field inline c6"><div><span>显示事件条</span><p class="field-help">最近事件滚动显示；关掉只剩画面</p></div><span class="sw"><input id="bdEvents" type="checkbox" checked></span></label>

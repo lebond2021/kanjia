@@ -20,8 +20,19 @@ type boardPayload struct {
 
 const (
 	boardLayoutGrid = "grid"
-	boardLayoutWall = "wall"
+	boardLayoutWall     = "wall"
+	boardLayoutCarousel = "carousel"
 )
+
+// validBoardLayout keeps the three viewer modes in one place: grid is the
+// responsive wall, wall is a fixed 2x2, carousel shows one lens at a time.
+func validBoardLayout(v string) bool {
+	switch v {
+	case boardLayoutGrid, boardLayoutWall, boardLayoutCarousel:
+		return true
+	}
+	return false
+}
 
 func (s *Server) handleListBoards(w http.ResponseWriter, r *http.Request) {
 	boards, err := s.d.Store.ListBoards(r.Context())
@@ -50,8 +61,8 @@ func (s *Server) handleCreateBoard(w http.ResponseWriter, r *http.Request) {
 	if layout == "" {
 		layout = boardLayoutGrid
 	}
-	if layout != boardLayoutGrid && layout != boardLayoutWall {
-		writeJSON(w, http.StatusBadRequest, errorBody{Error: "布局只能是 grid 或 wall", Code: "invalid_layout"})
+	if !validBoardLayout(layout) {
+		writeJSON(w, http.StatusBadRequest, errorBody{Error: "布局只能是 grid、wall 或 carousel", Code: "invalid_layout"})
 		return
 	}
 	lenses, msg := s.validateBoardLenses(r, p.Lenses)
@@ -114,8 +125,8 @@ func (s *Server) handleUpdateBoard(w http.ResponseWriter, r *http.Request) {
 		cur.Name = name
 	}
 	if p.Layout != "" {
-		if p.Layout != boardLayoutGrid && p.Layout != boardLayoutWall {
-			writeJSON(w, http.StatusBadRequest, errorBody{Error: "布局只能是 grid 或 wall", Code: "invalid_layout"})
+		if !validBoardLayout(p.Layout) {
+			writeJSON(w, http.StatusBadRequest, errorBody{Error: "布局只能是 grid、wall 或 carousel", Code: "invalid_layout"})
 			return
 		}
 		cur.Layout = p.Layout

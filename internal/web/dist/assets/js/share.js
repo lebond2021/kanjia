@@ -1,6 +1,9 @@
 // Standalone share viewer. Everything here is intentionally self-contained: the
 // page is opened by people who have no session, so it cannot import the admin
-// modules (they all assume a bearer token in localStorage).
+// modules (they all assume a bearer token in localStorage). It may import
+// carousel.js, which is pure DOM and touches no credentials.
+
+import { createCarousel, renderDots } from "./carousel.js";
 
 const token = location.pathname.replace(/\/+$/, "").split("/").pop() || "";
 const base = "/api/share/" + encodeURIComponent(token);
@@ -9,6 +12,7 @@ const $ = (id) => document.getElementById(id);
 const grid = $("shGrid");
 const clockEl = $("shClock");
 const liveBadge = $("shLive");
+const dotsEl = $("shDots");
 
 // The server picks the encoder at runtime (VAAPI or libx264), so the profile in
 // the SPS can be high@5.0 or main@5.0. Offer both and let MediaSource decide;
@@ -21,6 +25,17 @@ const MIMES = [
 const pickMime = () => MIMES.find((m) => window.MediaSource && MediaSource.isTypeSupported(m)) || "";
 const MIME = pickMime();
 const muteState = { all: true };
+
+const params = new URLSearchParams(location.search);
+const clampSec = (v) => ([8, 12, 20, 30].includes(Number(v)) ? Number(v) : 12);
+let mode = params.get("mode") || localStorage.getItem("kanjia_share_mode") || "";
+let sec = clampSec(params.get("sec") || localStorage.getItem("kanjia_share_sec") || 12);
+let cfg = null;
+let tiles = [];          // [{lens, wrap, video, stateEl}]
+let players = new Map(); // lensID -> SharePlayer
+let carousel = null;
+let active = 0;
+let boots = 0;
 
 function fmtClock(ms) {
   const d = new Date(ms);
@@ -48,6 +63,8 @@ class SharePlayer {
     this.timer = null;
     this.stopped = false;
     this.failures = 0;
+    this.lastChunkAt = Date.now();
+    this.running = false;
   }
 
   supported() {
@@ -55,6 +72,8 @@ class SharePlayer {
   }
 
   start() {
+    if (this.stopped === false && this.running) return;
+    this.stopped = false;
     if (!this.supported()) {
       this.video.src = this.url; // progressive fMP4 still plays in most engines
       this.video.play().catch(() => {});
@@ -86,6 +105,7 @@ class SharePlayer {
       const res = await fetch(this.url, { cache: "no-store" });
       if (!res.ok || !res.body) throw new Error("http " + res.status);
       this.running = true;
+      this.failures = 0;
       this.setState("直播");
       const reader = res.body.getReader();
       let chunk = new Uint8Array(0);
@@ -97,6 +117,7 @@ class SharePlayer {
       while (this.running) {
         const { value, done } = await reader.read();
         if (done) break;
+        this.lastChunkAt = Date.now();
         chunk = concat(chunk, value);
         if (!init) {
           const at = indexOf(chunk, 0x6d, 0x6f, 0x6f, 0x66);
@@ -171,6 +192,32 @@ class SharePlayer {
     }
   }
 
+  // seekLiveEdge is what makes a tab switch cheap: while the tab was hidden the
+  // buffer kept growing, so on return we jump to the live edge instead of playing
+  // through a minute of backlog.
+  seekLiveEdge() {
+    const v = this.video;
+    if (!v.buffered.length) return;
+    const end = v.buffered.end(v.buffered.length - 1);
+    if (end - v.currentTime > 3) {
+      try { v.currentTime = Math.max(0, end - 0.5); } catch (e) { /* ignore */ }
+    }
+    v.play().catch(() => {});
+  }
+
+  // resumeAfterHide only restarts when the stream really died. A tab that was in
+  // the background for ten seconds usually still has a live connection; the old
+  // code reloaded the whole page on every return, which is why the tiles went
+  // black every time.
+  resumeAfterHide() {
+    if (this.stopped) return;
+    if (Date.now() - this.lastChunkAt > 8000) {
+      this.retry();
+      return;
+    }
+    this.seekLiveEdge();
+  }
+
   retry() {
     this.stop();
     if (this.stopped) return;
@@ -181,7 +228,7 @@ class SharePlayer {
   }
 
   setState(text) {
-    const el = this.video.parentElement.querySelector(".sh-state");
+    const el = this.video.parentElement && this.video.parentElement.querySelector(".sh-state");
     if (el) {
       el.textContent = text;
       el.classList.toggle("ok", text === "直播");
@@ -197,6 +244,12 @@ class SharePlayer {
     this.wd = null;
     this.buf = [];
     try { this.video.pause(); } catch (e) { /* ignore */ }
+  }
+
+  destroy() {
+    this.stopped = true;
+    this.stop();
+    try { this.video.removeAttribute("src"); this.video.load(); } catch (e) { /* ignore */ }
   }
 }
 
@@ -224,9 +277,10 @@ function indexOfFrom(buf, from, ...pat) {
   return -1;
 }
 
-function tile(lens, layout) {
+function tile(lens, i) {
   const wrap = document.createElement("div");
   wrap.className = "share-tile";
+  wrap.dataset.i = String(i);
   const v = document.createElement("video");
   v.autoplay = true;
   v.muted = muteState.all;
@@ -248,7 +302,7 @@ function tile(lens, layout) {
   exp.innerHTML = '<svg class="ic"><use href="#i-expand"/></svg>';
   exp.onclick = () => (wrap.requestFullscreen ? wrap.requestFullscreen() : null);
   wrap.appendChild(exp);
-  return { wrap, video: v, lens };
+  return { wrap, video: v, lens, state };
 }
 
 function escapeHTML(s) {
@@ -278,32 +332,116 @@ async function loadEvents(show) {
   $("shEvents").hidden = !(data.events || []).length;
 }
 
-let players = [];
+// ensurePlayer starts a stream that is currently on screen. Carousel keeps at
+// most two (the visible one and the one about to be shown); a 16-lens board with
+// every stream live would mean 16 encoders on the box.
+function ensurePlayer(lens) {
+  if (!lens) return null;
+  let p = players.get(lens.id);
+  if (p && !p.stopped) return p;
+  const t = tiles.find((x) => x.lens.id === lens.id);
+  if (!t) return null;
+  p = new SharePlayer(t.video, lens.id);
+  players.set(lens.id, p);
+  p.start();
+  return p;
+}
+
+function dropPlayer(lensID) {
+  const p = players.get(lensID);
+  if (!p) return;
+  p.destroy();
+  players.delete(lensID);
+}
+
+function wantedLenses() {
+  if (mode === "carousel") {
+    const n = cfg.lenses.length;
+    const a = cfg.lenses[active % n];
+    const b = cfg.lenses[(active + 1) % n];
+    return [a, b].filter(Boolean);
+  }
+  return cfg.lenses;
+}
+
+function syncPlayers() {
+  const want = new Set(wantedLenses().map((l) => l.id));
+  for (const l of cfg.lenses) {
+    if (want.has(l.id)) ensurePlayer(l);
+    else dropPlayer(l.id);
+  }
+}
+
+function applyMode(next, { remember = true } = {}) {
+  mode = next === "carousel" || next === "wall" ? next : "grid";
+  if (remember) localStorage.setItem("kanjia_share_mode", mode);
+  const n = cfg ? cfg.lenses.length : 0;
+  grid.className = "share-grid" + (mode === "wall" ? " wall" : mode === "carousel" ? " carousel" : n === 1 ? " n1" : "");
+  document.body.dataset.mode = mode;
+  tiles.forEach((t, i) => t.wrap.classList.toggle("on", mode !== "carousel" || i === active));
+  if (mode === "carousel") {
+    if (!carousel) {
+      carousel = createCarousel({
+        count: n,
+        sec,
+        onChange: (i) => {
+          active = i;
+          tiles.forEach((t, k) => t.wrap.classList.toggle("on", k === i));
+          renderDots(dotsEl, n, i, (k) => carousel.jump(k));
+          syncPlayers();
+        },
+      });
+    }
+    carousel.setSec(sec);
+    renderDots(dotsEl, n, active, (k) => carousel.jump(k));
+    carousel.start();
+  } else {
+    if (carousel) { carousel.stop(); carousel = null; }
+    if (dotsEl) dotsEl.innerHTML = "";
+  }
+  syncPlayers();
+  $("shMode").querySelectorAll("[data-m]").forEach((b) => b.classList.toggle("on", b.dataset.m === mode));
+  $("shSec").value = String(sec);
+}
 
 async function boot() {
+  boots++;
   clockEl.textContent = fmtClock(Date.now());
   setInterval(() => { clockEl.textContent = fmtClock(Date.now()); }, 1000);
   try {
-    const cfg = await loadConfig();
+    cfg = await loadConfig();
     document.title = cfg.name + " · kanjia";
     $("shName").textContent = cfg.name;
-    grid.className = "share-grid" + (cfg.lenses.length === 1 ? " n1" : "");
     grid.innerHTML = "";
-    players = cfg.lenses.map((l) => {
-      const t = tile(l, cfg.layout);
+    tiles = cfg.lenses.map((l, i) => {
+      const t = tile(l, i);
       grid.appendChild(t.wrap);
-      const p = new SharePlayer(t.video, l.id);
-      p.start();
-      return p;
+      return t;
     });
+    active = 0;
+    applyMode(mode || cfg.layout || "grid", { remember: false });
     liveBadge.textContent = "在线";
     liveBadge.className = "badge ok";
-    window.__share = { players, mime: MIME };
+    window.__share = {
+      get players() { return players; },
+      mime: MIME,
+      get mode() { return mode; },
+      setMode: applyMode,
+      get boots() { return boots; },
+      get activeCount() { return [...players.values()].filter((p) => p.running).length; },
+      get tiles() { return tiles.length; },
+    };
     await loadEvents(cfg.show_events);
     setInterval(() => loadEvents(cfg.show_events), 20000);
-    // A tab that was in the background for a long time keeps dead streams.
+    // Coming back to the tab must not reload the page: the streams are still
+    // connected, so just re-check them and jump to the live edge.
     document.addEventListener("visibilitychange", () => {
-      if (!document.hidden) location.reload();
+      if (document.hidden) return;
+      for (const p of players.values()) p.resumeAfterHide();
+    });
+    window.addEventListener("pagehide", () => {
+      for (const p of players.values()) p.destroy();
+      players.clear();
     });
   } catch (e) {
     grid.innerHTML = `<div class="share-error"><svg class="ic lg"><use href="#i-alert"/></svg><p>${escapeHTML(e.message || "看板不可用")}</p></div>`;
@@ -315,12 +453,32 @@ async function boot() {
 $("shMute").onclick = () => {
   muteState.all = !muteState.all;
   $("shMute").textContent = muteState.all ? "全部静音" : "取消静音";
-  for (const p of players) p.video.muted = muteState.all;
+  for (const t of tiles) t.video.muted = muteState.all;
+};
+$("shMode").onclick = (e) => {
+  const b = e.target.closest("button[data-m]");
+  if (b) applyMode(b.dataset.m);
+};
+$("shSec").onchange = (e) => {
+  sec = clampSec(e.target.value);
+  localStorage.setItem("kanjia_share_sec", String(sec));
+  if (carousel) carousel.setSec(sec);
 };
 $("shFull").onclick = () => {
-  const el = document.documentElement;
-  if (document.fullscreenElement) document.exitFullscreen();
-  else el.requestFullscreen && el.requestFullscreen();
+  const el = document.querySelector(".share-shell");
+  if (document.fullscreenElement) {
+    document.exitFullscreen().catch(() => {});
+  } else if (el && el.requestFullscreen) {
+    el.requestFullscreen().catch(() => document.body.classList.add("monitor"));
+  }
 };
+document.addEventListener("fullscreenchange", () => {
+  document.body.classList.toggle("monitor", !!document.fullscreenElement);
+});
+document.addEventListener("keydown", (e) => {
+  if (!carousel) return;
+  if (e.key === "ArrowRight") carousel.next();
+  if (e.key === "ArrowLeft") carousel.prev();
+});
 
 boot();

@@ -109,6 +109,18 @@ async function main() {
   }
   check("logged in", !!loggedIn);
 
+  // The away panel only exists when a camera is registered but has no LAN
+  // address. That camera was removed from this account, so skip instead of
+  // reporting six failures that describe the environment, not the code.
+  const hasAway = await evalJs(`fetch('/api/cameras', { headers: { Authorization: 'Bearer ' + localStorage.getItem('kanjia_token') } })
+    .then((r) => r.json())
+    .then((d) => (d.cameras || []).some((c) => c.source !== 'rtsp' && !c.host))
+    .catch(() => false)`);
+  if (!hasAway) {
+    console.log("SKIP no remote camera on this account: the away panel cannot be exercised");
+    process.exit(0);
+  }
+
   // --- live page -----------------------------------------------------------
   // Click, look, click again: boot() may still be fetching cameras when the
   // first click lands, and a view rendered without data paints nothing.

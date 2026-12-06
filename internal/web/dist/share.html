@@ -19,6 +19,17 @@
     </div>
     <div class="share-meta">
       <span id="shClock" class="num">--:--:--</span>
+      <div class="seg" id="shMode" role="group" aria-label="看板布局">
+        <button data-m="grid" type="button">宫格</button>
+        <button data-m="wall" type="button">四宫格</button>
+        <button data-m="carousel" type="button">轮播</button>
+      </div>
+      <select id="shSec" class="sel-sm" title="轮播每路停留秒数">
+        <option value="8">8 秒</option>
+        <option value="12">12 秒</option>
+        <option value="20">20 秒</option>
+        <option value="30">30 秒</option>
+      </select>
       <button class="btn sm ghost" id="shMute" type="button">全部静音</button>
       <button class="btn sm ghost" id="shFull" type="button">全屏</button>
     </div>
@@ -27,6 +38,7 @@
   <main id="shGrid" class="share-grid" aria-live="polite">
     <div class="share-loading">正在加载看板…</div>
   </main>
+  <div class="share-dots" id="shDots"></div>
 
   <section class="share-events" id="shEvents" hidden>
     <h2>最近事件</h2>
