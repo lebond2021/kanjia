@@ -42,6 +42,28 @@ class TileView(context: Context) : FrameLayout(context) {
 
     private var listening: Player.Listener? = null
 
+    // A tile that never reaches STATE_READY is stuck, not slow: the server only
+    // waits six seconds for a keyframe. Watch it and hand it to the retry loop.
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var watch: Runnable? = null
+
+    private fun armWatch() {
+        disarmWatch()
+        val r = Runnable {
+            if (player?.playbackState != Player.STATE_READY) {
+                setState("重连中…", R.color.bad)
+                onPlaybackError?.invoke(this)
+            }
+        }
+        watch = r
+        handler.postDelayed(r, 15_000)
+    }
+
+    private fun disarmWatch() {
+        watch?.let { handler.removeCallbacks(it) }
+        watch = null
+    }
+
     init {
         setBackgroundColor(context.getColor(R.color.tile))
         outlineProvider = null
@@ -85,7 +107,13 @@ class TileView(context: Context) : FrameLayout(context) {
         )
 
         isFocusable = true
+        // Touch input puts the window in touch mode, where plain focusable views
+        // cannot hold focus. A TV remote and a finger should both work.
+        isFocusableInTouchMode = true
         isClickable = true
+        // The tile is the focus stop, not the PlayerView inside it.
+        descendantFocusability = FOCUS_BLOCK_DESCENDANTS
+        playerView.isFocusable = false
         setOnClickListener { onExpand?.invoke(this) }
         onFocusChangeListener = OnFocusChangeListener { _, has ->
             background = GradientDrawable().apply {
@@ -116,7 +144,6 @@ class TileView(context: Context) : FrameLayout(context) {
         stop()
         idle.visibility = View.GONE
         setState("连接中…", R.color.warn)
-
         val headers = mapOf("Authorization" to "Bearer $token")
         val source = DefaultHttpDataSource.Factory()
             .setDefaultRequestProperties(headers)
@@ -136,6 +163,7 @@ class TileView(context: Context) : FrameLayout(context) {
             override fun onPlaybackStateChanged(state: Int) {
                 when (state) {
                     Player.STATE_READY -> {
+                        disarmWatch()
                         setState("直播", R.color.ok)
                         onReady?.invoke(this@TileView)
                     }
@@ -154,6 +182,7 @@ class TileView(context: Context) : FrameLayout(context) {
         playerView.player = p
         player = p
         p.prepare()
+        armWatch()
     }
 
     fun setMuted(muted: Boolean) {
@@ -161,6 +190,7 @@ class TileView(context: Context) : FrameLayout(context) {
     }
 
     fun stop() {
+        disarmWatch()
         player?.let { p ->
             listening?.let { p.removeListener(it) }
             p.stop()

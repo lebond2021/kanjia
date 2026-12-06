@@ -72,6 +72,32 @@ class BoardActivity : Activity() {
         if (bound.isNotEmpty()) bound.forEachIndexed { i, lens -> tiles.getOrNull(i)?.let { start(it, lens) } }
     }
 
+    // On a TV the window hands focus to the first focusable view it finds, which
+    // is the toolbar button. Take it back once, then leave it to the user.
+    private var focusSeeded = false
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus && !focusSeeded && bound.isNotEmpty()) {
+            focusSeeded = true
+            tiles.first().requestFocus()
+        }
+    }
+
+    // Touch mode leaves nothing focused; the first D-pad press should land on a
+    // tile, not on whichever toolbar button the framework picked first.
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (event.action == KeyEvent.ACTION_DOWN && currentFocus == null && bound.isNotEmpty()) {
+            when (event.keyCode) {
+                KeyEvent.KEYCODE_DPAD_UP, KeyEvent.KEYCODE_DPAD_DOWN,
+                KeyEvent.KEYCODE_DPAD_LEFT, KeyEvent.KEYCODE_DPAD_RIGHT,
+                KeyEvent.KEYCODE_DPAD_CENTER, KeyEvent.KEYCODE_ENTER ->
+                    tiles.first().requestFocus()
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
     override fun onStop() {
         if (!isFinishing) {
             handler.removeCallbacksAndMessages(null)
@@ -128,7 +154,7 @@ class BoardActivity : Activity() {
             val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
             for (c in 0 until 2) {
                 val cell = FrameLayout(this).apply {
-                    layoutParams = LinearLayout.LayoutParams(0, 0, 1f).apply {
+                    layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.MATCH_PARENT, 1f).apply {
                         setMargins(dp(4), dp(4), dp(4), dp(4))
                     }
                 }
@@ -232,7 +258,7 @@ class BoardActivity : Activity() {
                 start(tile, lens)
             }
         }
-        if (bound.isNotEmpty()) tiles.first().requestFocus()
+        if (bound.isNotEmpty()) grid.postDelayed({ tiles.first().requestFocus() }, 300)
     }
 
     private fun start(tile: TileView, lens: Lens) {
