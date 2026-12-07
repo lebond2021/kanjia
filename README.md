@@ -327,15 +327,16 @@ storage:
 | 回放页 720p 转码 | 有 | 转码时音轨转成 AAC 64 kbps |
 | 实时页（`/api/live`，MSE） | 有 | 第二路管道喂 Ogg/Opus，转成 AAC 后进 fMP4；页面默认静音，点「全部有声」 |
 | HLS（两档） | 有 | 同上，`-c:a aac -b:a 64k`；直通档和 720p 档都带 |
-| WebRTC（`/api/webrtc`） | **暂时没有** | 这一路直接转发 RTP，接音轨要另做一版（v0.27.2） |
+| WebRTC（`/api/webrtc`） | 有 | 第二路 `opus` 轨直通，不转码；页面默认静音，点「全部有声」 |
 
 - 实时页和 HLS 的音频是**第二路输入**：ffmpeg 从 `pipe:0` 读视频、从 `pipe:3` 读一个 Ogg/Opus 流（`-f ogg -i pipe:3`），输出时再映射成 AAC。没有声音的镜头（关掉开关、或摄像头没麦克风）走原来的纯视频参数。
 - 实时页有没有音轨由**服务端**说了算：`/api/live` 在决定完有没有声音之后才发响应头（`X-Live-Audio: 1|0`），播放器先 `fetch` 拿到它再建 SourceBuffer。没有麦克风的镜头回 `0`，页面就只声明视频编解码——否则第一次 `appendBuffer` 会被浏览器拒绝，白白重连一次。
+- WebRTC 那条音轨是**摄像头原来的 Opus**，不经过 ffmpeg：服务端把同一份包 `WriteSample` 到第二条 `TrackLocalStaticSample`（`opus/48000`），浏览器直接解。所以它的延迟和画面一样低，也没有转码开销。
 - Ogg 每页的 granule 必须**跟到达时间走**，不能固定按 20 ms 记。摄像头的包会丢，按 20 ms 记会让音频时间轴比视频慢一半，`-c copy` 档的 HLS 复用器就会一直等音频，一个分片都不切。
 - 音频包**不会**开新段、也不会让段轮转：文件从哪开始、到哪结束，只由视频关键帧决定。没有段在写的时候到达的音频包直接丢掉（`recorders[].audio_dropped` 会涨）。
 - 关掉开关不会改已经录好的文件，也不会删掉旧段里的音轨。
 - 老段（v0.27 之前录的）没有音轨，播放时就是静音——不是坏了。
-- `/api/rtsp` 与 WebRTC 仍然只转发视频。
+- `/api/rtsp` 仍然只转发视频。
 
 查看一个段有没有声音：
 
@@ -380,10 +381,11 @@ curl -X POST http://HOST:8600/api/maintenance/archive \
 
 ## WebRTC 低延迟
 
-实时页每一格的「低延迟」按钮把这一路从 fMP4（MSE）换成 WebRTC：延迟从 1–2 秒降到 0.3 秒上下，代价是只在局域网内有效、且只传视频。
+实时页每一格的「低延迟」按钮把这一路从 fMP4（MSE）换成 WebRTC：延迟从 1–2 秒降到 0.3 秒上下，代价是只在局域网内有效。
 
 - 接口是 WHEP 风格：`POST /api/webrtc/{lens}`，请求体是浏览器生成的 SDP offer（裸 SDP 或 `{"sdp":"…"}`），响应是 `application/sdp` 的 answer。
 - H.264 摄像头**原样直通**（`-c copy`），不转码也不缩放；HEVC 摄像头转成 720p H.264（main profile、`-bf 0`）。一路 HEVC 观看者大约多花 20% 的一颗核心。
+- 声音走第二条 `TrackLocalStaticSample`，编解码是 `opus/48000`——就是摄像头原来的包，不转码。**offer 里必须有 `m=audio`**（页面用 `pc.addTransceiver("audio", {direction:"recvonly"})` 加），否则 answer 没地方挂音轨；服务端关掉声音时把那条 transceiver `Stop()`，answer 里就是 `a=inactive`。
 - 没有 STUN/TURN，只用 host candidate：家用 LAN 或 VPN 够用，跨公网需要自己补 TURN。
 - 只保持一路：点另一格的「低延迟」会关掉上一个会话；`GET /api/webrtc/viewers` 返回当前在线的观看者。`/metrics` 里对应 `kanjia_webrtc_viewers{lens}`。
 - WebRTC 连不上会自动回落到 MSE 播放，画面不会停在黑屏。

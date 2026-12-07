@@ -229,9 +229,20 @@ export function render(root, query = {}) {
     try {
       pc = new RTCPeerConnection({ iceServers: [] });
       rtcPC = pc;
+      // Kept on window so a diagnostic (or the UI test) can read getStats:
+      // whether sound really arrives is only visible in inbound-rtp counters.
+      window.__kanjiaRTC = pc;
       pc.addTransceiver("video", { direction: "recvonly" });
+      // The server sends a second Opus track. Asking for it here is what puts
+      // an audio m-line in the offer; without it the answer has nowhere to put
+      // the sound. Lenses without a microphone simply never send packets.
+      pc.addTransceiver("audio", { direction: "recvonly" });
+      const remote = new MediaStream();
       pc.ontrack = (e) => {
-        video.srcObject = e.streams[0] || new MediaStream([e.track]);
+        // Two tracks arrive on two different streams; keep one MediaStream and
+        // add to it, or the second track would replace the picture.
+        remote.addTrack(e.track);
+        video.srcObject = remote;
         video.play().catch(() => {});
       };
       pc.onconnectionstatechange = () => {

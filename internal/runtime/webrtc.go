@@ -16,6 +16,7 @@ func (r *Runtime) webRTC() *whep.Sessions {
 		r.wrtc = whep.New(whep.Config{
 			Logger: r.log,
 			FFmpeg: r.cfg.FFmpegPath(),
+			Audio:  r.cfg.Storage.Audio,
 			TranscodeArgs: func(height int) []string {
 				// WebRTC needs a profile browsers accept. "main" is the safe
 				// middle ground: high profile is not supported everywhere in
@@ -82,7 +83,19 @@ func (l lensFrames) Frames(ctx context.Context) (<-chan media.Frame, func(), err
 				if !ok {
 					return
 				}
-				if ev.Frame.Audio || ev.Reset || len(ev.Frame.Data) == 0 {
+				if ev.Reset || len(ev.Frame.Data) == 0 {
+					continue
+				}
+				if ev.Frame.Audio {
+					// Sound only joins once there is a picture to sync to, and
+					// never applies backpressure: a stalled viewer costs a
+					// packet, not the video.
+					if started {
+						select {
+						case out <- ev.Frame:
+						default:
+						}
+					}
 					continue
 				}
 				if !started {

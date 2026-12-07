@@ -1215,3 +1215,40 @@ HTTP 层在这个回调里设 `X-Live-Audio: 1|0` 并 flush 响应头。播放�
 验收：`_ui_keepalive.js` 10/10（`requests 3 -> 3`）、`_ui_live_audio.js` 4/4（
 `audioBytes 9218 -> 33071`）、`_ui_monitor.js` 16/16、`_share_modes.js` 16/16、
 `_ui_webrtc.js` 9/9；`runs/ui_live_flow.js` 三路各一条请求，没有多余重连。
+
+## WebRTC 的声音：直通，但要先谈成一条轨（v0.27.3，2026-12-07）
+
+实时页和 HLS 的声音要过 ffmpeg（Ogg 进、AAC 出），因为 MSE 只吃 fMP4 里的 AAC。
+WebRTC 不需要这一层：浏览器本来就支持 Opus，摄像头发出来的就是 Opus 20 ms 包，
+中间再转一次只是白花 CPU。所以这一版是把同一份包写进第二条 RTP 轨。
+
+实现是 pion 的 `TrackLocalStaticSample`，`MimeTypeOpus`、48 kHz，`WriteSample` 时
+用 `audioGap(lastPTS, pts)` 算时长（5 ms 到 200 ms 之间，越界按 20 ms）。
+和 Ogg 那条 granule 规则是同一个道理：**时长要跟到达时间走**，不能写死 20 ms——
+摄像头会丢包，写死会让音频比视频慢。
+
+两处坑，都是 SDP 层面的：
+
+1. `RTPCodecCapability` 里**不能写 `Channels: 1`**。浏览器的 offer 是 `opus/48000/2`，
+   pion 按「远端不支持」处理，`SetRemoteDescription` 直接报
+   `whep: set answer: unable to start track, codec is not supported by remote`。
+   不写就是默认值，反而能对上。
+2. **offer 里必须有 `m=audio`**。页面原来只加视频 transceiver，answer 就没有地方放音轨，
+   服务端 `AddTrack` 出来的第二条轨会被当成新增 m-line，协商不成。
+   现在页面先 `pc.addTransceiver("audio", {direction:"recvonly"})`。
+   关掉声音时服务端把那条 transceiver `Stop()`，answer 里写 `a=inactive`，
+   而不是挂一条永不发包的轨——后者会让浏览器一直等一个永远不来的 RTP 流。
+
+还有一条验证上的教训：`webkitAudioDecodedByteCount` 对 `srcObject`（MediaStream）来源
+**恒为 0**，它只对 `src`（MSE/渐进式）有效。拿它判断 WebRTC 有没有声音，会得出
+「一条音轨谈成了但没声音」的错误结论。正确的是 `pc.getStats()` 里的 `inbound-rtp`：
+`kind === "audio"` 那条的 `packetsReceived` / `totalSamplesReceived`。
+实测 `packets=122 samples=226080 bytes=7547`，226080 / 48000 约 4.7 秒，对得上。
+为此页面把 PeerConnection 挂到 `window.__kanjiaRTC`，测试直接读它。
+
+一个已知的边界：摄像头没有麦克风时（`14e50f073c83a0d2#2` 就是），服务端仍然协商这条轨，
+但一个包都不会写。浏览器那边表现为一条静音轨——不会报错，也不会有声音。
+这是有意的：协商时还不知道有没有帧，等知道了再改 SDP 已经晚了。
+
+没做的：RTSP 源的音轨（`rtspsource.go` 仍只解视频，AAC/PCMA 要另接一路解码），
+以及 TURN（跨公网仍然只能回落 MSE）。

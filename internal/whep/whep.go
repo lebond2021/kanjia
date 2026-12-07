@@ -34,6 +34,10 @@ type Config struct {
 	// TranscodeArgs returns the H.264 encoder arguments for a target height.
 	// Raw H.264 sources are copied instead of re-encoded.
 	TranscodeArgs func(height int) []string
+	// Audio publishes a second Opus track fed straight from the camera. The
+	// track is negotiated even for lenses without a microphone; it simply stays
+	// silent, because whether a lens has sound is only known after frames flow.
+	Audio bool
 }
 
 // Sessions tracks live peer connections.
@@ -103,6 +107,28 @@ func (s *Sessions) Answer(ctx context.Context, lens string, height int, src Fram
 		return "", fmt.Errorf("whep: add track: %w", err)
 	}
 
+	// The camera already speaks Opus at 48 kHz mono, which is exactly what
+	// WebRTC carries: the packets go on the wire untouched, no decoder and no
+	// second ffmpeg in the path.
+	var audioTrack *webrtc.TrackLocalStaticSample
+	if s.cfg.Audio {
+		audioTrack, err = webrtc.NewTrackLocalStaticSample(webrtc.RTPCodecCapability{
+			MimeType:  webrtc.MimeTypeOpus,
+			ClockRate: 48000,
+			// No Channels here: browsers offer opus/48000/2 and pion matches
+			// the capability against the offer. The camera's packets are mono
+			// and stay mono; the count lives in the Opus stream, not the m-line.
+		}, "audio", "kanjia-audio-"+lens)
+		if err != nil {
+			_ = pc.Close()
+			return "", fmt.Errorf("whep: new audio track: %w", err)
+		}
+		if _, err := pc.AddTrack(audioTrack); err != nil {
+			_ = pc.Close()
+			return "", fmt.Errorf("whep: add audio track: %w", err)
+		}
+	}
+
 	// The session outlives the HTTP request: once the answer is written the
 	// request context is cancelled, and inheriting it would tear the stream down
 	// a few milliseconds later.
@@ -131,6 +157,15 @@ func (s *Sessions) Answer(ctx context.Context, lens string, height int, src Fram
 		_ = pc.Close()
 		return "", fmt.Errorf("whep: set offer: %w", err)
 	}
+	if audioTrack == nil {
+		// Sound is switched off server-side: reject the offer's audio m-line
+		// instead of advertising a track that will never carry a packet.
+		for _, tr := range pc.GetTransceivers() {
+			if tr.Kind() == webrtc.RTPCodecTypeAudio {
+				_ = tr.Stop()
+			}
+		}
+	}
 	answer, err := pc.CreateAnswer(nil)
 	if err != nil {
 		_ = pc.Close()
@@ -158,11 +193,26 @@ func (s *Sessions) Answer(ctx context.Context, lens string, height int, src Fram
 	s.track(lens)
 	go func() {
 		defer stop("upstream ended")
-		if err := s.pump(sessCtx, lens, height, src, track); err != nil && !errors.Is(err, context.Canceled) {
+		if err := s.pump(sessCtx, lens, height, src, track, audioTrack); err != nil && !errors.Is(err, context.Canceled) {
 			s.cfg.Logger.Warn("whep: pump stopped", "lens", lens, "err", err)
 		}
 	}()
 	return local.SDP, nil
+}
+
+// audioGap turns the gap between two camera packets into the duration WebRTC
+// stamps on the sample. A dropped packet has to stretch the next one, otherwise
+// the receiver's playout clock falls behind wall time and never catches up.
+func audioGap(lastPTS, pts int64) time.Duration {
+	const def = 20 * time.Millisecond
+	if lastPTS <= 0 || pts <= lastPTS {
+		return def
+	}
+	d := time.Duration(pts-lastPTS) * time.Microsecond
+	if d < 5*time.Millisecond || d > 200*time.Millisecond {
+		return def
+	}
+	return d
 }
 
 func (s *Sessions) track(lens string) {
@@ -185,7 +235,7 @@ func (s *Sessions) untrack(lens string) {
 // feeding the track one access unit per sample. Sharing one ffmpeg across
 // viewers would need its own refcount and failure handling; a single viewer is
 // the common case and this keeps the failure modes local.
-func (s *Sessions) pump(ctx context.Context, lens string, height int, src FrameSource, track *webrtc.TrackLocalStaticSample) error {
+func (s *Sessions) pump(ctx context.Context, lens string, height int, src FrameSource, track, audioTrack *webrtc.TrackLocalStaticSample) error {
 	frames, closeSrc, err := src.Frames(ctx)
 	if err != nil {
 		return err
@@ -193,17 +243,26 @@ func (s *Sessions) pump(ctx context.Context, lens string, height int, src FrameS
 	defer closeSrc()
 
 	var first kmedia.Frame
-	select {
-	case <-ctx.Done():
-		return ctx.Err()
-	case f, ok := <-frames:
-		if !ok {
-			return errors.New("whep: upstream closed before the first frame")
+wait:
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case f, ok := <-frames:
+			if !ok {
+				return errors.New("whep: upstream closed before the first frame")
+			}
+			if f.Audio {
+				// Sound before the first picture would only be a burst of
+				// packets the receiver has nothing to sync to.
+				continue
+			}
+			if !f.Keyframe {
+				return errors.New("whep: upstream did not start on a keyframe")
+			}
+			first = f
+			break wait
 		}
-		if !f.Keyframe {
-			return errors.New("whep: upstream did not start on a keyframe")
-		}
-		first = f
 	}
 
 	srcCodec := "hevc"
@@ -247,6 +306,13 @@ func (s *Sessions) pump(ctx context.Context, lens string, height int, src FrameS
 
 	feedErr := make(chan error, 1)
 	go func() {
+		var lastPTS int64
+		var audioN int
+		defer func() {
+			if audioN > 0 || audioTrack != nil {
+				s.cfg.Logger.Debug("whep: audio samples", "lens", lens, "n", audioN)
+			}
+		}()
 		for {
 			select {
 			case <-ctx.Done():
@@ -255,6 +321,26 @@ func (s *Sessions) pump(ctx context.Context, lens string, height int, src FrameS
 				if !ok {
 					feedErr <- nil
 					return
+				}
+				if f.Audio {
+					// The camera's Opus packets are already what WebRTC wants;
+					// only the sample clock is ours to keep.
+					if audioTrack != nil && f.ACodec == kmedia.AudioOpus {
+						dur := audioGap(lastPTS, f.PTS)
+						lastPTS = f.PTS
+						if werr := audioTrack.WriteSample(media.Sample{Data: f.Data, Duration: dur}); werr != nil {
+							if errors.Is(werr, io.ErrClosedPipe) {
+								return
+							}
+							feedErr <- werr
+							return
+						}
+						audioN++
+						if audioN%500 == 0 {
+							s.cfg.Logger.Debug("whep: audio samples", "lens", lens, "n", audioN, "len", len(f.Data))
+						}
+					}
+					continue
 				}
 				if _, err := stdin.Write(f.Data); err != nil {
 					feedErr <- err

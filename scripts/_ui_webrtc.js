@@ -62,8 +62,13 @@ async function main() {
       pending.set(n, { res, rej });
       ws.send(JSON.stringify({ id: n, method, params }));
     });
-    const evalJS = async (expression) => {
-      const out = await send("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    const evalJS = async (expression, userGesture = false) => {
+      const out = await send("Runtime.evaluate", {
+        expression,
+        awaitPromise: true,
+        returnByValue: true,
+        userGesture,
+      });
       if (out.exceptionDetails) throw new Error(out.exceptionDetails.text + " " + JSON.stringify(out.exceptionDetails.exception || {}));
       return out.result && out.result.value;
     };
@@ -110,6 +115,55 @@ async function main() {
 
     const hasStream = await evalJS(`!!document.querySelector('.tile video').srcObject`);
     check("element plays a MediaStream", hasStream);
+
+    // Sound: the server sends a second Opus track. webkitAudioDecodedByteCount
+    // is not maintained for MediaStream playback, so ask WebRTC itself: an
+    // inbound-rtp entry with samples means Opus really arrived and decoded.
+    const readAudio = async () => evalJS(`(async () => {
+      const v = document.querySelector(".tile video");
+      const s = v.srcObject;
+      const pc = window.__kanjiaRTC;
+      let packets = 0, samples = 0, bytes = 0;
+      if (pc) {
+        const stats = await pc.getStats();
+        stats.forEach((r) => {
+          if (r.type === "inbound-rtp" && r.kind === "audio") {
+            packets = r.packetsReceived || 0;
+            samples = r.totalSamplesReceived || 0;
+            bytes = r.bytesReceived || 0;
+          }
+        });
+      }
+      return { tracks: s ? s.getAudioTracks().length : 0, packets, samples, bytes, muted: v.muted };
+    })()`, true);
+    let audioTracks = 0;
+    let audioBytesMuted = 0;
+    let audioSamples = 0;
+    let audioPackets = 0;
+    for (let i = 0; i < 10; i++) {
+      const st = await readAudio();
+      audioTracks = st.tracks;
+      audioBytesMuted = st.bytes;
+      audioSamples = st.samples;
+      audioPackets = st.packets;
+      if (st.samples > 0) break;
+      await sleep(1000);
+    }
+    await evalJS(`document.querySelector(".tile video").muted = false; "on"`);
+    for (let i = 0; i < 10; i++) {
+      const st = await readAudio();
+      audioTracks = st.tracks;
+      audioSamples = st.samples;
+      audioPackets = st.packets;
+      if (st.samples > 0) break;
+      await sleep(1000);
+    }
+    check("an audio track is negotiated", audioTracks === 1, `tracks=${audioTracks}`);
+    check(
+      "audio arrives over WebRTC",
+      audioSamples > 0,
+      `packets=${audioPackets} samples=${audioSamples} bytes=${audioBytesMuted}`,
+    );
     const badge = await evalJS(`document.querySelector('.tile [data-role="state"]').className`);
     check("state badge marks the tile live", /badge ok/.test(badge), badge);
 

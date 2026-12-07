@@ -41,14 +41,14 @@ v0.26.0 之后，时间轴下面有一条十二格的预览带（每格两小时
 
 代价：中。服务端按时间点抽帧拼图，前端加一条预览带。
 
-### 3. 没有声音 —— 录像、回放、实时已补（v0.27.0 / v0.27.1），WebRTC 待补（v0.27.3）
+### 3. 没有声音 —— 录像、回放、实时、WebRTC 都已补（v0.27.0 – v0.27.3）
 
 `internal/media/frame.go` 的 `Frame` 只有视频；`internal/source/rtspsource.go` 不解析音轨；
 `internal/runtime/runtime.go:359` 写死 `audio := false`。所以录像无声、直播无声、切片无声。
 
 v0.27.0 之后，录像段有第二条 Opus 轨，事件切片与回放（含 720p 转码）都有声；
-v0.27.1 之后，实时页与 HLS 也有声（第二路管道喂 Ogg/Opus，转 AAC）。
-还差 WebRTC 与 RTSP 源。
+v0.27.1 之后，实时页与 HLS 也有声（第二路管道喂 Ogg/Opus，转 AAC）；
+v0.27.3 之后，WebRTC 那条 Opus 轨也直通了。**还差 RTSP 源**（`rtspsource.go` 仍只解视频）。
 
 代价：中。RTSP 源要解第二路 track 并转 AAC，`internal/recorder` 的 fMP4 mux 要加音轨。
 米家源取决于 `libmiot_camera_lite` 是否暴露音频——如果不暴露，就明确标注「该来源无音频」，
@@ -121,12 +121,17 @@ ONVIF 只做了发现和取流。改分辨率、帧率、码率、OSD、NTP、�
 - `live.go` 的结束日志带 `reason`（`client`/`hub`/`ffmpeg`/`eof`）与 ffmpeg 的 stderr 尾巴，
   以后再遇到「谁先断的」不用猜。
 
-### v0.27.3 WebRTC 声音
+### v0.27.3 WebRTC 声音 —— 已完成（2026-12-07）
 
-- pion 上加第二条 `TrackLocalStaticSample`（`MimeTypeOpus`），把 `media.Frame` 里
-  `Audio` 的包直接 `WriteSample`；`lensFrames.Frames` 要放行音频，视频 pump 要跳过音频。
-- 浏览器的 `<video>` 接同一个 MediaStream 即可，不需要额外协商。
-- 做完这一版，「声音」那张表就没有「暂时没有」的格子了。
+- pion 上加第二条 `TrackLocalStaticSample`（`MimeTypeOpus`、48 kHz），把 `media.Frame` 里
+  `Audio` 的包直接 `WriteSample`；`lensFrames.Frames` 放行音频，视频 pump 跳过音频。
+- 两处容易踩的：`RTPCodecCapability` **不能写 `Channels: 1`**（浏览器 offer 是 `opus/48000/2`，
+  pion 会报 `codec is not supported by remote`）；**offer 里必须有 `m=audio`**，
+  页面用 `pc.addTransceiver("audio", {direction:"recvonly"})` 加，否则 answer 没地方挂音轨。
+- 关声音时把那条 transceiver `Stop()`，answer 里是 `a=inactive`，不是一条永不发包的轨。
+- 验证别看 `webkitAudioDecodedByteCount`——它对 `srcObject`（MediaStream）恒为 0。
+  要读 `pc.getStats()` 的 `inbound-rtp`：实测 `packets=122 samples=226080 bytes=7547`。
+- 做完这一版，「声音」那张表没有「暂时没有」的格子了。
 
 ### v0.28.0 管理面
 
