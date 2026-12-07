@@ -151,14 +151,25 @@ ONVIF 只做了发现和取流。改分辨率、帧率、码率、OSD、NTP、�
 - 页面：「运维」tab，两个页签。审计 5 列 + 三个筛选 + 关键词 + 加载更多；磁盘 7 列 + 健康徽标。
   重分配扇区 `0` 是有意义的答案，所以后端这两个字段不带 `omitempty`。
 
-### v0.28.1 摄像头参数页
+### v0.28.1 摄像头参数页 —— 取消（2026-12-07）
 
-- `internal/onvif/media.go`：GetProfiles / GetVideoEncoderConfiguration /
-  SetVideoEncoderConfiguration / GetOSD / SetOSD / GetNTP / SetNTP。
-- 相机对话框加「参数」页：分辨率、帧率、码率上限、GOP、OSD 名称与时间戳开关、NTP 服务器。
-- 小米相机走 MIoT spec RPC，和 ONVIF 是两套；先做 ONVIF，小米那边确认 spec 里有没有可写的
-  编码配置再定。
-- 验收只能靠 httptest 假设备 + 真机手动试；家里没有 ONVIF 设备，所以要写清「没验过」的部分。
+原本打算加 `internal/onvif/media.go`（GetProfiles / GetVideoEncoderConfiguration /
+SetVideoEncoderConfiguration / GetOSD / SetOSD / GetNTP / SetNTP），相机对话框加一页「参数」。
+
+取消的原因很实在：**家里两台相机都是米家云直连，没有 ONVIF 设备**. 没有可写的真机，
+这一页只能靠 httptest 假设备写测试，等于交付一个没验过的设置面板——写错了用户点一下就可能把
+相机配成黑屏，比没有这个功能更糟。等哪天有 ONVIF 相机了再捡起来。
+
+### v0.29.0 自适应码率 —— 已完成（2026-12-07）
+
+- 服务端：`HLSVariants` 三档（480/720/1080，预算 900/2000/4000 kbps），
+  `GET /hls/{lens}/master.m3u8` 把三档列成 `EXT-X-STREAM-INF`。master 里不放直通档
+  （HEVC 原画混进自适应阶梯，弱网时播放器还会去挑它）。
+- 网页：画质下拉加「自动（按网速）」。判据不是码率——直播管道只发摄像头产出的量，
+  用字节测带宽会一路降到最低——而是画面冻结 6 秒降档、稳定 30 秒试升、试升失败拉黑 10 分钟。
+- 安卓 1.2.0：设置里加「自动」，播 master，让 ExoPlayer 自己切。
+- 验收：`scripts/_ui_abr.js` 8/8（限速 700 kbit/s 时三路都降到 480，解除后爬回 720）；
+  安卓上服务端日志能看到同一路先 `h264-480` 再 `h264-1080`。
 
 ## 明确不做，或者缓做
 

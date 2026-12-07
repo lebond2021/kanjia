@@ -33,4 +33,12 @@ class UrlsTest {
             Urls.hls("nas:8600", lens, 0)
         )
     }
+
+    @Test
+    fun theLadderIsOneUrlThePlayerRanksForUs() {
+        assertEquals(
+            "http://nas:8600/hls/14e50f073c83a0d2%232/master.m3u8",
+            Urls.master("nas:8600/", "14e50f073c83a0d2#2")
+        )
+    }
 }

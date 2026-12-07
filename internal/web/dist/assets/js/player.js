@@ -18,15 +18,38 @@ export function supportsMSE() {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// The transcode ladder the server offers in /hls/<lens>/master.m3u8. The
+// numbers have to match runtime.HLSVariants or the player picks a rung it
+// cannot actually afford.
+const LADDER = [
+  { height: 1080, kbps: 4000 },
+  { height: 720, kbps: 2000 },
+  { height: 480, kbps: 900 },
+];
+
+function ladderIndex(height) {
+  let best = 1; // 720p
+  let gap = Infinity;
+  LADDER.forEach((v, i) => {
+    const d = Math.abs(v.height - (height || 720));
+    if (d < gap) { gap = d; best = i; }
+  });
+  return best;
+}
+
 // LivePlayer streams one lens. It prefers MediaSource (low latency, needs H.264),
 // falls back to a plain <video src> and finally to native HLS (Safari/iOS).
 export class LivePlayer {
   // codec: "h264" (default, server transcodes to 720p) or "hevc" (passthrough,
   // only useful when the GPU can decode 1440p and the link has headroom).
-  constructor(video, { lens, codec = "h264", preferH264, height = 720, onState = () => {} } = {}) {
+  constructor(video, { lens, codec = "h264", preferH264, height = 720, adaptive = false, onState = () => {}, onAdapt = () => {} } = {}) {
     this.video = video;
     this.lens = lens;
     this.height = height;
+    this.adaptive = adaptive;
+    this.autoIdx = ladderIndex(height);
+    if (adaptive) this.height = LADDER[this.autoIdx].height;
+    this.onAdapt = onAdapt;
     this.onState = onState;
     this.mode = "";
     this.stopped = false;
@@ -42,6 +65,13 @@ export class LivePlayer {
     this.frames = 0;
     this.lastProgress = Date.now();
     this.url = "";
+    // adaptation state: a stall counter, when the current rung went stable, and
+    // the rungs that already proved they cannot hold this link
+    this.stallWindows = 0;
+    this.stableSince = 0;
+    this.probeAt = 0;
+    this.banned = new Map();
+    this.adaptTimer = 0;
 
     const hevcOk = supportsHEVC(video);
     const wantH264 = codec === "h264" || preferH264 === true || !hevcOk;
@@ -56,6 +86,10 @@ export class LivePlayer {
   start() {
     this.stopped = false;
     clearTimeout(this.timer);
+    if (this.adaptive) {
+      clearInterval(this.adaptTimer);
+      this.adaptTimer = setInterval(() => this.adaptTick(), 2000);
+    }
     this.open();
   }
 
@@ -290,6 +324,67 @@ export class LivePlayer {
     else this.openHLS();
   }
 
+  // --- adaptive ladder ---------------------------------------------------
+  // A live pipe cannot be measured the way VOD segments can: the server only
+  // sends what the camera produces, so "bytes per second" never exceeds the
+  // rung you are already on. The two honest signals are stalls (go down) and a
+  // long stable stretch (try one rung up, and remember if that hurt).
+  adaptTick() {
+    if (this.stopped || !this.adaptive || !this.useMSE) return;
+    const now = Date.now();
+    const v = this.video;
+    const t = v.currentTime;
+    // A trickle of bytes still updates lastProgress, so the watchdog stays
+    // quiet while the picture is frozen. currentTime is the only thing that
+    // tells the truth about whether the rung is affordable.
+    const frozen = this.state === "live" && !v.paused && this.lastTime !== undefined && Math.abs(t - this.lastTime) < 0.05;
+    this.lastTime = t;
+    // Opening a stream takes 5-8 seconds here (the server waits for a keyframe),
+    // so a fresh rung gets a grace period before it is judged.
+    if (this.switchAt && now - this.switchAt < 12000) {
+      this.stallWindows = 0;
+      return;
+    }
+    if (frozen || this.state !== "live") this.stallWindows++;
+    else this.stallWindows = 0;
+
+    if (this.stallWindows >= 3) {
+      this.stallWindows = 0;
+      if (this.autoIdx < LADDER.length - 1) {
+        // a rung that failed right after we climbed to it is not worth retrying
+        if (this.probeAt && now - this.probeAt < 45000) {
+          this.banned.set(LADDER[this.autoIdx].height, now);
+          // only the rung we climbed into gets blamed; clearing the mark keeps
+          // the next step down from banning an innocent rung
+          this.probeAt = 0;
+        }
+        this.step(-1);
+      }
+      return;
+    }
+    if (this.state !== "live") return;
+    if (!this.stableSince) this.stableSince = now;
+    if (now - this.stableSince < 30000 || this.autoIdx === 0) return;
+    const next = LADDER[this.autoIdx - 1].height;
+    if (now - (this.banned.get(next) || 0) < 600000) return;
+    if (this.probeAt && now - this.probeAt < 120000) return;
+    this.probeAt = now;
+    this.step(1);
+  }
+
+  step(dir) {
+    const next = Math.min(LADDER.length - 1, Math.max(0, this.autoIdx + dir));
+    if (next === this.autoIdx) return;
+    this.autoIdx = next;
+    this.height = LADDER[next].height;
+    this.stallWindows = 0;
+    this.stableSince = 0;
+    this.lastTime = undefined;
+    this.switchAt = Date.now();
+    this.onAdapt(this.height);
+    this.restart();
+  }
+
   restart() {
     this.retry++;
     this.cleanupMSE();
@@ -321,6 +416,7 @@ export class LivePlayer {
     this.stopped = true;
     clearTimeout(this.timer);
     clearInterval(this.timer);
+    clearInterval(this.adaptTimer);
     this.stopInterval && this.stopInterval();
     this.cleanupMSE();
     try { this.video.removeAttribute("src"); this.video.load(); } catch {}
@@ -333,7 +429,7 @@ export class LivePlayer {
       const q = v.getVideoPlaybackQuality();
       fps = q.totalVideoFrames;
     }
-    return { bytes: this.bytes, fps, width: v.videoWidth, height: v.videoHeight };
+    return { bytes: this.bytes, fps, width: v.videoWidth, height: v.videoHeight, ladder: this.adaptive ? this.height : 0 };
   }
 }
 

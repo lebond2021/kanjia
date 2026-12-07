@@ -298,7 +298,12 @@ class BoardActivity : Activity() {
     }
 
     private fun start(tile: TileView, lens: Lens) {
-        val url = Urls.hls(server, lens.id, Prefs.height)
+        val url = when {
+            // negative height is the "auto" rung: hand the ladder to ExoPlayer
+            // and let it switch variants on measured bandwidth
+            Prefs.height < 0 -> Urls.master(server, lens.id)
+            else -> Urls.hls(server, lens.id, Prefs.height)
+        }
         tile.play(url, token, muted = true)
         applySound()
     }
@@ -378,9 +383,14 @@ class BoardActivity : Activity() {
     // ---- settings ---------------------------------------------------------
 
     private fun openSettings() {
-        val heights = intArrayOf(720, 1080, 0)
-        val labels = arrayOf("720p（默认，省流量）", "1080p", "原画直通（HEVC，需要设备支持）")
-        var pick = heights.indexOf(Prefs.height).let { if (it < 0) 0 else it }
+        val heights = intArrayOf(-1, 720, 1080, 0)
+        val labels = arrayOf(
+            "自动（按网速切换 480/720/1080）",
+            "720p（省流量）",
+            "1080p",
+            "原画直通（HEVC，需要设备支持）",
+        )
+        var pick = heights.indexOf(Prefs.height).let { if (it < 0) 1 else it }
 
         val box = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL

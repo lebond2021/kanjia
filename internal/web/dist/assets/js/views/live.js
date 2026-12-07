@@ -13,6 +13,9 @@ import { pool } from "../streams.js";
 import { createCarousel, renderDots, pauseOnHover } from "../carousel.js";
 
 export function render(root, query = {}) {
+  // debug handle: the pool owns the players, so tests and the console need a
+  // way to ask which rung each one settled on
+  window.__pool = pool;
   const lenses = lensList();
   if (!lenses.length) {
     root.innerHTML = `<div class="empty">还没有相机，先去「相机」页添加一台。</div>`;
@@ -53,6 +56,7 @@ export function render(root, query = {}) {
       <span class="grow"></span>
       <label class="toolbar-field"><span>画质</span>
         <select id="lvQuality">
+          <option value="auto">自动（按网速）</option>
           <option value="720">720p 转码（省流）</option>
           <option value="480">480p 转码</option>
           <option value="hevc">原画 HEVC 直通</option>
@@ -83,17 +87,21 @@ export function render(root, query = {}) {
   let quality = localStorage.getItem("kanjia_live_quality") || (cfgCodec === "hevc" ? "hevc" : String(cfgHeight));
   if (![...qualitySel.options].some((o) => o.value === quality)) quality = "720";
   qualitySel.value = quality;
-  codecBadge.textContent = quality === "hevc" ? "原画 HEVC" : quality + "p 转码";
+  const badgeText = () => (quality === "hevc" ? "原画 HEVC" : quality === "auto" ? "自动 · " + autoHeight + "p" : quality + "p 转码");
+  let autoHeight = 720;
+  codecBadge.textContent = badgeText();
 
-  const streamOpts = () => ({
-    codec: quality === "hevc" ? "hevc" : "h264",
-    height: quality === "hevc" ? 0 : Number(quality) || 720,
-  });
+  const streamOpts = () => {
+    if (quality === "hevc") return { codec: "hevc", height: 0 };
+    // adaptive starts on the 720 rung and walks the ladder from there
+    if (quality === "auto") return { codec: "h264", height: 720, adaptive: true };
+    return { codec: "h264", height: Number(quality) || 720 };
+  };
 
   qualitySel.onchange = () => {
     quality = qualitySel.value;
     localStorage.setItem("kanjia_live_quality", quality);
-    codecBadge.textContent = quality === "hevc" ? "原画 HEVC" : quality + "p 转码";
+    codecBadge.textContent = badgeText();
     // A different codec/height is a different stream: the pooled one cannot be
     // reused, so drop them and let the next mount open the new quality.
     for (const { entry } of entries.values()) pool.stopOne(entry.key);
@@ -310,6 +318,10 @@ export function render(root, query = {}) {
     const idle = node.querySelector('[data-role="idle"]');
     const entry = pool.acquire({ lens: l.id, ...streamOpts() });
     const onState = (state) => {
+      if (quality === "auto") {
+        autoHeight = (entry.player && entry.player.height) || autoHeight;
+        codecBadge.textContent = badgeText();
+      }
       if (state === "live") {
         stateBadge.className = "badge ok dot";
         stateBadge.textContent = "直播";

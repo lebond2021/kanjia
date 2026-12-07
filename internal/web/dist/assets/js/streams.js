@@ -20,7 +20,9 @@ keeper.style.cssText = "position:fixed;left:-9999px;top:0;width:1px;height:1px;o
 document.body.appendChild(keeper);
 
 function keyOf(opts) {
-  return `${opts.lens}|${opts.codec || "h264"}|${opts.height || 720}`;
+  // adaptive and fixed at the same height are different streams: the pooled
+  // player owns the rung, so they must not share an entry.
+  return `${opts.lens}|${opts.codec || "h264"}|${opts.height || 720}|${opts.adaptive ? "auto" : "fixed"}`;
 }
 
 class Pool {
@@ -86,6 +88,16 @@ class Pool {
       lens: opts.lens,
       codec: opts.codec || "h264",
       height: opts.height || 720,
+      adaptive: !!opts.adaptive,
+      onAdapt: (h) => {
+        entry.adapted = h;
+        // tiles repaint their badge from entry.player.height, so a rung change
+        // has to reach them the same way a state change does
+        for (const fn of entry.handlers) {
+          try { fn(entry.state, entry); } catch (err) { console.error(err); }
+        }
+        this.emit();
+      },
       onState: (state) => {
         entry.state = state;
         for (const fn of entry.handlers) {

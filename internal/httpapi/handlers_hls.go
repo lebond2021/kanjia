@@ -1,6 +1,8 @@
 package httpapi
 
 import (
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"strconv"
@@ -54,6 +56,46 @@ func hlsProfileFromPath(p string) (runtime.HLSProfile, error) {
 		return runtime.HLSProfile{}, errBadRequest("profile height must be 240..2160")
 	}
 	return runtime.HLSProfile{Codec: "h264", Height: h}, nil
+}
+
+// handleHLSMaster serves the ladder a player walks up and down by measured
+// bandwidth. Variant URIs are relative, and the profile lives in the path, so
+// every segment request inherits the rung it came from.
+//
+// CODECS names only the video codec: whether a lens has a microphone is not
+// known until its first session runs, and a wrong audio codec in a master
+// playlist is worse than a missing one — the variant playlist tells the truth.
+func (s *Server) handleHLSMaster(w http.ResponseWriter, r *http.Request) {
+	lens := r.PathValue("lens")
+	if lens == "" {
+		writeErr(w, errBadRequest("missing lens"))
+		return
+	}
+	var b strings.Builder
+	b.WriteString("#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n")
+	for _, v := range runtime.HLSVariants {
+		// video + 64k audio, plus 15% headroom: BANDWIDTH is a peak, not a mean.
+		bandwidth := (v.Kbps + 64) * 1150
+		average := (v.Kbps + 64) * 1000
+		fmt.Fprintf(&b, "#EXT-X-STREAM-INF:BANDWIDTH=%d,AVERAGE-BANDWIDTH=%d,RESOLUTION=%dx%d,CODECS=\"%s\"\nh264-%d/index.m3u8\n",
+			bandwidth, average, v.Width, v.Height, avcCodecFor(v.Height), v.Height)
+	}
+	w.Header().Set("Content-Type", "application/vnd.apple.mpegurl")
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = io.WriteString(w, b.String())
+}
+
+// avcCodecFor names the H.264 level libx264 lands on at a given height, so a
+// player can reject a rung this device cannot decode before downloading it.
+func avcCodecFor(h int) string {
+	switch {
+	case h <= 480:
+		return "avc1.4d401e" // main @ 3.0
+	case h <= 720:
+		return "avc1.4d401f" // main @ 3.1
+	default:
+		return "avc1.4d4028" // main @ 4.0
+	}
 }
 
 // handleHLSProfile serves /hls/{lens}/{profile}/{file}.

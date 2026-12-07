@@ -295,6 +295,35 @@ peek:
 	return s, nil
 }
 
+// HLSVariant is one rung of the transcode ladder: what the master playlist
+// advertises and what the encoder is allowed to spend.
+type HLSVariant struct {
+	Height int
+	Width  int
+	Kbps   int
+}
+
+// HLSVariants is the ladder players may switch between. Widths assume 16:9,
+// which every camera here is; the encoder only pins the height and lets the
+// source aspect decide the rest.
+var HLSVariants = []HLSVariant{
+	{Height: 480, Width: 854, Kbps: 900},
+	{Height: 720, Width: 1280, Kbps: 2000},
+	{Height: 1080, Width: 1920, Kbps: 4000},
+}
+
+// HLSVariantFor returns the ladder rung for a height, or the closest one below
+// it so a hand-written height still gets a sane bitrate.
+func HLSVariantFor(height int) HLSVariant {
+	best := HLSVariants[0]
+	for _, v := range HLSVariants {
+		if v.Height <= height {
+			best = v
+		}
+	}
+	return best
+}
+
 // hlsArgs builds the ffmpeg command line. Copying keeps the source untouched;
 // transcoding pins H.264 main at the requested height so a phone can decode
 // four tiles without touching its HEVC decoder.
@@ -312,13 +341,16 @@ func hlsArgs(p HLSProfile, codec media.Codec, dir string, segSec, listSize int, 
 		if h <= 0 {
 			h = 720
 		}
+		v := HLSVariantFor(h)
 		args = append(args,
 			"-vf", "scale=-2:"+itoa(int64(h)),
 			"-c:v", "libx264", "-preset", "veryfast", "-profile:v", "main",
 			"-pix_fmt", "yuv420p",
 			"-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
 			"-force_key_frames", "expr:gte(t,n_forced*2)",
-			"-b:v", "2000k", "-maxrate", "2500k", "-bufsize", "4000k",
+			"-b:v", itoa(int64(v.Kbps))+"k",
+			"-maxrate", itoa(int64(v.Kbps+v.Kbps/4))+"k",
+			"-bufsize", itoa(int64(v.Kbps*2))+"k",
 			"-tag:v", "avc1",
 		)
 	} else {

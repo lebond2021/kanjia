@@ -157,6 +157,7 @@ func New(d Deps) http.Handler {
 	// find it next to the list they already call.
 	mux.HandleFunc("GET /api/events/stream", s.requireAuth(s.handleEventStream))
 	mux.HandleFunc("GET /api/events/{id}", s.requireAuth(s.handleGetEvent))
+	mux.HandleFunc("GET /hls/{lens}/master.m3u8", s.requireAuth(s.handleHLSMaster))
 	mux.HandleFunc("GET /hls/{lens}/{file}", s.requireAuth(s.handleHLS))
 	mux.HandleFunc("GET /hls/{lens}/{profile}/{file}", s.requireAuth(s.handleHLSProfile))
 	mux.HandleFunc("POST /api/events/{id}/handled", s.requireAuth(s.handleEventHandled))

@@ -29,4 +29,12 @@ object Urls {
         val base = "${normalize(server)}/hls/${encodeSegment(lens)}"
         return if (height <= 0) "$base/index.m3u8" else "$base/h264-$height/index.m3u8"
     }
+
+    /**
+     * The ladder playlist. ExoPlayer reads the variants, measures bandwidth and
+     * switches on its own, which is why "auto" needs no code in the player.
+     * Only the server knows how many rungs exist.
+     */
+    fun master(server: String, lens: String): String =
+        "${normalize(server)}/hls/${encodeSegment(lens)}/master.m3u8"
 }
