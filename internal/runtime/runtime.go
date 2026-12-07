@@ -190,6 +190,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		Root:   r.cfg.Storage.RecordingsDir,
 		Target: time.Duration(r.cfg.Storage.SegmentSec) * time.Second,
 		Logger: r.log,
+		Audio:  r.cfg.Storage.Audio,
 		OnSegment: func(info recorder.SegmentInfo) {
 			r.persistSegment(info)
 		},
@@ -363,7 +364,7 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 	}
 
 	quality := uint8(3)
-	audio := false
+	audio := r.cfg.Storage.Audio
 	var lensIDs []string
 	detect := make(map[string]bool, len(lenses))
 	overrides := make(map[string]LensOverrides, len(lenses))
@@ -517,6 +518,10 @@ func (r *Runtime) consume(c *cameraRun) {
 			continue
 		}
 		r.rec.Write(ev.Frame)
+		if ev.Frame.Audio {
+			// The decoder in front of motion detection only understands video.
+			continue
+		}
 		if m := c.motions[ev.Frame.Lens]; m != nil {
 			m.ext.Write(ev.Frame.Data, ev.Frame.Keyframe)
 		}

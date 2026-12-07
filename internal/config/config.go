@@ -118,6 +118,10 @@ type Storage struct {
 	// ArchiveMove deletes the local copy after a verified archive, freeing the
 	// fast disk. Off by default: the archive is a second copy, not a migration.
 	ArchiveMove bool `yaml:"archive_move"`
+	// Audio asks the camera for its sound track and writes it into every
+	// segment as a second track. Off means video only, and the camera is not
+	// asked for audio at all.
+	Audio bool `yaml:"audio"`
 }
 
 // Motion controls the frame-differencing detector.
@@ -277,6 +281,7 @@ func Default() Config {
 			CacheLimitGB:    20,
 			MinFreeGB:       20,
 			ArchiveAfterDays: 0,
+			Audio:           true,
 		},
 		Motion: Motion{
 			Enabled: true,

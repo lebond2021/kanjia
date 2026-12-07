@@ -310,6 +310,40 @@ curl -X PATCH http://HOST:8600/api/lenses/14e50f073c83a0d2%231 \
 
 `record_mode` 传空串表示「跟随全局」。取值只有 `continuous` / `motion`，别的返回 400。
 
+## 声音
+
+小米摄像头的声音是 **Opus，48 kHz，单声道，20 ms 一包**，和视频走同一个回调（`codec_id=1032`），外面没有任何容器。服务端把它写进录像的**第二条轨道**，所以一个段文件里既有画面也有声音。
+
+```yaml
+storage:
+  audio: true          # 默认开；关掉就不再向摄像头要音轨，录像只有画面
+```
+
+| 位置 | 有没有声音 | 说明 |
+| --- | --- | --- |
+| 录像段（`.mp4`） | 有 | 第二条轨 `opus` 48 kHz 单声道 |
+| 事件切片（`/api/events/{id}/clip`） | 有 | 切片是 `-c copy`，音轨跟着复制 |
+| 回放页（`/media/{id}`） | 有 | 页面默认静音，点「静音」或按 `M` 打开 |
+| 回放页 720p 转码 | 有 | 转码时音轨转成 AAC 64 kbps |
+| 实时页 / HLS / WebRTC | **暂时没有** | 这两条路给 ffmpeg 喂的是裸视频流，还没有第二个输入管道 |
+
+- 音频包**不会**开新段、也不会让段轮转：文件从哪开始、到哪结束，只由视频关键帧决定。没有段在写的时候到达的音频包直接丢掉（`recorders[].audio_dropped` 会涨）。
+- 关掉开关不会改已经录好的文件，也不会删掉旧段里的音轨。
+- 老段（v0.27 之前录的）没有音轨，播放时就是静音——不是坏了。
+- 音频只在服务端复用，`/api/rtsp` 和 WebRTC 仍然只转发视频。
+
+查看一个段有没有声音：
+
+```bash
+ffprobe -v error -show_entries stream=index,codec_name,codec_type,channels,sample_rate \
+  -of json /path/to/segment.mp4
+```
+
+```json
+{"streams":[{"index":0,"codec_name":"hevc","codec_type":"video"},
+            {"index":1,"codec_name":"opus","codec_type":"audio","sample_rate":"48000","channels":1}]}
+```
+
 ## 远程存储（归档）
 
 录像盘写满是最常见的「夜里就不录了」。把老录像复制到第二块盘或网络挂载，就能让录像盘只保留最近这一段。

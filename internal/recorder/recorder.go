@@ -26,10 +26,16 @@ import (
 	"kanjia/internal/media"
 )
 
-// Timescale is the media timescale used for every track (90 kHz, the RTP
-// convention, so durations computed from microsecond arrival times stay exact
-// enough).
+// Timescale is the media timescale used for the video track (90 kHz, the RTP
+// clock for video, so durations computed from microsecond arrival times stay
+// exact enough). Audio gets its own timescale: the sample rate.
 const Timescale = 90000
+
+// defaultAudioRate is the sample rate written into a new audio track. The
+// Xiaomi cameras send Opus at 48 kHz; an RTSP camera with another rate would
+// need the track opened with that rate, which is a change for when RTSP audio
+// is wired up.
+const defaultAudioRate = 48000
 
 // Recording modes. Continuous writes every frame that arrives; motion keeps
 // only the stretches around detected movement, taking its pre-roll from a
@@ -73,6 +79,12 @@ type SegmentInfo struct {
 	KeyTimes  []int64 `json:"key_times"` // keyframe position in ms from segment start
 	Closed    bool    `json:"closed"`
 	Reason    string  `json:"reason,omitempty"`
+
+	// Audio track, when one was written.
+	AudioCodec  string `json:"audio_codec,omitempty"`
+	AudioRate   int    `json:"audio_rate,omitempty"`
+	AudioFrames int    `json:"audio_frames,omitempty"`
+	AudioBytes  int64  `json:"audio_bytes,omitempty"`
 }
 
 // Options configures the manager.
@@ -91,6 +103,11 @@ type Options struct {
 	MotionIdle time.Duration
 	Preroll    time.Duration
 	PrerollMax int64
+
+	// Audio asks for a second track in every segment. The track is written
+	// even before the first audio packet arrives: an empty audio track is
+	// valid, and deciding at open time keeps the header simple.
+	Audio bool
 }
 
 func (o *Options) apply() {
@@ -310,6 +327,10 @@ type Recorder struct {
 	lastErr  error
 	lastPTS  int64
 
+	// audio packets that arrived while no segment was open, or with sound
+	// switched off; reported so a silent recording is explainable
+	audioDropped int64
+
 	// motion mode state
 	mode      string
 	armed     bool            // motion seen, waiting for the next frame to open
@@ -330,6 +351,9 @@ func (r *Recorder) Lens() string { return r.lens }
 // Write appends a frame, opening or rotating the segment as needed. In motion
 // mode frames that arrive while nothing moves only feed the pre-roll buffer.
 func (r *Recorder) Write(f media.Frame) error {
+	if f.Audio {
+		return r.writeAudio(f)
+	}
 	if r.seg != nil {
 		if gap := f.PTS - r.lastPTS; gap > r.opt.GapLimit.Microseconds() {
 			r.Close("gap")
@@ -352,6 +376,21 @@ func (r *Recorder) Write(f media.Frame) error {
 	}
 	if r.seg != nil && r.mode == ModeMotion && r.motionExpired(f.PTS) {
 		r.Close("idle")
+	}
+	return nil
+}
+
+// writeAudio appends one audio packet to the open segment. Audio never opens,
+// rotates or closes a segment: the video track decides where a file starts and
+// ends, and a packet that arrives between two segments is simply dropped.
+func (r *Recorder) writeAudio(f media.Frame) error {
+	if !r.opt.Audio || r.seg == nil {
+		r.audioDropped++
+		return nil
+	}
+	if err := r.seg.addAudio(f); err != nil {
+		r.lastErr = err
+		return err
 	}
 	return nil
 }
@@ -478,7 +517,12 @@ func (r *Recorder) open(f media.Frame) error {
 		return fmt.Errorf("recorder: open %s: %w", path, err)
 	}
 
-	init := buildInit(f.Codec, width, height, conf)
+	init := buildInit(f.Codec, width, height, conf, audioSpec{
+		On:       r.opt.Audio,
+		Codec:    media.AudioOpus,
+		Rate:     defaultAudioRate,
+		Channels: 1,
+	})
 	if _, err := file.Write(init); err != nil {
 		file.Close()
 		os.Remove(path)
@@ -486,15 +530,17 @@ func (r *Recorder) open(f media.Frame) error {
 	}
 
 	r.seg = &segment{
-		file:    file,
-		path:    path,
-		codec:   f.Codec,
-		width:   width,
-		height:  height,
-		startUS: f.PTS,
-		startMS: f.PTS / 1000,
-		lastPTS: f.PTS,
-		offset:  int64(len(init)),
+		file:      file,
+		path:      path,
+		codec:     f.Codec,
+		width:     width,
+		height:    height,
+		startUS:   f.PTS,
+		startMS:   f.PTS / 1000,
+		lastPTS:   f.PTS,
+		offset:    int64(len(init)),
+		audioOn:   r.opt.Audio,
+		audioRate: defaultAudioRate,
 	}
 	return nil
 }
@@ -556,6 +602,15 @@ type segment struct {
 	keys    []int64
 	keyMs   []int64
 	broken  error
+
+	// audio track (track 2), written only when the manager asked for sound
+	audioOn    bool
+	audioRate  int
+	audioCodec media.AudioCodec
+	aDTS       uint64
+	aLastPTS   int64
+	aFrames    int
+	aBytes     int64
 }
 
 func (s *segment) elapsed(nowUS int64) int64 { return nowUS - s.startUS }
@@ -610,6 +665,47 @@ func (s *segment) appendFrame(f media.Frame) error {
 	return nil
 }
 
+// addAudio writes one audio packet as its own moof+mdat on track 2. Duration
+// comes from the arrival gap, with a 20 ms default: the Xiaomi cameras send
+// 20 ms Opus packets, and a packet's own header does not carry a timestamp.
+func (s *segment) addAudio(f media.Frame) error {
+	if !s.audioOn {
+		return nil
+	}
+	rate := s.audioRate
+	if rate <= 0 {
+		rate = defaultAudioRate
+	}
+	dur := uint32(rate / 50) // 20 ms
+	if s.aLastPTS > 0 {
+		if delta := f.PTS - s.aLastPTS; delta > 0 {
+			d := uint32(delta * int64(rate) / 1_000_000)
+			if d >= uint32(rate/200) && d <= uint32(rate) {
+				dur = d
+			}
+		}
+	}
+	if s.audioCodec == media.AudioUnknown {
+		s.audioCodec = f.ACodec
+	}
+
+	s.seq++
+	mv := iso.NewMovie(1024 + len(f.Data))
+	mv.WriteMovieFragment(s.seq, 2, dur, uint32(len(f.Data)), iso.SampleAudio, s.aDTS, 0)
+	mv.WriteData(f.Data)
+	buf := mv.Bytes()
+
+	if _, err := s.file.Write(buf); err != nil {
+		return err
+	}
+	s.offset += int64(len(buf))
+	s.aDTS += uint64(dur)
+	s.aLastPTS = f.PTS
+	s.aFrames++
+	s.aBytes += int64(len(f.Data))
+	return nil
+}
+
 func (s *segment) finish(lens, reason string) SegmentInfo {
 	info := SegmentInfo{
 		Lens:      lens,
@@ -625,6 +721,12 @@ func (s *segment) finish(lens, reason string) SegmentInfo {
 		KeyTimes:  s.keyMs,
 		Closed:    true,
 		Reason:    reason,
+	}
+	if s.aFrames > 0 {
+		info.AudioCodec = s.audioCodec.String()
+		info.AudioRate = s.audioRate
+		info.AudioFrames = s.aFrames
+		info.AudioBytes = s.aBytes
 	}
 	end := s.lastPTS
 	if end == 0 {
@@ -699,7 +801,22 @@ func buildConfig(codec media.Codec, params [][]byte) (width, height int, conf []
 	}
 }
 
-func buildInit(codec media.Codec, width, height int, conf []byte) []byte {
+// audioSpec says what the second track should be. On is false when the
+// recorder was not asked for sound, in which case the segment stays video-only
+// and looks exactly like the files v0.26 wrote.
+type audioSpec struct {
+	On       bool
+	Codec    media.AudioCodec
+	Rate     int
+	Channels int
+}
+
+// isoOpus is the four-character code go2rtc's iso package expects for an Opus
+// sample entry (it is core.CodecOpus, spelled out to keep this file free of
+// the RTP packages).
+const isoOpus = "OPUS"
+
+func buildInit(codec media.Codec, width, height int, conf []byte, audio audioSpec) []byte {
 	name := "H265"
 	if codec == media.CodecH264 {
 		name = "H264"
@@ -709,8 +826,15 @@ func buildInit(codec media.Codec, width, height int, conf []byte) []byte {
 	mv.StartAtom(iso.Moov)
 	mv.WriteMovieHeader()
 	mv.WriteVideoTrack(1, name, Timescale, uint16(width), uint16(height), conf)
+	audioOn := audio.On && audio.Rate > 0
+	if audioOn {
+		mv.WriteAudioTrack(2, isoOpus, uint32(audio.Rate), uint16(audio.Channels), nil)
+	}
 	mv.StartAtom(iso.MoovMvex)
 	mv.WriteTrackExtend(1)
+	if audioOn {
+		mv.WriteTrackExtend(2)
+	}
 	mv.EndAtom()
 	mv.EndAtom()
 	out := mv.Bytes()

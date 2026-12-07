@@ -82,7 +82,7 @@ func (l lensFrames) Frames(ctx context.Context) (<-chan media.Frame, func(), err
 				if !ok {
 					return
 				}
-				if ev.Reset || len(ev.Frame.Data) == 0 {
+				if ev.Frame.Audio || ev.Reset || len(ev.Frame.Data) == 0 {
 					continue
 				}
 				if !started {

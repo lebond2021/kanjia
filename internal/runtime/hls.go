@@ -150,7 +150,7 @@ peek:
 				cancel()
 				return nil, fmt.Errorf("hls: no frames")
 			}
-			if ev.Reset || len(ev.Frame.Data) == 0 || !ev.Frame.Keyframe {
+			if ev.Frame.Audio || ev.Reset || len(ev.Frame.Data) == 0 || !ev.Frame.Keyframe {
 				continue
 			}
 			codec = ev.Frame.Codec
@@ -217,7 +217,7 @@ peek:
 					r.log.Info("hls: subscription ended", "lens", lens, "frames", wrote)
 					return
 				}
-				if ev.Reset || ev.Frame.Lens != lens {
+				if ev.Frame.Audio || ev.Reset || ev.Frame.Lens != lens {
 					continue
 				}
 				if _, err := stdin.Write(ev.Frame.Data); err != nil {

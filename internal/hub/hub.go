@@ -479,7 +479,10 @@ func (s *source) dispatch(f media.Frame) {
 		g.frames = g.frames[:0]
 		g.bytes = 0
 	}
-	if g.bytes+len(f.Data) <= s.hub.opt.GOPMaxBytes {
+	// The GOP cache exists so a subscriber that joins mid-stream can start on a
+	// keyframe. Audio packets have no such role, and keeping them would push
+	// video frames out of the byte budget.
+	if !f.Audio && g.bytes+len(f.Data) <= s.hub.opt.GOPMaxBytes {
 		g.frames = append(g.frames, f)
 		g.bytes += len(f.Data)
 	}

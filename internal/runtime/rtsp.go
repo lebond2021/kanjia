@@ -41,7 +41,7 @@ loop:
 				sub.Close()
 				return nil, errors.New("runtime: stream ended")
 			}
-			if ev.Reset || ev.Frame.Lens != lens {
+			if ev.Frame.Audio || ev.Reset || ev.Frame.Lens != lens {
 				continue
 			}
 			first = ev.Frame
@@ -66,7 +66,7 @@ loop:
 				if !ok {
 					return
 				}
-				if ev.Reset || ev.Frame.Lens != lens {
+				if ev.Frame.Audio || ev.Reset || ev.Frame.Lens != lens {
 					continue
 				}
 				// The GOP replay and the live dispatch can hand out the same

@@ -101,6 +101,7 @@ export async function render(root, query = {}) {
           </div>
           <div class="pctl">
             <button class="btn sm" id="pbPlay" title="播放/暂停（空格）">${icon("play")}播放</button>
+            <button class="btn sm" id="pbMute" title="声音（M）">${icon("volume")}静音</button>
             <button class="btn sm icon" id="pbBack" title="后退 10 秒" aria-label="后退 10 秒">${icon("stepback")}</button>
             <button class="btn sm icon" id="pbFwd" title="前进 10 秒" aria-label="前进 10 秒">${icon("stepfwd")}</button>
             <button class="btn sm" id="pbFrameBack" title="上一帧（,）">‹帧</button>
@@ -183,6 +184,18 @@ export async function render(root, query = {}) {
   const dual = new DualVideo($("pbA"), $("pbB"));
   const setPlay = (on) => { $("pbPlay").innerHTML = on ? icon("pause") + "暂停" : icon("play") + "播放"; };
   const showBuf = (on) => { const n = $("pbBuf"); if (n) n.classList.toggle("hide", !on); };
+
+  // Recordings carry the camera's sound since v0.27. Browsers refuse to start
+  // playback with sound, so the page opens muted and remembers the choice.
+  let pbMuted = localStorage.getItem("kanjia_pb_muted") !== "0";
+  const setMuted = (on) => {
+    pbMuted = on;
+    localStorage.setItem("kanjia_pb_muted", on ? "1" : "0");
+    for (const id of ["pbA", "pbB"]) $(id).muted = on;
+    $("pbMute").innerHTML = icon("volume") + (on ? "静音" : "有声");
+  };
+  setMuted(pbMuted);
+
   ["pbA", "pbB"].forEach((id) => {
     const v = $(id);
     v.addEventListener("waiting", () => { if (v === dual.current) showBuf(true); });
@@ -672,6 +685,7 @@ export async function render(root, query = {}) {
     if (v.paused) { v.play().catch(() => {}); setPlay(true); }
     else { v.pause(); setPlay(false); }
   };
+  $("pbMute").onclick = () => setMuted(!pbMuted);
   $("pbBack").onclick = () => seekBy(-10);
   $("pbFwd").onclick = () => seekBy(10);
   $("pbPrevSeg").onclick = () => playIndex(idx - 1);
@@ -900,6 +914,8 @@ export async function render(root, query = {}) {
     const v = dual.current;
     switch (e.key) {
       case " ": e.preventDefault(); $("pbPlay").click(); break;
+      case "m":
+      case "M": setMuted(!pbMuted); break;
       case "ArrowLeft": e.preventDefault(); seekBy(e.shiftKey ? -30 : -5); break;
       case "ArrowRight": e.preventDefault(); seekBy(e.shiftKey ? 30 : 5); break;
       case "[":

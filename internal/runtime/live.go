@@ -54,7 +54,7 @@ wait:
 			if !ok {
 				return errors.New("live: subscriber closed")
 			}
-			if ev.Reset || len(ev.Frame.Data) == 0 || !ev.Frame.Keyframe {
+			if ev.Frame.Audio || ev.Reset || len(ev.Frame.Data) == 0 || !ev.Frame.Keyframe {
 				continue
 			}
 			first = ev.Frame
@@ -128,7 +128,7 @@ wait:
 			if !ok {
 				return nil
 			}
-			if ev.Reset || len(ev.Frame.Data) == 0 {
+			if ev.Frame.Audio || ev.Reset || len(ev.Frame.Data) == 0 {
 				continue
 			}
 			if _, err := stdin.Write(ev.Frame.Data); err != nil {

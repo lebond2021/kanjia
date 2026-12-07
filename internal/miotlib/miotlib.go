@@ -125,6 +125,11 @@ import (
 const (
 	CodecH264 = 4
 	CodecH265 = 5
+	// CodecOpus is the audio stream the library delivers once Start is called
+	// with audio enabled. Measured on the indoor/yard cameras: 48 kHz mono,
+	// 20 ms packets of 33–170 bytes. It arrives on the same raw-data callback
+	// as the video frames, so the channel is what tells them apart.
+	CodecOpus = 1032
 )
 
 // Frame types reported in Frame.Type.

@@ -47,7 +47,12 @@ func (r *Runtime) transcodeTo(ctx context.Context, seg store.Segment, w io.Write
 	if opt.From > 0.05 {
 		args = append(args, "-ss", strconv.FormatFloat(opt.From, 'f', 3, 64))
 	}
-	args = append(args, "-i", seg.Path, "-an")
+	// Opus cannot go into MP4 for every browser, so the sound track is
+	// re-encoded to AAC while the picture is re-encoded to H.264. Segments
+	// recorded before v0.27 have no audio track at all, and then this simply
+	// produces none.
+	args = append(args, "-i", seg.Path,
+		"-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1")
 	rate := "1000k"
 	switch {
 	case height <= 480:

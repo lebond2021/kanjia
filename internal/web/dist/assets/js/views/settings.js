@@ -151,6 +151,14 @@ export async function render(root) {
             </select>
             <small>单个镜头可以在「相机」页覆盖。动静模式带几秒前摇，画面静止 20 秒后自动收尾；没人没车的时间不落盘。</small>
           </div>
+          <div class="set-field">
+            <span>录像声音</span>
+            <label class="row gap-2 fs-13" style="align-items:center">
+              <input id="sAudio" type="checkbox" ${cfg.audio !== false ? "checked" : ""}>
+              <span>把摄像头的声音一起录下来</span>
+            </label>
+            <small>关掉后不再向摄像头要音轨，录像只有画面（更省空间）。改动在下一次开机时生效。</small>
+          </div>
         </div>
           <div class="set-field">
             <span>归档目录（绝对路径，留空 = 不归档）</span>
@@ -286,6 +294,7 @@ export async function render(root) {
       cache_dir: txt("#sCacheDir"),
       cache_limit_gb: num("#sCacheLimit"),
       record_mode: body.querySelector("#sRecMode") ? body.querySelector("#sRecMode").value : undefined,
+      audio: body.querySelector("#sAudio") ? body.querySelector("#sAudio").checked : undefined,
       archive_dir: txt("#sArchDir"),
       archive_after_days: num("#sArchDays"),
       archive_move: body.querySelector("#sArchMove") ? body.querySelector("#sArchMove").checked : undefined,

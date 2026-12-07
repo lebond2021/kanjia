@@ -68,6 +68,8 @@ type Source struct {
 	frames   atomic.Int64
 	drops    atomic.Int64
 	keyframe atomic.Int64
+	audio    atomic.Int64
+	audioSeq atomic.Int64
 }
 
 // New prepares a session. Nothing is opened until Run.
@@ -177,6 +179,9 @@ func (s *Source) onFrame(raw miotlib.Frame) {
 		codec = media.CodecH264
 	case miotlib.CodecH265:
 		codec = media.CodecH265
+	case miotlib.CodecOpus:
+		s.onAudio(raw)
+		return
 	default:
 		return
 	}
@@ -204,6 +209,32 @@ func (s *Source) onFrame(raw miotlib.Frame) {
 		s.keyframe.Add(1)
 	}
 
+	select {
+	case s.ch <- f:
+	default:
+		s.drops.Add(1)
+	}
+}
+
+// onAudio forwards one Opus packet. The camera sends 20 ms frames at 48 kHz,
+// mono, with no container around them: the payload is the raw Opus packet,
+// which is exactly what an MP4 audio track wants.
+func (s *Source) onAudio(raw miotlib.Frame) {
+	if !s.cfg.Audio || len(raw.Data) == 0 {
+		return
+	}
+	f := media.Frame{
+		Audio:    true,
+		ACodec:   media.AudioOpus,
+		Rate:     48000,
+		Channels: 1,
+		PTS:      time.Now().UnixMicro(),
+		SrcTS:    raw.Timestamp,
+		Seq:      uint32(s.audioSeq.Add(1)),
+		Lens:     fmt.Sprintf("%s#%d", s.lensPrefix(), int(raw.Channel)+1),
+		Data:     raw.Data,
+	}
+	s.audio.Add(1)
 	select {
 	case s.ch <- f:
 	default:
