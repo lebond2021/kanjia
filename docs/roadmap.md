@@ -41,7 +41,7 @@ v0.26.0 之后，时间轴下面有一条十二格的预览带（每格两小时
 
 代价：中。服务端按时间点抽帧拼图，前端加一条预览带。
 
-### 3. 没有声音 —— 录像、回放、实时已补（v0.27.0 / v0.27.1），WebRTC 待补（v0.27.2）
+### 3. 没有声音 —— 录像、回放、实时已补（v0.27.0 / v0.27.1），WebRTC 待补（v0.27.3）
 
 `internal/media/frame.go` 的 `Frame` 只有视频；`internal/source/rtspsource.go` 不解析音轨；
 `internal/runtime/runtime.go:359` 写死 `audio := false`。所以录像无声、直播无声、切片无声。
@@ -107,7 +107,26 @@ ONVIF 只做了发现和取流。改分辨率、帧率、码率、OSD、NTP、�
   按固定值记，丢包时音频时间轴比视频慢一半，`-c copy` 档的 HLS 复用器会一直等音频，一个分片都不切。
 - 前端 MSE 的 `SourceBuffer` 换成 `video/mp4; codecs="avc1.640032, mp4a.40.2"`——
   只写 `avc1` 时浏览器会把音轨静默丢掉。
-- **没做**：RTSP 源的音轨（`rtspsource.go` 仍只解视频）、WebRTC 的 Opus 直通，一起留给 v0.27.2。
+- **没做**：RTSP 源的音轨（`rtspsource.go` 仍只解视频）、WebRTC 的 Opus 直通，一起留给 v0.27.3。
+
+### v0.27.2 实时页按服务端提示声明音轨（已完成，2026-12-07）
+
+计划里这一版是 WebRTC 声音，实际先补了一个 v0.27.1 暴露出来的坑：播放器建 SourceBuffer 时
+一律声明 `mp4a.40.2`，而没有麦克风的镜头根本没有音轨，第一次 append 被拒，页面重连一次。
+
+- `/api/live` 在确定 `haveAudio` 之后才发响应头，新增 `X-Live-Audio: 1|0`；`handlers_live.go`
+  把原来的「立刻 flush」挪进 `LiveOptions.OnAudio`，等这一路确定下来再发。
+- `player.js` 的 `openMSE()` 改成先 `fetch` 拿响应头，再按它选 mime 建 MediaSource，
+  `fetchLoop(url, first)` 直接接着读同一个响应。
+- `live.go` 的结束日志带 `reason`（`client`/`hub`/`ffmpeg`/`eof`）与 ffmpeg 的 stderr 尾巴，
+  以后再遇到「谁先断的」不用猜。
+
+### v0.27.3 WebRTC 声音
+
+- pion 上加第二条 `TrackLocalStaticSample`（`MimeTypeOpus`），把 `media.Frame` 里
+  `Audio` 的包直接 `WriteSample`；`lensFrames.Frames` 要放行音频，视频 pump 要跳过音频。
+- 浏览器的 `<video>` 接同一个 MediaStream 即可，不需要额外协商。
+- 做完这一版，「声音」那张表就没有「暂时没有」的格子了。
 
 ### v0.28.0 管理面
 

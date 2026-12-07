@@ -43,9 +43,19 @@ func (s *Server) handleLiveMP4(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "video/mp4")
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Accel-Buffering", "no")
-	// Flush headers so the browser starts its media pipeline immediately.
-	if f, ok := w.(http.Flusher); ok {
-		f.Flush()
+	// The headers go out with the audio decision instead of immediately: the
+	// player reads X-Live-Audio before it builds its SourceBuffer, and a mime
+	// that names an audio codec this lens does not have is rejected on the
+	// first append. The runtime calls this once the stream is committed.
+	opt.OnAudio = func(hasAudio bool) {
+		if hasAudio {
+			w.Header().Set("X-Live-Audio", "1")
+		} else {
+			w.Header().Set("X-Live-Audio", "0")
+		}
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
 	}
 	if err := s.d.Live.LiveMP4(r.Context(), lens, w, opt); err != nil && r.Context().Err() == nil {
 		s.d.Log.Debug("live stream ended", "lens", lens, "err", err)

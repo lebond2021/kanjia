@@ -96,28 +96,52 @@ export class LivePlayer {
   }
 
   // --- MediaSource ------------------------------------------------------
-  openMSE() {
+  async openMSE() {
     this.mode = "mse";
+    const url = this.streamURL(true);
+    // Fetch first: the response says whether this lens carries sound, and the
+    // SourceBuffer mime has to match the init segment or the first append is
+    // rejected. Lenses without a microphone have no audio track at all.
+    let res;
+    try {
+      res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+    } catch (e) {
+      if (!this.stopped) this.fallback("fetch");
+      return;
+    }
+    if (this.stopped) {
+      try { res.body.cancel(); } catch (_) {}
+      return;
+    }
+    if (!res.ok || !res.body) {
+      this.fallback("http " + res.status);
+      return;
+    }
+    if (res.headers.get("x-live-audio") === "1") {
+      if (MediaSource.isTypeSupported(AVC_AAC_MIME)) this.mime = AVC_AAC_MIME;
+    } else {
+      this.mime = AVC_MIME;
+    }
+
     const ms = new MediaSource();
     this.ms = ms;
     this.queue = [];
     this.appending = false;
     this.buf = new Uint8Array(0);
-    const url = URL.createObjectURL(ms);
-    this.url = url;
-    this.video.src = url;
+    this.url = URL.createObjectURL(ms);
+    this.video.src = this.url;
 
     ms.addEventListener("sourceopen", () => {
       try {
         this.sb = ms.addSourceBuffer(this.mime);
       } catch (e) {
-        this.fallback("sourcebuffer");
+        this.recover("sourcebuffer");
         return;
       }
       this.sb.mode = "segments";
       this.sb.addEventListener("updateend", () => { this.appending = false; this.drain(); this.trim(); });
-      this.sb.addEventListener("error", () => this.fallback("sb-error"));
-      this.fetchLoop(this.streamURL(true));
+      this.sb.addEventListener("error", () => this.recover("sb-error"));
+      this.fetchLoop(url, res);
     }, { once: true });
 
     this.video.play().catch(() => {});
@@ -133,12 +157,15 @@ export class LivePlayer {
     return url;
   }
 
-  async fetchLoop(url) {
+  async fetchLoop(url, first) {
     let backoff = 500;
+    let res = first || null;
     while (!this.stopped) {
       try {
-        const res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
-        if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
+        if (!res) {
+          res = await fetch(url, { credentials: "same-origin", cache: "no-store" });
+          if (!res.ok || !res.body) throw new Error("HTTP " + res.status);
+        }
         this.setState("live");
         this.retry = 0;
         backoff = 500;
@@ -152,6 +179,7 @@ export class LivePlayer {
       } catch (e) {
         if (this.stopped) return;
       }
+      res = null;
       if (this.stopped) return;
       this.setState("reconnecting");
       await sleep(backoff);
@@ -203,7 +231,7 @@ export class LivePlayer {
         this.queue.unshift(next);
         this.trim(true);
       } else {
-        this.fallback("append");
+        this.recover("append");
       }
     }
   }
@@ -237,6 +265,20 @@ export class LivePlayer {
         this.restart();
       }
     }, 4000);
+  }
+
+  // recover: a stream without an audio track rejects an init segment that the
+  // mime promised one for. Retry MSE once with video-only codecs before
+  // giving up on MSE entirely.
+  recover(reason) {
+    if (this.stopped) return;
+    if (this.mime === AVC_AAC_MIME) {
+      console.warn("live mse retry video-only", reason);
+      this.mime = AVC_MIME;
+      this.restart();
+      return;
+    }
+    this.fallback(reason);
   }
 
   fallback(reason) {

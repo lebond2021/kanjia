@@ -20,6 +20,11 @@ type LiveOptions struct {
 	Codec string
 	// Height caps the transcoded height (0 keeps the source size).
 	Height int
+	// OnAudio is called once it is known whether this stream carries sound,
+	// before any byte is written. The HTTP layer uses it to send X-Live-Audio
+	// and flush the headers: a player that declares an audio codec the init
+	// segment does not carry has its first append rejected outright.
+	OnAudio func(hasAudio bool)
 }
 
 // LiveMP4 streams the live view of one lens to w as fragmented MP4. By default
@@ -144,11 +149,16 @@ wait:
 		}
 		return err
 	}
+	endReason := "eof"
+	if opt.OnAudio != nil {
+		opt.OnAudio(haveAudio)
+	}
 	defer func() {
 		_ = stdin.Close()
-		_ = cmd.Wait()
-		if msg := strings.TrimSpace(tail.String()); msg != "" {
-			r.log.Warn("live: ffmpeg output", "lens", lens, "msg", msg)
+		werr := cmd.Wait()
+		msg := strings.TrimSpace(tail.String())
+		if msg != "" || werr != nil {
+			r.log.Warn("live: ffmpeg output", "lens", lens, "reason", endReason, "err", werr, "msg", msg)
 		}
 	}()
 	if feed != nil {
@@ -184,9 +194,11 @@ wait:
 	for {
 		select {
 		case <-ctx.Done():
+			endReason = "client"
 			return nil
 		case ev, ok := <-sub.Events():
 			if !ok {
+				endReason = "hub"
 				return nil
 			}
 			if ev.Frame.Audio {
@@ -202,6 +214,7 @@ wait:
 				return nil
 			}
 		case <-copyDone:
+			endReason = "ffmpeg"
 			return nil
 		}
 	}

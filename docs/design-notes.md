@@ -1185,3 +1185,33 @@ ffmpeg 一退出，pipe 的读端就没了，写端会阻塞在 `write(2)` 上�
 - RTSP 源的音轨：`rtspsource.go` 仍只解视频，AAC/PCMA/PCMU 要各自映射。
 - Opus 直通（不转 AAC）：浏览器端 MSE 不吃，除非整体换 WebRTC。
 - 双向对讲：摄像头那边的扬声器协议没做，这已经不是「播放」而是「推流」。
+
+## 实时页的音轨要听服务端的（v0.27.2，2026-12-07）
+
+v0.27.1 给实时流接上第二路输入之后，`/api/live` 出来的 fMP4 有的带 AAC 轨、有的不带：镜头
+有没有麦克风，只有服务端在 `collectAudio` 等过那 500 毫秒之后才知道。播放器不知道，它一律
+按 `video/mp4; codecs="avc1.640032, mp4a.40.2"` 建 SourceBuffer。
+
+结果就是没有麦克风的那一路，init 段里只有视频 trak，第一次 `appendBuffer` 直接被拒
+（`ChromeMediaSource` 报 `sb-error`），页面按老逻辑降到 progressive，再重连一次。表现是
+「切一次页面回来，多出两条 `/api/live` 请求」——`_ui_keepalive.js` 的 10 项里挂掉的就是这一条。
+
+**先排除的三件事**，都量过：首字节 4.96 / 8.41 / 7.03 秒，比 12 秒的 watchdog 阈值短；把
+`storage.audio` 关掉反而重连更多（9 条请求），不是音频的锅；服务端日志里
+`live: ffmpeg output ... reason=client err="signal: killed"`，是浏览器先挂的电话。
+
+**修法**是把决定权交回知道答案的一边：`LiveOptions.OnAudio` 在 `cmd.Start()` 成功之后回调，
+HTTP 层在这个回调里设 `X-Live-Audio: 1|0` 并 flush 响应头。播放器 `openMSE()` 先 `fetch`，
+读到这个头再决定 SourceBuffer 用 `avc1.640032` 还是 `avc1.640032, mp4a.40.2`，然后把同一个
+响应交给 `fetchLoop` 接着读——不多发一次请求，也不多等一个 RTT。
+
+代价是响应头比原来晚到：原来是进 handler 立刻 flush，现在是等首个关键帧（最多 6 秒）加音频
+窗口（500 毫秒）之后。反正这段时间本来也没有画面，浏览器拿到头之后立刻就能建好 MSE 接第一
+片数据。
+
+顺手把 `endReason` 留在日志里（`client` / `hub` / `ffmpeg` / `eof`），外加 ffmpeg stderr 的
+最后几行。这次排查最花时间的不是改代码，是确认「谁先断的」。
+
+验收：`_ui_keepalive.js` 10/10（`requests 3 -> 3`）、`_ui_live_audio.js` 4/4（
+`audioBytes 9218 -> 33071`）、`_ui_monitor.js` 16/16、`_share_modes.js` 16/16、
+`_ui_webrtc.js` 9/9；`runs/ui_live_flow.js` 三路各一条请求，没有多余重连。
