@@ -76,6 +76,12 @@ type Runtime struct {
 	ptzCapsMu sync.Mutex
 	ptzCaps   map[string]ptzCapsEntry
 
+	// disksMu guards the SMART cache: the alert loop asks every 30 seconds and
+	// each smartctl call is a device command, not a file read.
+	disksMu sync.Mutex
+	disks   []Disk
+	disksAt time.Time
+
 	notifyMu   sync.Mutex
 	notifyLast map[string]time.Time
 

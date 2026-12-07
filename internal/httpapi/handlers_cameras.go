@@ -62,6 +62,9 @@ type Live interface {
 	// CameraStatuses reports the last MIoT status code per camera, for alerts
 	// and for /metrics.
 	CameraStatuses() map[string]int
+	// Disks lists the physical disks and their SMART verdict.
+	Disks(ctx context.Context) []runtime.Disk
+	SmartctlAvailable() bool
 	PreviewJPEG(lens string) ([]byte, error)
 	AIStatus() runtime.AIStatus
 	DetectPreview(ctx context.Context, lens string) ([]ai.Detection, []byte, int64, error)
@@ -121,15 +124,15 @@ type Live interface {
 // ---------- cameras ----------
 
 type cameraPayload struct {
-	Name      string                   `json:"name"`
-	Model     string                   `json:"model"`
-	DID       string                   `json:"did"`
-	Host      string                   `json:"host"`
-	Source    string                   `json:"source"`
-	Channels  int                      `json:"channels"`
-	Enabled   *bool                    `json:"enabled"`
-	Quality   int                      `json:"quality"`
-	Detection *cameraDetectionPayload  `json:"detection"`
+	Name      string                  `json:"name"`
+	Model     string                  `json:"model"`
+	DID       string                  `json:"did"`
+	Host      string                  `json:"host"`
+	Source    string                  `json:"source"`
+	Channels  int                     `json:"channels"`
+	Enabled   *bool                   `json:"enabled"`
+	Quality   int                     `json:"quality"`
+	Detection *cameraDetectionPayload `json:"detection"`
 }
 
 // cameraDetectionPayload is the camera-level detection switch block. Each
@@ -751,4 +754,3 @@ func (s *Server) handleSegmentStats(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, st)
 }
-

@@ -13,7 +13,7 @@ RUN CGO_ENABLED=1 go build -trimpath \
 
 FROM debian:bookworm-slim
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg ca-certificates tzdata curl \
+ && apt-get install -y --no-install-recommends ffmpeg ca-certificates tzdata curl smartmontools \
  && rm -rf /var/lib/apt/lists/*
 ENV TZ=Asia/Shanghai \
     KANJIA_DATA_DIR=/data

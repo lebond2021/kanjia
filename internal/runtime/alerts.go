@@ -19,6 +19,7 @@ import (
 const (
 	AlertCameraOffline = "camera_offline"
 	AlertDiskLow       = "disk_low"
+	AlertDiskFailing   = "disk_failing"
 	AlertRecordGap     = "record_gap"
 )
 
@@ -192,6 +193,23 @@ func (r *Runtime) checkAlerts(ctx context.Context, now time.Time) error {
 		}
 	}
 
+	// SMART: the only warning before the recordings are gone. smartctl is
+	// optional — without it this does nothing rather than crying wolf.
+	failing := map[string]bool{}
+	for _, d := range r.DiskHealth(ctx) {
+		failing[d.Name] = true
+	}
+	for _, d := range r.Disks(ctx) {
+		if !failing[d.Name] {
+			r.resolveAlert(ctx, AlertDiskFailing, d.Name, nowMS)
+			continue
+		}
+		if bad, _ := r.alerts.hold(AlertDiskFailing+"|"+d.Name, true, alertTick, now); bad {
+			detail := fmt.Sprintf("磁盘 %s（%s）的 SMART 报故障，剩余寿命不可信，建议尽快换盘", d.Name, d.Model)
+			r.raiseAlert(ctx, store.Alert{Kind: AlertDiskFailing, Subject: d.Name, Detail: detail, LastMS: nowMS})
+		}
+	}
+
 	if nowMS%60000 < alertTick.Milliseconds() {
 		if n, err := r.st.PruneAlerts(ctx, now.Add(-alertPruneAge).UnixMilli()); err == nil && n > 0 {
 			r.log.Info("alerts: pruned", "rows", n)
@@ -273,6 +291,8 @@ func AlertKindLabel(kind string) string {
 		return "相机离线"
 	case AlertDiskLow:
 		return "磁盘空间不足"
+	case AlertDiskFailing:
+		return "磁盘即将故障"
 	case AlertRecordGap:
 		return "录像中断"
 	default:

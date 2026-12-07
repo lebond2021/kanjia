@@ -20,10 +20,10 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 | 检测 | 运动与 AI 各自「镜头 → 相机 → 全局」三层三态开关；16×16 检测网格 + 8×8 排除区（在真实画面上涂选）；固定目标抑制；运动门控；按类型阈值；目标跟踪（每个对象一个 `track_id`，只上报连续两帧都存在的目标）；兴趣区 / 越线 / 停留三类区域规则 |
 | 人脸 | 人物库、从已识别的候选脸里挑选录入、按人通知、试照片识别；模型与特征都只在本机 |
 | 通知 | MQTT / Webhook / 邮件，按类型、分数、静默时段、冷却、指定人过滤；手机推送 ntfy / Telegram |
-| 告警 | 相机离线、录像中断、磁盘水位三条硬信号，折叠计数 + 确认 + 自动解除，不受事件过滤与静默时段限制 |
+| 告警 | 相机离线、录像中断、磁盘水位、SMART 报故障四条硬信号，折叠计数 + 确认 + 自动解除，不受事件过滤与静默时段限制 |
 | 安全 | 登录限流、两步验证（TOTP）、多账号与只读角色、登录设备列表与单会话吊销、API 密钥与只读看板 |
 | 共享 | 免登录看板（只读、可换链、可停用/过期；宫格/四宫格/轮播/全屏）、`kj_…` API 密钥（read/write scope） |
-| 运维 | 分时段计划、按类型保留、备份/恢复、诊断包（自动脱敏）、录像索引对账、切片补齐、存储巡检、`/metrics` 指标 |
+| 运维 | 分时段计划、按类型保留、备份/恢复、诊断包（自动脱敏）、录像索引对账、切片补齐、存储巡检、审计日志（谁改过什么）、磁盘 SMART 健康、`/metrics` 指标 |
 | 云台 | 预置位 / 校准 / 移动追踪（走 MIoT spec RPC；方向键未做） |
 | 客户端 | 安卓 APK（手机 / 安卓 TV）：自动扫局域网找服务端、账号登录、2×2 四宫格直播、遥控器操作；只读，不带管理 |
 
@@ -180,7 +180,7 @@ mqtt: { enabled: false, broker: "tcp://127.0.0.1:1883", prefix: kanjia }
 
 共享与接入：`GET|POST /api/boards`、`PATCH|DELETE /api/boards/{id}`、`POST /api/boards/{id}/rotate`、`GET /share/<token>`、`GET /api/share/<token>/…`、`GET|POST /api/apikeys`、`DELETE /api/apikeys/{id}`。
 
-维护：`GET /api/backup`、`POST /api/backup/restore`、`GET /api/diagnostics`、`GET|POST /api/maintenance/reconcile`、`POST /api/maintenance/clips`、`POST /api/maintenance/archive`、`GET /api/maintenance/patrol?days=7`、`GET /api/cache`、`POST /api/cache/purge`、`GET /api/alerts`、`POST /api/alerts/{id}/ack`。
+维护：`GET /api/backup`、`POST /api/backup/restore`、`GET /api/diagnostics`、`GET|POST /api/maintenance/reconcile`、`POST /api/maintenance/clips`、`POST /api/maintenance/archive`、`GET /api/maintenance/patrol?days=7`、`GET /api/cache`、`POST /api/cache/purge`、`GET /api/alerts`、`POST /api/alerts/{id}/ack`、`GET /api/audit`、`GET /api/audit/facets`、`GET /api/system/disks`（后三个见「运维页」）。
 
 监控：`GET /metrics`（Prometheus 文本格式，需要认证）。
 
@@ -756,13 +756,14 @@ curl -s -X PUT "$BASE/api/lenses/14e50f073c83a0d2%232/rules" -H "Authorization: 
 
 ## 运行告警
 
-事件是「画面里发生了什么」，告警是「这套系统自己出问题了」。三条信号由 `internal/runtime/alerts.go` 每 30 秒检查一次，跟事件过滤完全无关（不看类型、不看分数、不看静默时段）：
+事件是「画面里发生了什么」，告警是「这套系统自己出问题了」。四条信号由 `internal/runtime/alerts.go` 每 30 秒检查一次，跟事件过滤完全无关（不看类型、不看分数、不看静默时段）：
 
 | 类型 | 触发条件 | 解除条件 |
 |---|---|---|
 | `camera_offline` | 相机状态码不是 4 且持续 60 秒（含「自启动以来没连上」） | 状态码回到 4 |
 | `record_gap` | 相机在线，但该镜头最后一个录像段在 15 分钟前就结束了 | 有新段写入 |
 | `disk_low` | 录像盘可用空间低于 5% | 空间回到 5% 以上 |
+| `disk_failing` | 某块盘的 SMART 自检结果是 `failing` | 该盘不再报故障（换盘后自动解除） |
 
 同类型同对象的告警会**折叠成一条**（`count` 累加、`detail` 刷新），由 `alerts(kind, subject) WHERE resolved_ms = 0` 唯一索引保证。恢复后自动置 `resolved_ms`，不会一直挂在列表里；30 天前的行自动清理。
 
@@ -809,6 +810,58 @@ curl -s "$BASE/api/logs?level=info&q=yard" -H "Authorization: Bearer $TOKEN"
 - **写盘失败不会把日志变成刷屏**。磁盘满时只在缓冲里记一条 `logs: cannot write log file`，然后继续写 stdout，不递归地报错。
 
 `/metrics` 里对应的是 `kanjia_log_entries_total{level}`，用来观察警告是不是在持续上涨。
+
+## 运维页
+
+导航栏的「运维」（`#/ops`）回答两个问题：谁改过什么，以及录像所在的盘还能撑多久。
+
+### 审计日志
+
+每条写操作的记录一直都在 `audit` 表里（登录、改设置、动相机、删录像……20 多个调用点），以前只有库里有，现在有页面也有接口：
+
+```bash
+curl -s "$BASE/api/audit?limit=50" -H "Authorization: Bearer $TOKEN"
+curl -s "$BASE/api/audit?actor=admin&action=settings.update&since=1764547200000" -H "Authorization: Bearer $TOKEN"
+curl -s "$BASE/api/audit/facets" -H "Authorization: Bearer $TOKEN"
+```
+
+| 参数 | 含义 |
+|---|---|
+| `actor` / `action` | 精确匹配；动作名形如 `settings.update`、`lens.zones`、`login` |
+| `q` | 在 `detail` 与 `action` 里做子串匹配 |
+| `since` / `until` | 毫秒时间戳 |
+| `before` | 游标：只返回 `id < before` 的行，用来翻页 |
+| `limit` | 1–500，缺省 100 |
+
+返回 `{ok, entries, next_before}`。`next_before` 只在「这一页满了」时出现，拿它当下一页的 `before` 就能一直往回翻；页数不满说明到底了。`facets` 给出动作按次数的排行和所有出现过的操作者，页面上的两个下拉就是用它填的。
+
+这两个接口都要求管理员：只读账号打开运维页会看到「审计日志只有管理员能看」，磁盘那半仍然能看。
+
+### 磁盘健康
+
+```bash
+curl -s "$BASE/api/system/disks" -H "Authorization: Bearer $TOKEN"
+```
+
+每块盘一行：设备名、型号、序列号、容量、机械/固态、温度、重分配扇区、通电时间、健康度。数据来自 `/sys/block`（型号、容量、转速）+ `smartctl -H -A -j`（健康度、温度、重分配扇区、通电时间），缓存 5 分钟，7 块盘并发 4 路、单盘超时 8 秒。
+
+`smartctl` 那一栏是布尔值：容器里读不到盘时它是 `false`，每块盘的 `reason` 里写着 smartctl 的原话（比如 `Operation not permitted`），页面顶部也会给一条提示，而不是干巴巴一个「未知」。
+
+容器里要读 SMART，得同时满足三件事，缺一样都只能看到 `unknown`：
+
+```yaml
+services:
+  kanjia:
+    cap_add:
+      - SYS_RAWIO          # 允许发 ATA 命令
+    devices:               # 逐条列出，加盘要加一行
+      - /dev/sda:/dev/sda
+      - /dev/sdb:/dev/sdb
+```
+
+镜像里已经装了 `smartmontools`。`device_cgroup_rules: ["c 8:* rwm"]` 这种通配写法在部分 NAS 的 daemon 上不生效（`docker inspect` 里规则在、容器里照样 EPERM），所以这里用的是显式设备列表。没列出的盘仍会出现在页面上，健康度 `unknown`、`reason` 说明原因。
+
+健康度只有三种取值：`passed`（正常）、`failing`（即将故障，同时进 `disk_failing` 告警）、`unknown`（读不到，看 `reason`）。
 
 
 

@@ -71,10 +71,13 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("PATCH /api/users/{id}", s.requireAuth(s.requireAdmin(s.handlePatchUser)))
 	mux.HandleFunc("DELETE /api/users/{id}", s.requireAuth(s.requireAdmin(s.handleDeleteUser)))
 	mux.HandleFunc("GET /api/system/info", s.requireAuth(s.handleSystemInfo))
+	mux.HandleFunc("GET /api/system/disks", s.requireAuth(s.handleDisks))
 
 	// The log ring is admin-only: it carries request paths, client addresses
 	// and whatever an error message quoted.
 	mux.HandleFunc("GET /api/logs", s.requireAuth(s.requireAdmin(s.handleLogs)))
+	mux.HandleFunc("GET /api/audit", s.requireAuth(s.requireAdmin(s.handleAudit)))
+	mux.HandleFunc("GET /api/audit/facets", s.requireAuth(s.requireAdmin(s.handleAuditFacets)))
 
 	// Prometheus scraping. Authenticated on purpose: it exposes camera ids,
 	// storage paths and counters, and a scraper can send a bearer token just as
@@ -225,4 +228,3 @@ func New(d Deps) http.Handler {
 		commonHeaders,
 	)
 }
-

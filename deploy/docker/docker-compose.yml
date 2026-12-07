@@ -9,6 +9,10 @@
 #   devices /dev/dri    VAAPI/QuickSync decode+encode of the three 1080p streams.
 #   cap_add SYS_NICE    the daemon runs with Nice=-5 (set in code) so recording
 #                       is not starved by the AI inference threads.
+#   cap_add SYS_RAWIO   smartctl needs a raw ioctl to read SMART data.
+#   devices /dev/sd*    SMART also needs to open the disks, and Docker only
+#                       allows devices listed here. Add a line when you add a
+#                       disk; the ops page names the ones it cannot read.
 #   volumes //SAME//    data_dir, lib_dir, models and config paths are absolute
 #                       in config.yaml; mounting the install root at its own path
 #                       keeps every write on the real filesystem instead of the
@@ -26,8 +30,23 @@ services:
     network_mode: host
     devices:
       - /dev/dri:/dev/dri
+      # SMART reads the disk itself. Docker only lets a container open devices
+      # listed here — the wildcard `device_cgroup_rules` form is ignored by the
+      # daemon on this NAS, which is why this is an explicit list. A disk that
+      # is not here still shows up in the ops page (it is visible in /sys/block)
+      # with "unknown" health and the reason smartctl gives.
+      - /dev/sda:/dev/sda
+      - /dev/sdb:/dev/sdb
+      - /dev/sdc:/dev/sdc
+      - /dev/sdd:/dev/sdd
+      - /dev/sde:/dev/sde
+      - /dev/sdf:/dev/sdf
+      - /dev/sdg:/dev/sdg
     cap_add:
       - SYS_NICE
+      # smartctl talks to the disk through SG_IO, which is a raw device ioctl.
+      # Without it the ops page can still list the disks but not their health.
+      - SYS_RAWIO
     ulimits:
       nofile: 65536
     environment:

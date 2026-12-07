@@ -18,7 +18,7 @@
 | 通知 | MQTT、Webhook（HMAC）、SMTP、ntfy/Telegram；按类型/分数/静默时段/指定人过滤 |
 | 告警 | 相机离线、录像中断、磁盘水位；折叠计数 + 确认 |
 | 安全 | 限流、TOTP、多账号与只读角色、会话吊销、API 密钥、免登录共享看板 |
-| 运维 | 分时段计划、备份/恢复、诊断包、索引对账、切片补齐、存储巡检、`/metrics` |
+| 运维 | 分时段计划、备份/恢复、诊断包、索引对账、切片补齐、存储巡检、审计日志、磁盘 SMART、`/metrics` |
 | 客户端 | 安卓 APK（手机/电视）：扫网段、登录、2×2 直播、遥控器 |
 
 对照下来，骨架不缺。缺的是「每天都会碰到」的那几处。
@@ -54,14 +54,15 @@ v0.27.3 之后，WebRTC 那条 Opus 轨也直通了。**还差 RTSP 源**（`rts
 米家源取决于 `libmiot_camera_lite` 是否暴露音频——如果不暴露，就明确标注「该来源无音频」，
 不静默丢。
 
-### 4. 摄像头参数改不了
+### 4. 摄像头参数改不了 —— 排期 v0.28.1
 
 ONVIF 只做了发现和取流。改分辨率、帧率、码率、OSD、NTP、红外开关，都得回米家/厂商 App。
 
 代价：中。ONVIF 的 `GetVideoEncoderConfigurations` / `SetVideoEncoderConfiguration` 是标准动作，
 但海康、大华、TP-Link 的实现有差异，要按能力探测，不支持的项灰掉并说明原因。
+家里两台相机都走小米云，没有 ONVIF 设备可验，所以这一条单独放一个版本，先用假设备把协议层钉住。
 
-### 5. 磁盘坏了才知道
+### 5. 磁盘坏了才知道 —— 已补（v0.28.0）
 
 有水位巡检（`/api/maintenance/patrol`），没有 SMART。硬盘是这套系统里唯一会突然死掉的部件。
 
@@ -133,11 +134,31 @@ ONVIF 只做了发现和取流。改分辨率、帧率、码率、OSD、NTP、�
   要读 `pc.getStats()` 的 `inbound-rtp`：实测 `packets=122 samples=226080 bytes=7547`。
 - 做完这一版，「声音」那张表没有「暂时没有」的格子了。
 
-### v0.28.0 管理面
+### v0.28.0 运维页：审计与磁盘 —— 已完成（2026-12-07）
 
-- 摄像头参数页（ONVIF 编码配置 + OSD + NTP；小米走 MIoT spec RPC）。
-- 磁盘 SMART 接进告警。
-- 审计日志页（`Store.Audit` 已有数据，缺一个界面）。
+- 计划里的「摄像头参数页」没做：家里两台相机都走小米云（`source: auto`，MIoT），网络上没有
+  ONVIF 设备，写出来也没法验；拆到 v0.28.1，先用假设备把协议层和单测做掉。
+- 审计：数据早就在写（`Store.Audit` 被 20 多处调用），只是没有出口。新增
+  `GET /api/audit`（actor / action / 关键词 / 时间窗 / `before` 游标，`limit` 1–500）与
+  `GET /api/audit/facets`（动作按次数、操作者去重），都只有管理员能看。
+- 磁盘：`GET /api/system/disks` 读 `/sys/block` 拿型号、序列号、容量、转速，`smartctl -H -A -j`
+  拿健康度、温度、重分配扇区、通电时间；结果缓存 5 分钟，7 块盘并发 4 路、单盘超时 8 秒。
+  SMART 报故障时进告警（`disk_failing`）。
+- 容器里要三样东西才能读 SMART：`smartmontools` 进镜像、`cap_add: SYS_RAWIO`、`devices:` 逐条
+  列出盘。`device_cgroup_rules: ["c 8:* rwm"]` 在这个 NAS 的 daemon 上不生效（`docker inspect`
+  里规则在、照样 EPERM），只能写死设备列表；没列出的盘仍会出现在页面上，健康度 `unknown` 并带上
+  smartctl 的原话。
+- 页面：「运维」tab，两个页签。审计 5 列 + 三个筛选 + 关键词 + 加载更多；磁盘 7 列 + 健康徽标。
+  重分配扇区 `0` 是有意义的答案，所以后端这两个字段不带 `omitempty`。
+
+### v0.28.1 摄像头参数页
+
+- `internal/onvif/media.go`：GetProfiles / GetVideoEncoderConfiguration /
+  SetVideoEncoderConfiguration / GetOSD / SetOSD / GetNTP / SetNTP。
+- 相机对话框加「参数」页：分辨率、帧率、码率上限、GOP、OSD 名称与时间戳开关、NTP 服务器。
+- 小米相机走 MIoT spec RPC，和 ONVIF 是两套；先做 ONVIF，小米那边确认 spec 里有没有可写的
+  编码配置再定。
+- 验收只能靠 httptest 假设备 + 真机手动试；家里没有 ONVIF 设备，所以要写清「没验过」的部分。
 
 ## 明确不做，或者缓做
 

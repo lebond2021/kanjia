@@ -15,7 +15,7 @@ FROM debian:12-slim
 # "Failed to initialise VAAPI connection: -1 (unknown libva error)".
 RUN apt-get update \
  && apt-get install -y --no-install-recommends \
-      ffmpeg ca-certificates tzdata curl util-linux procps \
+      ffmpeg ca-certificates tzdata curl util-linux procps smartmontools \
       intel-media-va-driver i965-va-driver vainfo \
  && rm -rf /var/lib/apt/lists/*
 

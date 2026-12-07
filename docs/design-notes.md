@@ -1252,3 +1252,42 @@ WebRTC 不需要这一层：浏览器本来就支持 Opus，摄像头发出来�
 
 没做的：RTSP 源的音轨（`rtspsource.go` 仍只解视频，AAC/PCMA 要另接一路解码），
 以及 TURN（跨公网仍然只能回落 MSE）。
+
+## 运维页：审计本来就有，缺的是出口（v0.28.0，2026-12-07）
+
+审计表从早期就在写，`store.Audit` 有二十多个调用点，登录、改设置、动相机、删录像都在里面。
+问题是只有库里有——出事的时候要 ssh 上去 `sqlite3` 查，等于没有。这一版补的是出口，不是数据。
+
+分页用 `id` 游标（`before`）而不是 `offset`：审计是只增表，翻页时新行会不断插到最前面，
+offset 分页要么漏行要么重复。游标翻的是「比这个 id 更老的」，天然稳定。
+`next_before` 只在「这一页满了」时返回——不满就是到底了，省一次空请求。
+
+两个下拉（操作者、动作）由 `GET /api/audit/facets` 填，动作按出现次数排前 200、操作者去重取前 100。
+好处是不会让人去猜一个不存在的操作者名字，坏处是多一次请求；这个页面本来就不是高频页面，值得。
+
+两个接口都挂在 `requireAdmin` 下。只读账号打开运维页，审计那半是「只有管理员能看」，
+磁盘那半照常——磁盘健康和权限无关，没必要一起挡掉。
+
+### SMART 在容器里要三样东西
+
+1. 镜像里有 `smartmontools`（`Dockerfile` 的 apt 列表）。
+2. `cap_add: SYS_RAWIO`，否则发不出 ATA 命令。
+3. `devices:` 逐条列出盘（`/dev/sda` …）。
+
+第三样是被逼的。`device_cgroup_rules: ["c 8:* rwm"]` 这种通配写法在部分 NAS 的 daemon 上
+不生效：`docker inspect` 里规则明明在，容器里 `dd` 和 `smartctl` 还是 `Operation not permitted`；
+`docker run --device-cgroup-rule` 也一样。`--privileged` 能读，但为了看温度把整个宿主机交出去不值。
+所以写成显式列表，加盘要加一行——这个代价写在 compose 注释和 README 里。
+
+没列出的盘不会从页面上消失：`/sys/block` 照样能枚举到，健康度是 `unknown`，
+`reason` 里带 smartctl 的原话（`smartctl.messages[]` 里 `severity=error` 的第一条）。
+「读不到」和「没问题」在页面上必须是两种样子，否则这个页面会骗人。
+
+单盘超时 8 秒是实测出来的：16 TB 的 `sdg` 用 4 秒会 `signal: killed`，读出来是 unknown。
+七块盘串行跑一轮要几十秒，改成并发 4 路、结果按原顺序排；5 分钟缓存，因为 SMART 不会一秒一变。
+
+重分配扇区 `0` 是**有意义的答案**，所以这两个字段不带 `omitempty`——前端第一次就是被这个坑到，
+0 被 JSON 省掉，页面渲染成 `undefined`。现在后端总是发，前端再兜一层 `?? "—"`。
+
+没做：ONVIF 参数页（家里两台都是小米云，没有 ONVIF 设备可验，拆到 v0.28.1）、
+SMART 自检（`smartctl -t short` 会占用盘，应该在维护窗口里手动跑）、温度历史曲线（要另存时序）。
