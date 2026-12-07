@@ -14,9 +14,9 @@ func fill(rgb []byte, w, h, x0, y0, x1, y1 int, v byte) {
 func TestContentRectTrimsLetterbox(t *testing.T) {
 	const w, h = 96, 96
 	rgb := make([]byte, w*h*3)
-	fill(rgb, w, h, 0, 0, w, 24, 0)     // top bar
-	fill(rgb, w, h, 0, 72, w, h, 0)     // bottom bar
-	fill(rgb, w, h, 0, 24, w, 72, 200)  // video area
+	fill(rgb, w, h, 0, 0, w, 24, 0)    // top bar
+	fill(rgb, w, h, 0, 72, w, h, 0)    // bottom bar
+	fill(rgb, w, h, 0, 24, w, 72, 200) // video area
 	x0, y0, cw, ch := contentRect(rgb, w, h)
 	if x0 != 0 || cw != w {
 		t.Fatalf("x0=%d cw=%d, want 0/%d", x0, cw, w)

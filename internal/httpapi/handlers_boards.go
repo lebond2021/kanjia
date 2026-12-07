@@ -10,16 +10,16 @@ import (
 
 // boardPayload is the admin-side shape for creating and editing a share board.
 type boardPayload struct {
-	Name        string   `json:"name"`
-	Layout      string   `json:"layout"`       // grid | wall
-	Lenses      []string `json:"lenses"`       // lens ids, in display order
-	ShowEvents  *bool    `json:"show_events"`  // default true
-	ExpireDays  int      `json:"expire_days"`  // 0 = never
-	Enabled     *bool    `json:"enabled"`      // default true
+	Name       string   `json:"name"`
+	Layout     string   `json:"layout"`      // grid | wall
+	Lenses     []string `json:"lenses"`      // lens ids, in display order
+	ShowEvents *bool    `json:"show_events"` // default true
+	ExpireDays int      `json:"expire_days"` // 0 = never
+	Enabled    *bool    `json:"enabled"`     // default true
 }
 
 const (
-	boardLayoutGrid = "grid"
+	boardLayoutGrid     = "grid"
 	boardLayoutWall     = "wall"
 	boardLayoutCarousel = "carousel"
 )

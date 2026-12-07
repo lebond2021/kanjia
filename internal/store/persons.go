@@ -272,7 +272,8 @@ func (s *Store) CountFacesWithOtherModel(ctx context.Context, model string) (int
 
 // FacesWithOtherModel lists enrolled faces that were produced by a different
 // recognizer than the one currently configured.
-func (s *Store) FacesWithOtherModel(ctx context.Context, model string) ([]FaceRecord, error) {	rows, err := s.query(ctx,
+func (s *Store) FacesWithOtherModel(ctx context.Context, model string) ([]FaceRecord, error) {
+	rows, err := s.query(ctx,
 		`SELECT id, person_id, thumb_path, source, model, created_at, vec FROM faces WHERE model <> ? ORDER BY id`, model)
 	if err != nil {
 		return nil, fmt.Errorf("store: stale faces: %w", err)

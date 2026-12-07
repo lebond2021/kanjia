@@ -869,12 +869,12 @@ type FaceProbe struct {
 
 // FaceStatus reports why recognition is or is not running.
 type FaceStatus struct {
-	Enabled   bool   `json:"enabled"`
-	Ready     bool   `json:"ready"`
-	DetModel  bool   `json:"det_model"`
-	RecModel  bool   `json:"rec_model"`
-	Persons   int    `json:"persons"`
-	Faces     int    `json:"faces"`
+	Enabled   bool    `json:"enabled"`
+	Ready     bool    `json:"ready"`
+	DetModel  bool    `json:"det_model"`
+	RecModel  bool    `json:"rec_model"`
+	Persons   int     `json:"persons"`
+	Faces     int     `json:"faces"`
 	Threshold float64 `json:"match_threshold"`
 	Margin    float64 `json:"match_margin"`
 	// Counters answers "why so few faces": how many person events were looked

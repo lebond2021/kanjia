@@ -43,91 +43,91 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 		// camera that is not delivering frames, which is exactly what an alert is
 		// about.
 		if st := live.CameraStatuses(); len(st) > 0 {
-		metric("kanjia_camera_status", "MIoT status code per camera (4 = streaming).", "gauge")
-		for _, id := range sortedKeys(st) {
-			fmt.Fprintf(&b, "kanjia_camera_status{camera=\"%s\"} %d\n", labelEsc(id), st[id])
-		}
-	}
-
-	if rows := live.MotionStats(); len(rows) > 0 {
-		metric("kanjia_motion_frames_total", "Frames sampled by the motion detector.", "counter")
-		for _, m := range rows {
-			fmt.Fprintf(&b, "kanjia_motion_frames_total{lens=\"%s\"} %d\n", labelEsc(m.Lens), m.Frames)
-		}
-		metric("kanjia_motion_events_total", "Motion events produced.", "counter")
-		for _, m := range rows {
-			fmt.Fprintf(&b, "kanjia_motion_events_total{lens=\"%s\"} %d\n", labelEsc(m.Lens), m.Events)
-		}
-		metric("kanjia_motion_score", "Share of unmasked cells that changed on the last sample.", "gauge")
-		for _, m := range rows {
-			fmt.Fprintf(&b, "kanjia_motion_score{lens=\"%s\"} %s\n", labelEsc(m.Lens), val(m.LastScore))
-		}
-		metric("kanjia_motion_changed_cells", "Cells that changed on the last sample (out of 256).", "gauge")
-		for _, m := range rows {
-			fmt.Fprintf(&b, "kanjia_motion_changed_cells{lens=\"%s\"} %d\n", labelEsc(m.Lens), m.LastChanged)
-		}
-	}
-
-	if rows := live.AIStatus().Lenses; len(rows) > 0 {
-		metric("kanjia_ai_frames_total", "Frames offered to the detector.", "counter")
-		for _, a := range rows {
-			fmt.Fprintf(&b, "kanjia_ai_frames_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.Frames)
-		}
-		metric("kanjia_ai_events_total", "AI events produced.", "counter")
-		for _, a := range rows {
-			fmt.Fprintf(&b, "kanjia_ai_events_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.Events)
-		}
-		metric("kanjia_ai_skipped_still_total", "Frames skipped before inference because nothing moved.", "counter")
-		for _, a := range rows {
-			fmt.Fprintf(&b, "kanjia_ai_skipped_still_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.SkippedStill)
-		}
-		metric("kanjia_ai_dropped_static_total", "Detections dropped as a fixed scene object.", "counter")
-		for _, a := range rows {
-			fmt.Fprintf(&b, "kanjia_ai_dropped_static_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.DroppedStatic)
-		}
-		metric("kanjia_ai_dropped_still_total", "Detections dropped because no motion was under the box.", "counter")
-		for _, a := range rows {
-			fmt.Fprintf(&b, "kanjia_ai_dropped_still_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.DroppedStill)
-		}
-		metric("kanjia_ai_dropped_transient_total", "Detections dropped because they lasted a single frame.", "counter")
-		for _, a := range rows {
-			fmt.Fprintf(&b, "kanjia_ai_dropped_transient_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.DroppedTransient)
-		}
-		metric("kanjia_ai_latency_ms", "Inference time of the last frame.", "gauge")
-		for _, a := range rows {
-			fmt.Fprintf(&b, "kanjia_ai_latency_ms{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.LatencyMS)
-		}
-	}
-
-	if rows := live.RecorderStats(); len(rows) > 0 {
-		metric("kanjia_recorder_segments_total", "Segments written since start.", "counter")
-		for _, r := range rows {
-			fmt.Fprintf(&b, "kanjia_recorder_segments_total{lens=\"%s\"} %d\n", labelEsc(r.Lens), r.Segments)
-		}
-		metric("kanjia_recorder_bytes", "Bytes written since start.", "counter")
-		for _, r := range rows {
-			fmt.Fprintf(&b, "kanjia_recorder_bytes{lens=\"%s\"} %d\n", labelEsc(r.Lens), r.Bytes)
-		}
-		metric("kanjia_recorder_dropped_total", "Frames dropped by the recorder.", "counter")
-		for _, r := range rows {
-			fmt.Fprintf(&b, "kanjia_recorder_dropped_total{lens=\"%s\"} %d\n", labelEsc(r.Lens), r.Dropped)
-		}
-		metric("kanjia_recorder_open", "Whether a segment is currently being written.", "gauge")
-		for _, r := range rows {
-			if r.Open {
-				fmt.Fprintf(&b, "kanjia_recorder_open{lens=\"%s\"} 1\n", labelEsc(r.Lens))
-			} else {
-				fmt.Fprintf(&b, "kanjia_recorder_open{lens=\"%s\"} 0\n", labelEsc(r.Lens))
+			metric("kanjia_camera_status", "MIoT status code per camera (4 = streaming).", "gauge")
+			for _, id := range sortedKeys(st) {
+				fmt.Fprintf(&b, "kanjia_camera_status{camera=\"%s\"} %d\n", labelEsc(id), st[id])
 			}
 		}
-		// A viewer that never goes away means a transcode is running for nobody.
-		if v := live.WebRTCViewers(); len(v) > 0 {
-			metric("kanjia_webrtc_viewers", "WebRTC viewers attached, by lens.", "gauge")
-			for _, lens := range sortedKeys(v) {
-				fmt.Fprintf(&b, "kanjia_webrtc_viewers{lens=\"%s\"} %d\n", labelEsc(lens), v[lens])
+
+		if rows := live.MotionStats(); len(rows) > 0 {
+			metric("kanjia_motion_frames_total", "Frames sampled by the motion detector.", "counter")
+			for _, m := range rows {
+				fmt.Fprintf(&b, "kanjia_motion_frames_total{lens=\"%s\"} %d\n", labelEsc(m.Lens), m.Frames)
+			}
+			metric("kanjia_motion_events_total", "Motion events produced.", "counter")
+			for _, m := range rows {
+				fmt.Fprintf(&b, "kanjia_motion_events_total{lens=\"%s\"} %d\n", labelEsc(m.Lens), m.Events)
+			}
+			metric("kanjia_motion_score", "Share of unmasked cells that changed on the last sample.", "gauge")
+			for _, m := range rows {
+				fmt.Fprintf(&b, "kanjia_motion_score{lens=\"%s\"} %s\n", labelEsc(m.Lens), val(m.LastScore))
+			}
+			metric("kanjia_motion_changed_cells", "Cells that changed on the last sample (out of 256).", "gauge")
+			for _, m := range rows {
+				fmt.Fprintf(&b, "kanjia_motion_changed_cells{lens=\"%s\"} %d\n", labelEsc(m.Lens), m.LastChanged)
 			}
 		}
-	}
+
+		if rows := live.AIStatus().Lenses; len(rows) > 0 {
+			metric("kanjia_ai_frames_total", "Frames offered to the detector.", "counter")
+			for _, a := range rows {
+				fmt.Fprintf(&b, "kanjia_ai_frames_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.Frames)
+			}
+			metric("kanjia_ai_events_total", "AI events produced.", "counter")
+			for _, a := range rows {
+				fmt.Fprintf(&b, "kanjia_ai_events_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.Events)
+			}
+			metric("kanjia_ai_skipped_still_total", "Frames skipped before inference because nothing moved.", "counter")
+			for _, a := range rows {
+				fmt.Fprintf(&b, "kanjia_ai_skipped_still_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.SkippedStill)
+			}
+			metric("kanjia_ai_dropped_static_total", "Detections dropped as a fixed scene object.", "counter")
+			for _, a := range rows {
+				fmt.Fprintf(&b, "kanjia_ai_dropped_static_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.DroppedStatic)
+			}
+			metric("kanjia_ai_dropped_still_total", "Detections dropped because no motion was under the box.", "counter")
+			for _, a := range rows {
+				fmt.Fprintf(&b, "kanjia_ai_dropped_still_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.DroppedStill)
+			}
+			metric("kanjia_ai_dropped_transient_total", "Detections dropped because they lasted a single frame.", "counter")
+			for _, a := range rows {
+				fmt.Fprintf(&b, "kanjia_ai_dropped_transient_total{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.DroppedTransient)
+			}
+			metric("kanjia_ai_latency_ms", "Inference time of the last frame.", "gauge")
+			for _, a := range rows {
+				fmt.Fprintf(&b, "kanjia_ai_latency_ms{lens=\"%s\"} %d\n", labelEsc(a.Lens), a.LatencyMS)
+			}
+		}
+
+		if rows := live.RecorderStats(); len(rows) > 0 {
+			metric("kanjia_recorder_segments_total", "Segments written since start.", "counter")
+			for _, r := range rows {
+				fmt.Fprintf(&b, "kanjia_recorder_segments_total{lens=\"%s\"} %d\n", labelEsc(r.Lens), r.Segments)
+			}
+			metric("kanjia_recorder_bytes", "Bytes written since start.", "counter")
+			for _, r := range rows {
+				fmt.Fprintf(&b, "kanjia_recorder_bytes{lens=\"%s\"} %d\n", labelEsc(r.Lens), r.Bytes)
+			}
+			metric("kanjia_recorder_dropped_total", "Frames dropped by the recorder.", "counter")
+			for _, r := range rows {
+				fmt.Fprintf(&b, "kanjia_recorder_dropped_total{lens=\"%s\"} %d\n", labelEsc(r.Lens), r.Dropped)
+			}
+			metric("kanjia_recorder_open", "Whether a segment is currently being written.", "gauge")
+			for _, r := range rows {
+				if r.Open {
+					fmt.Fprintf(&b, "kanjia_recorder_open{lens=\"%s\"} 1\n", labelEsc(r.Lens))
+				} else {
+					fmt.Fprintf(&b, "kanjia_recorder_open{lens=\"%s\"} 0\n", labelEsc(r.Lens))
+				}
+			}
+			// A viewer that never goes away means a transcode is running for nobody.
+			if v := live.WebRTCViewers(); len(v) > 0 {
+				metric("kanjia_webrtc_viewers", "WebRTC viewers attached, by lens.", "gauge")
+				for _, lens := range sortedKeys(v) {
+					fmt.Fprintf(&b, "kanjia_webrtc_viewers{lens=\"%s\"} %d\n", labelEsc(lens), v[lens])
+				}
+			}
+		}
 	}
 
 	// Log volume. A warn counter that keeps climbing is the cheapest "something

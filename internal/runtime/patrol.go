@@ -2,8 +2,8 @@ package runtime
 
 import (
 	"context"
-	"fmt"
 	"errors"
+	"fmt"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -183,4 +183,3 @@ func appendGap(gaps []PatrolGap, from, to int64) []PatrolGap {
 }
 
 func gapLen(g PatrolGap) int64 { return g.ToMS - g.FromMS }
-

@@ -7,9 +7,9 @@ import "testing"
 // not cheap.
 func TestScanBoundsClamps(t *testing.T) {
 	cases := []struct {
-		inH, inL   int
-		wantH      int
-		wantL      int
+		inH, inL    int
+		wantH       int
+		wantL       int
 		description string
 	}{
 		{0, 0, 24, 40, "defaults"},

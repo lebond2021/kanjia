@@ -5,8 +5,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"time"
 	"strings"
+	"time"
 
 	"kanjia/internal/config"
 	"kanjia/internal/runtime"
@@ -224,14 +224,13 @@ func (s *Server) handlePlanStates(w http.ResponseWriter, r *http.Request) {
 	for _, sc := range rows {
 		out = append(out, map[string]any{
 			"id": sc.ID, "name": sc.Name, "lens_id": sc.LensID,
-			"active": runtime.ScheduleActive(sc, now),
+			"active":    runtime.ScheduleActive(sc, now),
 			"days_text": runtime.DayLabels(sc.Days),
 			"window":    clockText(sc.StartMin) + "–" + clockText(sc.EndMin),
 		})
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "now_ms": now.UnixMilli(), "plans": out})
 }
-
 
 func nowTime() time.Time { return time.Now() }
 

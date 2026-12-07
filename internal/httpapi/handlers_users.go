@@ -161,4 +161,3 @@ func viewerPathAllowed(r *http.Request) bool {
 	}
 	return false
 }
-

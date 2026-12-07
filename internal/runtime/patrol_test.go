@@ -101,4 +101,3 @@ func TestPatrolStorageCountsDiskMismatches(t *testing.T) {
 		t.Fatalf("disk bytes = %d", rep.DiskBytes)
 	}
 }
-

@@ -12,67 +12,67 @@ import (
 
 // settingsPayload is the runtime-tunable subset exposed to the UI.
 type settingsPayload struct {
-	SegmentSec      int     `json:"segment_sec"`
-	RecordMode      string  `json:"record_mode"`
-	RetainDays      int     `json:"retain_days"`
-	EventRetainDays int     `json:"event_retain_days"`
+	SegmentSec      int    `json:"segment_sec"`
+	RecordMode      string `json:"record_mode"`
+	RetainDays      int    `json:"retain_days"`
+	EventRetainDays int    `json:"event_retain_days"`
 	// EventRetainByType overrides event_retain_days per type; 0 means inherit.
 	EventRetainByType map[string]int `json:"event_retain_by_type"`
-	WaterPercent    int     `json:"water_percent"`
-	MinFreeGB       int     `json:"min_free_gb"`
-	RecordingsDir   string  `json:"recordings_dir"`
-	ArchiveDir      string  `json:"archive_dir"`
-	ArchiveAfterDays int    `json:"archive_after_days"`
-	ArchiveMove     bool    `json:"archive_move"`
-	Audio           bool    `json:"audio"`
-	CacheDir        string  `json:"cache_dir"`
-	CacheLimitGB    int     `json:"cache_limit_gb"`
-	MotionEnabled   bool    `json:"motion_enabled"`
-	Threshold       float64 `json:"motion_threshold"`
-	IntervalMs      int     `json:"motion_interval_ms"`
-	CooldownSec     int     `json:"motion_cooldown_sec"`
-	ConfirmFrames   int     `json:"motion_confirm_frames"`
-	AIEnabled       bool    `json:"ai_enabled"`
-	MinScore        float64 `json:"ai_min_score"`
-	AIFPS           float64 `json:"ai_fps"`
-	AIEventGapSec   int     `json:"ai_event_gap_sec"`
-	AIProvider      string  `json:"ai_provider"`
-	AIThreads       int     `json:"ai_threads"`
-	AIOpenVINODev   string  `json:"ai_openvino_device"`
-	AIClasses       []int   `json:"ai_classes"`
+	WaterPercent      int            `json:"water_percent"`
+	MinFreeGB         int            `json:"min_free_gb"`
+	RecordingsDir     string         `json:"recordings_dir"`
+	ArchiveDir        string         `json:"archive_dir"`
+	ArchiveAfterDays  int            `json:"archive_after_days"`
+	ArchiveMove       bool           `json:"archive_move"`
+	Audio             bool           `json:"audio"`
+	CacheDir          string         `json:"cache_dir"`
+	CacheLimitGB      int            `json:"cache_limit_gb"`
+	MotionEnabled     bool           `json:"motion_enabled"`
+	Threshold         float64        `json:"motion_threshold"`
+	IntervalMs        int            `json:"motion_interval_ms"`
+	CooldownSec       int            `json:"motion_cooldown_sec"`
+	ConfirmFrames     int            `json:"motion_confirm_frames"`
+	AIEnabled         bool           `json:"ai_enabled"`
+	MinScore          float64        `json:"ai_min_score"`
+	AIFPS             float64        `json:"ai_fps"`
+	AIEventGapSec     int            `json:"ai_event_gap_sec"`
+	AIProvider        string         `json:"ai_provider"`
+	AIThreads         int            `json:"ai_threads"`
+	AIOpenVINODev     string         `json:"ai_openvino_device"`
+	AIClasses         []int          `json:"ai_classes"`
 	// AIClassMinScore is the per-kind detector threshold: a cat is far smaller
 	// than a car, so one global cut either misses pets or floods on lanterns.
 	AIClassMinScore map[string]float64 `json:"ai_class_min_score"`
-	LiveHeight      int     `json:"live_height"`
-	LiveCodec       string  `json:"live_codec"`
-	PlaybackHeight  int     `json:"playback_height"`
-	HLSSegmentSec   int     `json:"hls_segment_sec"`
-	HLSListSize     int     `json:"hls_list_size"`
-	HLSIdleSec      int     `json:"hls_idle_sec"`
-	RTSPEnabled     bool    `json:"rtsp_enabled"`
-	RTSPAddr        string  `json:"rtsp_addr"`
-	RTSPUsername    string  `json:"rtsp_username"`
-	RTSPPassword    string  `json:"rtsp_password"`
-	MQTTEnabled     bool    `json:"mqtt_enabled"`
-	MQTTBroker      string  `json:"mqtt_broker"`
-	MQTTPrefix      string  `json:"mqtt_prefix"`
-	MQTTUsername    string  `json:"mqtt_username"`
-	MQTTPassword    string  `json:"mqtt_password"`
-	WebhookURL      string  `json:"webhook_url"`
-	WebhookSecret   string  `json:"webhook_secret"`
+	LiveHeight      int                `json:"live_height"`
+	LiveCodec       string             `json:"live_codec"`
+	PlaybackHeight  int                `json:"playback_height"`
+	HLSSegmentSec   int                `json:"hls_segment_sec"`
+	HLSListSize     int                `json:"hls_list_size"`
+	HLSIdleSec      int                `json:"hls_idle_sec"`
+	RTSPEnabled     bool               `json:"rtsp_enabled"`
+	RTSPAddr        string             `json:"rtsp_addr"`
+	RTSPUsername    string             `json:"rtsp_username"`
+	RTSPPassword    string             `json:"rtsp_password"`
+	MQTTEnabled     bool               `json:"mqtt_enabled"`
+	MQTTBroker      string             `json:"mqtt_broker"`
+	MQTTPrefix      string             `json:"mqtt_prefix"`
+	MQTTUsername    string             `json:"mqtt_username"`
+	MQTTPassword    string             `json:"mqtt_password"`
+	WebhookURL      string             `json:"webhook_url"`
+	WebhookSecret   string             `json:"webhook_secret"`
 	// Push channels for operational alerts; see runtime/alerts.go.
 	NtfyURL        string `json:"ntfy_url"`
 	NtfyToken      string `json:"ntfy_token"`
 	TelegramToken  string `json:"telegram_token"`
 	TelegramChatID string `json:"telegram_chat_id"`
-	SMTPHost        string  `json:"smtp_host"`
-	SMTPPort        int     `json:"smtp_port"`
-	SMTPUser        string  `json:"smtp_user"`
-	SMTPPass        string  `json:"smtp_pass"`
-	SMTPFrom        string  `json:"smtp_from"`
-	SMTPTo          string  `json:"smtp_to"`
-	SMTPTLS         bool    `json:"smtp_tls"`
-	Encoder         string  `json:"encoder"`
+	SMTPHost       string `json:"smtp_host"`
+	SMTPPort       int    `json:"smtp_port"`
+	SMTPUser       string `json:"smtp_user"`
+	SMTPPass       string `json:"smtp_pass"`
+	SMTPFrom       string `json:"smtp_from"`
+	SMTPTo         string `json:"smtp_to"`
+	SMTPTLS        bool   `json:"smtp_tls"`
+	Encoder        string `json:"encoder"`
 
 	NotifyEnabled     bool     `json:"notify_enabled"`
 	MailEnabled       bool     `json:"mail_enabled"`
@@ -99,65 +99,65 @@ type settingsPayload struct {
 // must not reset fields the caller never mentioned: sending only webhook_url
 // used to zero out retain_days, which silently disabled retention.
 type settingsPatch struct {
-	SegmentSec      *int     `json:"segment_sec"`
-	RecordMode      *string  `json:"record_mode"`
-	RetainDays      *int     `json:"retain_days"`
-	EventRetainDays *int     `json:"event_retain_days"`
+	SegmentSec        *int            `json:"segment_sec"`
+	RecordMode        *string         `json:"record_mode"`
+	RetainDays        *int            `json:"retain_days"`
+	EventRetainDays   *int            `json:"event_retain_days"`
 	EventRetainByType *map[string]int `json:"event_retain_by_type"`
-	WaterPercent    *int     `json:"water_percent"`
-	MinFreeGB       *int     `json:"min_free_gb"`
-	RecordingsDir   *string  `json:"recordings_dir"`
-	ArchiveDir      *string  `json:"archive_dir"`
-	ArchiveAfterDays *int    `json:"archive_after_days"`
-	ArchiveMove     *bool    `json:"archive_move"`
-	Audio           *bool    `json:"audio"`
-	CacheDir        *string  `json:"cache_dir"`
-	CacheLimitGB    *int     `json:"cache_limit_gb"`
-	MotionEnabled   *bool    `json:"motion_enabled"`
-	Threshold       *float64 `json:"motion_threshold"`
-	IntervalMs      *int     `json:"motion_interval_ms"`
-	CooldownSec     *int     `json:"motion_cooldown_sec"`
-	ConfirmFrames   *int     `json:"motion_confirm_frames"`
-	AIEnabled       *bool    `json:"ai_enabled"`
-	MinScore        *float64 `json:"ai_min_score"`
-	AIFPS           *float64 `json:"ai_fps"`
-	AIEventGapSec   *int     `json:"ai_event_gap_sec"`
-	AIProvider      *string  `json:"ai_provider"`
-	AIThreads       *int     `json:"ai_threads"`
-	AIOpenVINODev   *string  `json:"ai_openvino_device"`
-	AIClasses       *[]int   `json:"ai_classes"`
+	WaterPercent      *int            `json:"water_percent"`
+	MinFreeGB         *int            `json:"min_free_gb"`
+	RecordingsDir     *string         `json:"recordings_dir"`
+	ArchiveDir        *string         `json:"archive_dir"`
+	ArchiveAfterDays  *int            `json:"archive_after_days"`
+	ArchiveMove       *bool           `json:"archive_move"`
+	Audio             *bool           `json:"audio"`
+	CacheDir          *string         `json:"cache_dir"`
+	CacheLimitGB      *int            `json:"cache_limit_gb"`
+	MotionEnabled     *bool           `json:"motion_enabled"`
+	Threshold         *float64        `json:"motion_threshold"`
+	IntervalMs        *int            `json:"motion_interval_ms"`
+	CooldownSec       *int            `json:"motion_cooldown_sec"`
+	ConfirmFrames     *int            `json:"motion_confirm_frames"`
+	AIEnabled         *bool           `json:"ai_enabled"`
+	MinScore          *float64        `json:"ai_min_score"`
+	AIFPS             *float64        `json:"ai_fps"`
+	AIEventGapSec     *int            `json:"ai_event_gap_sec"`
+	AIProvider        *string         `json:"ai_provider"`
+	AIThreads         *int            `json:"ai_threads"`
+	AIOpenVINODev     *string         `json:"ai_openvino_device"`
+	AIClasses         *[]int          `json:"ai_classes"`
 	// AIClassMinScore replaces the whole map: send {} to fall back to
 	// ai_min_score for every kind.
 	AIClassMinScore *map[string]float64 `json:"ai_class_min_score"`
-	LiveHeight      *int     `json:"live_height"`
-	LiveCodec       *string  `json:"live_codec"`
-	PlaybackHeight  *int     `json:"playback_height"`
-	HLSSegmentSec   *int     `json:"hls_segment_sec"`
-	HLSListSize     *int     `json:"hls_list_size"`
-	HLSIdleSec      *int     `json:"hls_idle_sec"`
-	RTSPEnabled     *bool    `json:"rtsp_enabled"`
-	RTSPAddr        *string  `json:"rtsp_addr"`
-	RTSPUsername    *string  `json:"rtsp_username"`
-	RTSPPassword    *string  `json:"rtsp_password"`
-	MQTTEnabled     *bool    `json:"mqtt_enabled"`
-	MQTTBroker      *string  `json:"mqtt_broker"`
-	MQTTPrefix      *string  `json:"mqtt_prefix"`
-	MQTTUsername    *string  `json:"mqtt_username"`
-	MQTTPassword    *string  `json:"mqtt_password"`
-	WebhookURL      *string  `json:"webhook_url"`
-	WebhookSecret   *string  `json:"webhook_secret"`
-	NtfyURL         *string  `json:"ntfy_url"`
-	NtfyToken       *string  `json:"ntfy_token"`
-	TelegramToken   *string  `json:"telegram_token"`
-	TelegramChatID  *string  `json:"telegram_chat_id"`
-	SMTPHost        *string  `json:"smtp_host"`
-	SMTPPort        *int     `json:"smtp_port"`
-	SMTPUser        *string  `json:"smtp_user"`
-	SMTPPass        *string  `json:"smtp_pass"`
-	SMTPFrom        *string  `json:"smtp_from"`
-	SMTPTo          *string  `json:"smtp_to"`
-	SMTPTLS         *bool    `json:"smtp_tls"`
-	Encoder         *string  `json:"encoder"`
+	LiveHeight      *int                `json:"live_height"`
+	LiveCodec       *string             `json:"live_codec"`
+	PlaybackHeight  *int                `json:"playback_height"`
+	HLSSegmentSec   *int                `json:"hls_segment_sec"`
+	HLSListSize     *int                `json:"hls_list_size"`
+	HLSIdleSec      *int                `json:"hls_idle_sec"`
+	RTSPEnabled     *bool               `json:"rtsp_enabled"`
+	RTSPAddr        *string             `json:"rtsp_addr"`
+	RTSPUsername    *string             `json:"rtsp_username"`
+	RTSPPassword    *string             `json:"rtsp_password"`
+	MQTTEnabled     *bool               `json:"mqtt_enabled"`
+	MQTTBroker      *string             `json:"mqtt_broker"`
+	MQTTPrefix      *string             `json:"mqtt_prefix"`
+	MQTTUsername    *string             `json:"mqtt_username"`
+	MQTTPassword    *string             `json:"mqtt_password"`
+	WebhookURL      *string             `json:"webhook_url"`
+	WebhookSecret   *string             `json:"webhook_secret"`
+	NtfyURL         *string             `json:"ntfy_url"`
+	NtfyToken       *string             `json:"ntfy_token"`
+	TelegramToken   *string             `json:"telegram_token"`
+	TelegramChatID  *string             `json:"telegram_chat_id"`
+	SMTPHost        *string             `json:"smtp_host"`
+	SMTPPort        *int                `json:"smtp_port"`
+	SMTPUser        *string             `json:"smtp_user"`
+	SMTPPass        *string             `json:"smtp_pass"`
+	SMTPFrom        *string             `json:"smtp_from"`
+	SMTPTo          *string             `json:"smtp_to"`
+	SMTPTLS         *bool               `json:"smtp_tls"`
+	Encoder         *string             `json:"encoder"`
 
 	NotifyEnabled     *bool     `json:"notify_enabled"`
 	MailEnabled       *bool     `json:"mail_enabled"`
@@ -187,63 +187,63 @@ func (s *Server) settingsFrom(cfg config.Config) settingsPayload {
 		notifyTypes = []string{}
 	}
 	return settingsPayload{
-		SegmentSec:      cfg.Storage.SegmentSec,
-		RecordMode:      cfg.Storage.RecordMode,
-		RetainDays:      cfg.Storage.RetainDays,
-		EventRetainDays: cfg.Storage.EventRetainDays,
+		SegmentSec:        cfg.Storage.SegmentSec,
+		RecordMode:        cfg.Storage.RecordMode,
+		RetainDays:        cfg.Storage.RetainDays,
+		EventRetainDays:   cfg.Storage.EventRetainDays,
 		EventRetainByType: cfg.Storage.EventRetainByType,
-		WaterPercent:    cfg.Storage.WaterPercent,
-		MinFreeGB:       cfg.Storage.MinFreeGB,
-		RecordingsDir:   cfg.Storage.RecordingsDir,
-		ArchiveDir:      cfg.Storage.ArchiveDir,
-		ArchiveAfterDays: cfg.Storage.ArchiveAfterDays,
-		ArchiveMove:     cfg.Storage.ArchiveMove,
-		Audio:           cfg.Storage.Audio,
-		CacheDir:        cfg.Storage.CacheDir,
-		CacheLimitGB:    cfg.Storage.CacheLimitGB,
-		MotionEnabled:   cfg.Motion.Enabled,
-		Threshold:       cfg.Motion.Threshold,
-		IntervalMs:      cfg.Motion.IntervalMs,
-		CooldownSec:     cfg.Motion.CooldownSec,
-		ConfirmFrames:   cfg.Motion.ConfirmFrames,
-		AIEnabled:       cfg.AI.Enabled,
-		MinScore:        cfg.AI.MinScore,
-		AIFPS:           cfg.AI.FPS,
-		AIEventGapSec:   cfg.AI.EventGapSec,
-		AIProvider:      cfg.AI.Provider,
-		AIThreads:       cfg.AI.Threads,
-		AIOpenVINODev:   cfg.AI.OpenVINODevice,
-		AIClasses:       classes,
-		AIClassMinScore: cfg.AI.ClassMinScore,
-		LiveHeight:      cfg.Stream.LiveHeight,
-		LiveCodec:       cfg.Stream.LiveCodec,
-		PlaybackHeight:  cfg.Stream.PlaybackHeight,
-		HLSSegmentSec:   cfg.HLS.SegmentSec,
-		HLSListSize:     cfg.HLS.ListSize,
-		HLSIdleSec:      cfg.HLS.IdleSec,
-		RTSPEnabled:     cfg.RTSP.Enabled,
-		RTSPAddr:        cfg.RTSP.Addr,
-		RTSPUsername:    cfg.RTSP.Username,
-		RTSPPassword:    cfg.RTSP.Password,
-		MQTTEnabled:     cfg.MQTT.Enabled,
-		MQTTBroker:      cfg.MQTT.Broker,
-		MQTTPrefix:      cfg.MQTT.Prefix,
-		MQTTUsername:    cfg.MQTT.Username,
-		MQTTPassword:    cfg.MQTT.Password,
-		WebhookURL:      cfg.Notify.WebhookURL,
-		WebhookSecret:   cfg.Notify.WebhookSecret,
-		NtfyURL:         cfg.Notify.NtfyURL,
-		NtfyToken:       cfg.Notify.NtfyToken,
-		TelegramToken:   cfg.Notify.TelegramToken,
-		TelegramChatID:  cfg.Notify.TelegramChatID,
-		SMTPHost:        cfg.Notify.SMTPHost,
-		SMTPPort:        cfg.Notify.SMTPPort,
-		SMTPUser:        cfg.Notify.SMTPUser,
-		SMTPPass:        cfg.Notify.SMTPPass,
-		SMTPFrom:        cfg.Notify.SMTPFrom,
-		SMTPTo:          cfg.Notify.SMTPTo,
-		SMTPTLS:         cfg.Notify.SMTPTLS,
-		Encoder:         cfg.Stream.Encoder,
+		WaterPercent:      cfg.Storage.WaterPercent,
+		MinFreeGB:         cfg.Storage.MinFreeGB,
+		RecordingsDir:     cfg.Storage.RecordingsDir,
+		ArchiveDir:        cfg.Storage.ArchiveDir,
+		ArchiveAfterDays:  cfg.Storage.ArchiveAfterDays,
+		ArchiveMove:       cfg.Storage.ArchiveMove,
+		Audio:             cfg.Storage.Audio,
+		CacheDir:          cfg.Storage.CacheDir,
+		CacheLimitGB:      cfg.Storage.CacheLimitGB,
+		MotionEnabled:     cfg.Motion.Enabled,
+		Threshold:         cfg.Motion.Threshold,
+		IntervalMs:        cfg.Motion.IntervalMs,
+		CooldownSec:       cfg.Motion.CooldownSec,
+		ConfirmFrames:     cfg.Motion.ConfirmFrames,
+		AIEnabled:         cfg.AI.Enabled,
+		MinScore:          cfg.AI.MinScore,
+		AIFPS:             cfg.AI.FPS,
+		AIEventGapSec:     cfg.AI.EventGapSec,
+		AIProvider:        cfg.AI.Provider,
+		AIThreads:         cfg.AI.Threads,
+		AIOpenVINODev:     cfg.AI.OpenVINODevice,
+		AIClasses:         classes,
+		AIClassMinScore:   cfg.AI.ClassMinScore,
+		LiveHeight:        cfg.Stream.LiveHeight,
+		LiveCodec:         cfg.Stream.LiveCodec,
+		PlaybackHeight:    cfg.Stream.PlaybackHeight,
+		HLSSegmentSec:     cfg.HLS.SegmentSec,
+		HLSListSize:       cfg.HLS.ListSize,
+		HLSIdleSec:        cfg.HLS.IdleSec,
+		RTSPEnabled:       cfg.RTSP.Enabled,
+		RTSPAddr:          cfg.RTSP.Addr,
+		RTSPUsername:      cfg.RTSP.Username,
+		RTSPPassword:      cfg.RTSP.Password,
+		MQTTEnabled:       cfg.MQTT.Enabled,
+		MQTTBroker:        cfg.MQTT.Broker,
+		MQTTPrefix:        cfg.MQTT.Prefix,
+		MQTTUsername:      cfg.MQTT.Username,
+		MQTTPassword:      cfg.MQTT.Password,
+		WebhookURL:        cfg.Notify.WebhookURL,
+		WebhookSecret:     cfg.Notify.WebhookSecret,
+		NtfyURL:           cfg.Notify.NtfyURL,
+		NtfyToken:         cfg.Notify.NtfyToken,
+		TelegramToken:     cfg.Notify.TelegramToken,
+		TelegramChatID:    cfg.Notify.TelegramChatID,
+		SMTPHost:          cfg.Notify.SMTPHost,
+		SMTPPort:          cfg.Notify.SMTPPort,
+		SMTPUser:          cfg.Notify.SMTPUser,
+		SMTPPass:          cfg.Notify.SMTPPass,
+		SMTPFrom:          cfg.Notify.SMTPFrom,
+		SMTPTo:            cfg.Notify.SMTPTo,
+		SMTPTLS:           cfg.Notify.SMTPTLS,
+		Encoder:           cfg.Stream.Encoder,
 
 		NotifyEnabled:     cfg.Notify.Enabled,
 		MailEnabled:       cfg.Notify.MailEnabled,

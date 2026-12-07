@@ -44,8 +44,8 @@ func TestGrowPersonSkipsWhatIsAlreadyThere(t *testing.T) {
 		t.Fatalf("add face: %v", err)
 	}
 
-	rt.growPerson(ctx, person.ID, basis(512, 0), "", 0.9, 0.9) // identical
-	rt.growPerson(ctx, person.ID, basis(512, 1), "", 0.9, 0.3) // too blurry
+	rt.growPerson(ctx, person.ID, basis(512, 0), "", 0.9, 0.9)  // identical
+	rt.growPerson(ctx, person.ID, basis(512, 1), "", 0.9, 0.3)  // too blurry
 	rt.growPerson(ctx, person.ID, basis(512, 1), "", 0.45, 0.9) // too weak a match
 
 	faces, _ := st.ListFaces(ctx, person.ID)

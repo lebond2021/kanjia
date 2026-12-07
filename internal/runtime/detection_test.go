@@ -11,12 +11,12 @@ func TestResolveDetectionChain(t *testing.T) {
 	lensEmpty := ParseLensOverrides("")
 
 	cases := []struct {
-		name                     string
-		globalM, globalA         bool
-		cam                      CameraDetection
-		lens                     LensOverrides
-		wantM, wantA             bool
-		wantMSrc, wantASrc       string
+		name               string
+		globalM, globalA   bool
+		cam                CameraDetection
+		lens               LensOverrides
+		wantM, wantA       bool
+		wantMSrc, wantASrc string
 	}{
 		{"global only", true, true, CameraDetection{}, lensEmpty, true, true, "global", "global"},
 		{"global off", false, false, CameraDetection{}, lensEmpty, false, false, "global", "global"},

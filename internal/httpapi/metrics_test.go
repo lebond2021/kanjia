@@ -81,12 +81,12 @@ func TestMetricsRendersExposition(t *testing.T) {
 
 func TestLabelEsc(t *testing.T) {
 	cases := map[string]string{
-		"plain":            "plain",
-		`back\slash`:       `back\\slash`,
-		`say "hi"`:         `say \"hi\"`,
-		"two\nlines":       `two\nlines`,
-		"镜头 #1 中文":        "镜头 #1 中文",
-		`mix \ " and \n`:   `mix \\ \" and \\n`,
+		"plain":          "plain",
+		`back\slash`:     `back\\slash`,
+		`say "hi"`:       `say \"hi\"`,
+		"two\nlines":     `two\nlines`,
+		"镜头 #1 中文":       "镜头 #1 中文",
+		`mix \ " and \n`: `mix \\ \" and \\n`,
 	}
 	for in, want := range cases {
 		if got := labelEsc(in); got != want {

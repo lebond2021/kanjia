@@ -153,4 +153,3 @@ func (s *Server) handleArchive(w http.ResponseWriter, r *http.Request) {
 		clientIP(r, s.d.Cfg.HTTP.TrustProxy))
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "result": rep})
 }
-

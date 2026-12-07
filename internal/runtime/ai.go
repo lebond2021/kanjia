@@ -180,7 +180,7 @@ type lensAI struct {
 	// droppedTransient counts detections that only ever appeared in one frame:
 	// a real object is still there half a second later, a glitch is not.
 	droppedTransient atomic.Int64
-	wake          chan struct{}
+	wake             chan struct{}
 }
 
 // aiEventMaxSpan caps how long one row may be extended. Continuous presence is
@@ -339,17 +339,17 @@ func (r *Runtime) aiConfig() ai.Options {
 		classes = ai.DefaultClasses()
 	}
 	return ai.Options{
-		LibPath:   r.cfg.AI.RuntimeLib,
-		ModelPath: r.cfg.AI.ModelPath,
-		Size:      640,
-		MinScore:  r.cfg.AI.MinScore,
-		PerKind:   r.cfg.AI.ClassMinScore,
-		MaxItems:  32,
-		Classes:   classes,
-		Logger:    r.log,
-		Provider:      r.cfg.AI.Provider,
+		LibPath:        r.cfg.AI.RuntimeLib,
+		ModelPath:      r.cfg.AI.ModelPath,
+		Size:           640,
+		MinScore:       r.cfg.AI.MinScore,
+		PerKind:        r.cfg.AI.ClassMinScore,
+		MaxItems:       32,
+		Classes:        classes,
+		Logger:         r.log,
+		Provider:       r.cfg.AI.Provider,
 		OpenVINODevice: r.cfg.AI.OpenVINODevice,
-		Threads:       r.cfg.AI.Threads,
+		Threads:        r.cfg.AI.Threads,
 	}
 }
 
@@ -715,7 +715,7 @@ func (r *Runtime) recordRuleEvents(a *lensAI, f decode.Frame, dets []ai.Detectio
 		r.log.Info("rule event", "lens", a.lens, "id", id, "rule", t.Rule.ID,
 			"kind", t.Rule.Kind, "track", t.TrackID, "detail", t.Detail)
 		r.publishEvent(ev)
-	r.notifyEvent(ev)
+		r.notifyEvent(ev)
 		go r.cutClip(id, a.lens, now-1000, now+6000)
 	}
 }
@@ -765,15 +765,15 @@ func (r *Runtime) AIStatus() AIStatus {
 	for _, c := range runs {
 		for _, a := range c.ais {
 			st.Lenses = append(st.Lenses, AIStat{
-				Lens:      a.lens,
-				Frames:    a.frames.Load(),
-				Events:    a.events.Load(),
-				LastScore: math.Float64frombits(a.lastScore.Load()),
-				LastMS:    a.lastMS.Load(),
-				LatencyMS: a.latMS.Load(),
-				DroppedStill:  a.droppedStill.Load(),
-				DroppedStatic: a.droppedStatic.Load(),
-				SkippedStill:  a.skippedStill.Load(),
+				Lens:             a.lens,
+				Frames:           a.frames.Load(),
+				Events:           a.events.Load(),
+				LastScore:        math.Float64frombits(a.lastScore.Load()),
+				LastMS:           a.lastMS.Load(),
+				LatencyMS:        a.latMS.Load(),
+				DroppedStill:     a.droppedStill.Load(),
+				DroppedStatic:    a.droppedStatic.Load(),
+				SkippedStill:     a.skippedStill.Load(),
 				DroppedTransient: a.droppedTransient.Load(),
 				DroppedOutside:   a.droppedOutside.Load(),
 			})

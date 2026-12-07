@@ -58,9 +58,9 @@ func TestPurgeVictimsOldestFirst(t *testing.T) {
 func TestPurgeVictimsSkipsFreshFiles(t *testing.T) {
 	now := time.Now()
 	files := []cacheFile{
-		{path: "hot", size: 100, mod: now},                            // being written
-		{path: "old", size: 10, mod: now.Add(-24 * time.Hour)},        // fair game
-		{path: "warm", size: 10, mod: now.Add(-2 * time.Minute)},      // protect window
+		{path: "hot", size: 100, mod: now},                       // being written
+		{path: "old", size: 10, mod: now.Add(-24 * time.Hour)},   // fair game
+		{path: "warm", size: 10, mod: now.Add(-2 * time.Minute)}, // protect window
 	}
 	got := purgeVictims(files, 5, now.Add(-cacheMinAge))
 	if len(got) != 1 || got[0].path != "old" {

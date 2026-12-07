@@ -35,14 +35,14 @@ type lensMotion struct {
 	planMotion atomic.Int32
 	planAI     atomic.Int32
 
-	eventID   atomic.Int64
-	lastFire  atomic.Int64 // unix ms
-	frames    atomic.Int64
-	events    atomic.Int64
+	eventID     atomic.Int64
+	lastFire    atomic.Int64 // unix ms
+	frames      atomic.Int64
+	events      atomic.Int64
 	lastScore   atomic.Uint64 // math.Float64bits
 	lastChanged atomic.Int64  // popcount of the last moved mask
-	lastFrame atomic.Pointer[frameSnap]
-	closed    atomic.Bool
+	lastFrame   atomic.Pointer[frameSnap]
+	closed      atomic.Bool
 }
 
 // frameSnap keeps the most recent frame for previews and debugging.
@@ -649,12 +649,12 @@ func (r *Runtime) MotionStats() []MotionStat {
 	for _, c := range runs {
 		for _, m := range c.motions {
 			out = append(out, MotionStat{
-				Lens:       m.lens,
-				Frames:     m.frames.Load(),
-				Events:     m.events.Load(),
+				Lens:        m.lens,
+				Frames:      m.frames.Load(),
+				Events:      m.events.Load(),
 				LastScore:   math.Float64frombits(m.lastScore.Load()),
 				LastChanged: int(m.lastChanged.Load()),
-				LastFireMS: m.lastFire.Load(),
+				LastFireMS:  m.lastFire.Load(),
 			})
 		}
 	}
@@ -673,7 +673,6 @@ func (r *Runtime) RestartCamera(ctx context.Context, cameraID string) {
 	r.restartSoon("camera session rebuild: " + cameraID)
 }
 
-
 // sigOf is a debug fingerprint of a frame buffer: it tells duplicated frames
 // apart from slow-changing ones.
 func sigOf(rgb []byte) uint32 {
@@ -684,6 +683,3 @@ func sigOf(rgb []byte) uint32 {
 	}
 	return h
 }
-
-
-

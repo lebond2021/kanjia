@@ -117,7 +117,7 @@ func TestGateMovedDropsBoxInsideZone(t *testing.T) {
 	}
 	// Something moved in the top row, outside the zone (row 0, col 4).
 	moved := bitsOf(4)
-	car := det(2, 0.30, 0.28, 0.30, 0.12) // inside the masked band
+	car := det(2, 0.30, 0.28, 0.30, 0.12)  // inside the masked band
 	tree := det(0, 0.30, 0.02, 0.10, 0.10) // outside it, on the moved cell
 	got := gateMoved([]ai.Detection{car, tree}, moved, mask, true)
 	if len(got) != 1 || got[0].Box.Y > 0.2 {
