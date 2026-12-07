@@ -9,9 +9,11 @@ import android.view.Gravity
 import android.view.View
 import android.widget.FrameLayout
 import android.widget.TextView
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.common.Tracks
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.hls.HlsMediaSource
@@ -29,6 +31,11 @@ class TileView(context: Context) : FrameLayout(context) {
     private val nameView = TextView(context)
     private val stateView = TextView(context)
     private val idle = TextView(context)
+    private val soundView = TextView(context)
+
+    /** True once the stream announces an audio track; a camera without a mic never will. */
+    var hasAudio: Boolean = false
+        private set
 
     var lensId: String = ""
         private set
@@ -106,6 +113,21 @@ class TileView(context: Context) : FrameLayout(context) {
             }
         )
 
+        // A small speaker on the tiles that actually carry sound. Without it
+        // there is no way to tell a muted camera from a deaf one.
+        soundView.text = "\uD83D\uDD0A"
+        soundView.setTextSize(TypedValue.COMPLEX_UNIT_SP, 13f)
+        soundView.setShadowLayer(6f, 0f, 1f, Color.BLACK)
+        soundView.visibility = View.GONE
+        addView(
+            soundView,
+            LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT).apply {
+                gravity = Gravity.TOP or Gravity.START
+                marginStart = dp(10)
+                topMargin = dp(8)
+            }
+        )
+
         isFocusable = true
         // Touch input puts the window in touch mode, where plain focusable views
         // cannot hold focus. A TV remote and a finger should both work.
@@ -133,6 +155,8 @@ class TileView(context: Context) : FrameLayout(context) {
         lensId = id
         lensName = name
         nameView.text = name
+        hasAudio = false
+        soundView.visibility = View.GONE
     }
 
     fun setState(text: String, colorRes: Int) {
@@ -175,6 +199,17 @@ class TileView(context: Context) : FrameLayout(context) {
             override fun onPlayerError(error: PlaybackException) {
                 setState("重连中…", R.color.bad)
                 onPlaybackError?.invoke(this@TileView)
+            }
+
+            // The HLS playlist only lists an audio track when the camera has a
+            // mic, so this is the honest signal -- not the mute switch.
+            override fun onTracksChanged(tracks: Tracks) {
+                val audio = tracks.groups.any { g ->
+                    g.type == C.TRACK_TYPE_AUDIO && g.isSupported
+                }
+                if (audio == hasAudio) return
+                hasAudio = audio
+                soundView.visibility = if (audio) View.VISIBLE else View.GONE
             }
         }
         p.addListener(listener)

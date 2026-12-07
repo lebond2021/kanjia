@@ -75,3 +75,5 @@ CI（`.github/workflows/android.yml`）从仓库 Secrets 读同名四个值，�
 - 焦点：窗口拿到焦点时先给第一格；格子在 touch mode 下也可焦点（isFocusableInTouchMode），遥控器第一次按方向键还会补一次。
 - 看门狗：15 秒没进 STATE_READY 就当卡住，标「重连中…」并重试。服务端只等 6 秒关键帧，15 秒足以区分「慢」和「死」。
 - 1080p：模拟器软解会落后，实体盒子有硬解一般没事；默认仍是 720p。
+- 声音：宫格永远静音，只有 `expanded` 那一路在开关打开时出声（`applySound()` 是唯一改音量的地方）。四路同时出声是回声，电视盒子上也是四个解码器白干活。
+- 喇叭角标来自 `Player.Listener.onTracksChanged` 里的 `C.TRACK_TYPE_AUDIO`，不是静音开关——没有麦克风的镜头 HLS 里就没有音轨，角标不该骗人。

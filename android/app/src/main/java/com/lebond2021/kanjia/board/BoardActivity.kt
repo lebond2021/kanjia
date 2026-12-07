@@ -52,6 +52,7 @@ class BoardActivity : Activity() {
     private lateinit var grid: LinearLayout
     private lateinit var fullHost: FrameLayout
     private lateinit var title: TextView
+    private lateinit var soundBtn: Button
     private var expanded: TileView? = null
     private var expandedCell: FrameLayout? = null
 
@@ -156,6 +157,8 @@ class BoardActivity : Activity() {
             setTypeface(typeface, Typeface.BOLD)
         }
         topBar.addView(title, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+        soundBtn = barButton("静音") { toggleSound() }
+        topBar.addView(soundBtn)
         topBar.addView(barButton("事件") {
             startActivity(Intent(this, EventsActivity::class.java))
         })
@@ -276,11 +279,28 @@ class BoardActivity : Activity() {
             }
         }
         if (bound.isNotEmpty()) grid.postDelayed({ tiles.first().requestFocus() }, 300)
+        applySound()
+    }
+
+    // A wall of four live streams all playing their own microphone is an echo
+    // chamber, and four audio decoders on a TV box is real work for nothing.
+    // The grid stays silent; only the stream you are actually watching makes
+    // sound, and only when the switch is on.
+    private fun applySound() {
+        val on = !Prefs.muted
+        tiles.forEach { t -> t.setMuted(!(on && t === expanded)) }
+        soundBtn.text = if (on) "🔊 有声" else "🔇 静音"
+    }
+
+    private fun toggleSound() {
+        Prefs.muted = !Prefs.muted
+        applySound()
     }
 
     private fun start(tile: TileView, lens: Lens) {
         val url = Urls.hls(server, lens.id, Prefs.height)
-        tile.play(url, token, Prefs.muted)
+        tile.play(url, token, muted = true)
+        applySound()
     }
 
     private fun restartAll() {
@@ -318,6 +338,7 @@ class BoardActivity : Activity() {
         topBar.visibility = View.GONE
         expanded = tile
         hideSystemBars()
+        applySound()
         tile.requestFocus()
     }
 
@@ -330,6 +351,7 @@ class BoardActivity : Activity() {
         expanded = null
         expandedCell = null
         showSystemBars()
+        applySound()
         tile.requestFocus()
     }
 
@@ -377,8 +399,8 @@ class BoardActivity : Activity() {
         box.addView(group)
 
         val mute = CheckBox(this).apply {
-            text = "静音"
-            isChecked = Prefs.muted
+            text = "全屏时出声（宫格始终静音）"
+            isChecked = !Prefs.muted
             setTextColor(getColor(R.color.text))
         }
         box.addView(mute)
@@ -395,10 +417,11 @@ class BoardActivity : Activity() {
             .setView(box)
             .setPositiveButton("应用") { _, _ ->
                 Prefs.height = heights[pick]
-                Prefs.muted = mute.isChecked
+                Prefs.muted = !mute.isChecked
                 Prefs.watch = watch.isChecked
                 if (watch.isChecked) EventService.start(this) else EventService.stop(this)
                 restartAll()
+                applySound()
             }
             .setNegativeButton("取消", null)
             .setNeutralButton("换服务器") { _, _ ->
