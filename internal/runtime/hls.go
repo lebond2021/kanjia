@@ -175,10 +175,28 @@ peek:
 	if listSize <= 0 {
 		listSize = 6
 	}
-	args := hlsArgs(p, codec, dir, segSec, listSize)
+	var audioFirst, pending []media.Frame
+	haveAudio := false
+	if r.cfg.Storage.Audio {
+		audioFirst, pending, haveAudio = collectAudio(ctx, sub, 500*time.Millisecond, 50)
+	}
+	args := hlsArgs(p, codec, dir, segSec, listSize, haveAudio)
 	cmd := exec.CommandContext(ctx, r.cfg.FFmpegPath(), args...)
+	var feed *audioFeed
+	if haveAudio {
+		feed, err = newAudioFeed(uint32(time.Now().UnixNano()), r.log, lens)
+		if err != nil {
+			sub.Close()
+			cancel()
+			return nil, err
+		}
+		cmd.ExtraFiles = []*os.File{feed.r}
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		if feed != nil {
+			feed.close()
+		}
 		sub.Close()
 		cancel()
 		return nil, err
@@ -186,10 +204,21 @@ peek:
 	var errBuf bytes.Buffer
 	cmd.Stderr = &errBuf
 	if err := cmd.Start(); err != nil {
+		if feed != nil {
+			feed.close()
+		}
 		sub.Close()
 		cancel()
 		return nil, fmt.Errorf("hls: ffmpeg: %w", err)
 	}
+	if feed != nil {
+		_ = feed.r.Close() // ffmpeg holds the duplicate
+		for _, f := range audioFirst {
+			feed.push(f)
+		}
+	}
+	r.log.Debug("hls: ffmpeg starting", "lens", lens, "profile", p.key(),
+		"audio", haveAudio, "args", strings.Join(args, " "))
 
 	go func() {
 		defer close(s.done)
@@ -200,31 +229,63 @@ peek:
 				r.log.Warn("hls: ffmpeg output", "lens", lens, "msg", msg)
 			}
 		}()
-		defer cmd.Wait()
-		defer stdin.Close()
 		var wrote int
-		if len(first) > 0 {
-			if _, err := stdin.Write(first); err == nil {
-				wrote++
-			}
+		defer func() {
+			r.log.Info("hls: ffmpeg exited", "lens", lens, "profile", p.key(),
+				"frames", wrote, "err", cmd.Wait())
+		}()
+		defer stdin.Close()
+		if feed != nil {
+			defer feed.close()
 		}
+		writeVideo := func(b []byte) bool {
+			start := time.Now()
+			_, err := stdin.Write(b)
+			if d := time.Since(start); d > 2*time.Second {
+				r.log.Warn("hls: slow stdin", "lens", lens, "profile", p.key(),
+					"took", d.Round(time.Millisecond).String(), "frames", wrote)
+			}
+			if err != nil {
+				r.log.Warn("hls: write failed", "lens", lens, "frames", wrote, "err", err)
+				return false
+			}
+			wrote++
+			return true
+		}
+		if len(first) > 0 {
+			writeVideo(first)
+		}
+		for _, f := range pending {
+			writeVideo(f.Data)
+		}
+		progress := time.NewTicker(10 * time.Second)
+		defer progress.Stop()
+		var audioPushed int
 		for {
 			select {
 			case <-ctx.Done():
 				return
+			case <-progress.C:
+				r.log.Info("hls: progress", "lens", lens, "profile", p.key(),
+					"frames", wrote, "audio", audioPushed)
 			case ev, ok := <-sub.Events():
 				if !ok {
 					r.log.Info("hls: subscription ended", "lens", lens, "frames", wrote)
 					return
 				}
-				if ev.Frame.Audio || ev.Reset || ev.Frame.Lens != lens {
+				if ev.Frame.Audio {
+					if feed != nil {
+						feed.push(ev.Frame)
+						audioPushed++
+					}
 					continue
 				}
-				if _, err := stdin.Write(ev.Frame.Data); err != nil {
-					r.log.Warn("hls: write failed", "lens", lens, "frames", wrote, "err", err)
+				if ev.Reset || ev.Frame.Lens != lens {
+					continue
+				}
+				if !writeVideo(ev.Frame.Data) {
 					return
 				}
-				wrote++
 			}
 		}
 	}()
@@ -237,11 +298,14 @@ peek:
 // hlsArgs builds the ffmpeg command line. Copying keeps the source untouched;
 // transcoding pins H.264 main at the requested height so a phone can decode
 // four tiles without touching its HEVC decoder.
-func hlsArgs(p HLSProfile, codec media.Codec, dir string, segSec, listSize int) []string {
+func hlsArgs(p HLSProfile, codec media.Codec, dir string, segSec, listSize int, audio bool) []string {
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
 		"-fflags", "nobuffer", "-flags", "low_delay",
 		"-f", codecArg(codec), "-i", "pipe:0",
+	}
+	if audio {
+		args = append(args, "-f", "ogg", "-i", "pipe:3")
 	}
 	if p.transcode() {
 		h := p.Height
@@ -255,14 +319,21 @@ func hlsArgs(p HLSProfile, codec media.Codec, dir string, segSec, listSize int) 
 			"-g", "50", "-keyint_min", "50", "-sc_threshold", "0",
 			"-force_key_frames", "expr:gte(t,n_forced*2)",
 			"-b:v", "2000k", "-maxrate", "2500k", "-bufsize", "4000k",
-			"-an", "-tag:v", "avc1",
+			"-tag:v", "avc1",
 		)
 	} else {
 		tag := "avc1"
 		if codec == media.CodecH265 {
 			tag = "hvc1" // Safari only plays HEVC when the sample entry is hvc1
 		}
-		args = append(args, "-c", "copy", "-an", "-tag:v", tag)
+		args = append(args, "-c", "copy", "-tag:v", tag)
+	}
+	if audio {
+		// Opus in HLS is not a thing players accept; AAC is the intersection.
+		args = append(args, "-map", "0:v:0", "-map", "1:a:0",
+			"-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1")
+	} else {
+		args = append(args, "-an")
 	}
 	return append(args,
 		"-f", "hls", "-hls_time", itoa(int64(segSec)), "-hls_list_size", itoa(int64(listSize)),

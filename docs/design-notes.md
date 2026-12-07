@@ -1120,3 +1120,68 @@ AAC 是所有人都能播的交集。源段没有音轨时（v0.27 之前录的�
 - 实时页 / HLS / WebRTC 的声音（见上，v0.27.1）；
 - 双向对讲（摄像头那边要开扬声器通道，是另一套协议）；
 - 音频事件（哭声、玻璃碎）——要另一个模型，和现在的人脸/目标检测不是一类。
+
+## 实时声音：第二路管道，和一条 granule 规则（v0.27.1，2026-12-07）
+
+录像有声音之后，实时页和 HLS 还是哑的。这两条路都是「把视频塞给 ffmpeg，再把它吐出来的
+fMP4 交给浏览器」，音频进不去是因为根本没有入口——`pipe:0` 里只有裸 Annex-B 视频。
+
+### 为什么不在同一个管道里塞音频
+
+裸流没有容器，视频和音频混在一个 fd 里，ffmpeg 没法分辨。所以开了第二个 fd：
+`cmd.ExtraFiles = []*os.File{feed.r}` 让子进程拿到 `pipe:3`，ffmpeg 用
+`-f ogg -i pipe:3` 把它当成一路独立输入。Ogg 是有容器格式的，ffmpeg 认。
+
+为什么不直接把 Opus 塞进输出的 MP4？因为浏览器不认 MP4 里的 Opus（Safari 尤其），
+AAC 才是交集。所以中间多一步解码重编：Opus → AAC 64 kbps。
+
+### Ogg 得自己封
+
+摄像头给的是裸 Opus 包，而容器里的 ffmpeg 没有裸 Opus 的 demuxer（只有 ogg）。
+`internal/media/ogg.go` 就是一个最小的 Ogg 写入器：OpusHead（BOS）、OpusTags、
+一包一页、EOS。
+
+**CRC 要自己算**。Ogg 用的是非反射 CRC-32（poly `0x04C11DB7`、init 0、无 xorout），
+Go 标准库的 `hash/crc32` 只有反射表，直接拿来用每一页的校验都是错的——ffmpeg 会当成坏流丢掉。
+所以文件里有一张 256 项的 `oggTable` 和一个 `oggCRC32`。
+
+### granule 必须跟到达时间走（这一条最贵）
+
+第一版每包固定 `WritePacket(data, 960)`（20 ms）。结果：**HLS 的直通档只出第一个分片就停住**，
+转码档却正常。
+
+线索是进度日志：`hls: progress frames=214 audio=252`——十秒里视频 21 fps 正常，音频只有 25 包/秒。
+摄像头实际是 50 包/秒，一半在路上被丢了。按固定 20 ms 记，音频时间轴只按 0.5 倍实时推进，
+而 `-c copy` 的视频时间戳来自解复用器的 25 fps 假设，视频跑在前面，**复用器永远在等音频追上来**，
+于是一个分片都切不出来。转码档不受影响，是因为编码器会重新计时。
+
+改法：`opusSamples(lastPTS, pts)` 用两包 PTS 的差换算采样数，夹在 120..4800 之间
+（100 ms 以上的间隔当成停顿，不让一页吞掉几秒）。改完 40 秒里分片从 1 涨到 13。
+
+### close 不能无限等
+
+ffmpeg 一退出，pipe 的读端就没了，写端会阻塞在 `write(2)` 上。而 `close()` 里在等
+`<-done`——等一个永远写不完的 goroutine，整个 HLS 会话就卡在那儿：日志打不出来，
+空闲清理也跑不到。现在每次写前设 2 秒 deadline，`close()` 等 3 秒后直接关写端。
+
+### MSE 的 mime 要把音频编解码写进去
+
+服务端已经吐出带 AAC 的 fMP4，浏览器还是 `webkitAudioDecodedByteCount = 0`。
+原因是 `player.js` 建 SourceBuffer 时用的 `video/mp4; codecs="avc1.640032"`——
+只声明了视频，MSE 就把音轨静默丢掉，不报错。加上 `mp4a.40.2` 之后立刻有声。
+
+### 验证
+
+- `runs/hls_copy_watch.py`：修复前 `segments` 40 秒里一直是 1；修复后 5 秒 2、10 秒 4、40 秒 13。
+- `runs/hls_audio_check2.py`：直通档 `hevc/hvc1 2560×1440` + `aac/mp4a 48000 mono`；
+  720p 档 `h264/avc1 1280×720` + `aac`。
+- `runs/live_track_probe.py`：实时 fMP4 里 `0,h264,avc1,1280,720` + `1,aac,mp4a,48000,1`。
+- `scripts/_ui_live_audio.js` 4/4：画面在播、`audioBytes` 6719、点「全部有声」后 30589、
+  `localStorage.kanjia_live_muted = "0"`。
+
+### 没做的
+
+- WebRTC 的音轨：那一路直接转发 RTP，要另开一条 `TrackLocalStaticSample`，v0.27.2。
+- RTSP 源的音轨：`rtspsource.go` 仍只解视频，AAC/PCMA/PCMU 要各自映射。
+- Opus 直通（不转 AAC）：浏览器端 MSE 不吃，除非整体换 WebRTC。
+- 双向对讲：摄像头那边的扬声器协议没做，这已经不是「播放」而是「推流」。

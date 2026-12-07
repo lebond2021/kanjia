@@ -4,7 +4,8 @@
 import { mediaURL } from "./api.js";
 
 const HEVC_MIME = 'video/mp4; codecs="hvc1.1.6.L153.90"';
-const AVC_MIME = 'video/mp4; codecs="avc1.640032"'; // high@5.0 — matches the libx264 encoder
+const AVC_MIME = 'video/mp4; codecs="avc1.640032"'; // high@5.0 - matches the libx264 encoder
+const AVC_AAC_MIME = 'video/mp4; codecs="avc1.640032, mp4a.40.2"'; // same, plus the AAC track
 
 export function supportsHEVC(video) {
   const v = video || document.createElement("video");
@@ -47,6 +48,9 @@ export class LivePlayer {
     this.mime = wantH264 ? AVC_MIME : HEVC_MIME;
     this.codec = wantH264 ? "h264" : "hevc";
     this.useMSE = wantH264 && supportsMSE() && MediaSource.isTypeSupported(AVC_MIME);
+    // the live stream carries an AAC track; a SourceBuffer that does not name it
+    // silently drops it, so ask for both codecs whenever the browser allows.
+    if (this.useMSE && MediaSource.isTypeSupported(AVC_AAC_MIME)) this.mime = AVC_AAC_MIME;
   }
 
   start() {

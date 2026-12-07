@@ -30,7 +30,7 @@ func TestHLSProfileKey(t *testing.T) {
 }
 
 func TestHLSArgsCopyKeepsTheSourceCodec(t *testing.T) {
-	args := strings.Join(hlsArgs(HLSProfile{}, media.CodecH265, "/tmp/hls/x", 2, 6), " ")
+	args := strings.Join(hlsArgs(HLSProfile{}, media.CodecH265, "/tmp/hls/x", 2, 6, false), " ")
 	for _, want := range []string{"-c copy", "-tag:v hvc1", "-hls_time 2", "-hls_list_size 6", "delete_segments"} {
 		if !strings.Contains(args, want) {
 			t.Errorf("copy args missing %q:\n%s", want, args)
@@ -45,7 +45,7 @@ func TestHLSArgsCopyKeepsTheSourceCodec(t *testing.T) {
 }
 
 func TestHLSArgsTranscodePinsH264(t *testing.T) {
-	args := strings.Join(hlsArgs(HLSProfile{Codec: "h264", Height: 720}, media.CodecH265, "/tmp/hls/x-h264-720", 2, 6), " ")
+	args := strings.Join(hlsArgs(HLSProfile{Codec: "h264", Height: 720}, media.CodecH265, "/tmp/hls/x-h264-720", 2, 6, false), " ")
 	for _, want := range []string{
 		"-vf scale=-2:720",
 		"-c:v libx264",
@@ -68,5 +68,32 @@ func TestHLSProfileTranscode(t *testing.T) {
 	}
 	if !(HLSProfile{Codec: "h264", Height: 720}).transcode() {
 		t.Error("h264 profile should transcode")
+	}
+}
+
+func TestHLSArgsCarriesAudioWhenAsked(t *testing.T) {
+	args := strings.Join(hlsArgs(HLSProfile{}, media.CodecH265, "/tmp/hls/x", 2, 6, true), " ")
+	for _, want := range []string{
+		"-f ogg -i pipe:3",
+		"-map 0:v:0 -map 1:a:0",
+		"-c:a aac",
+		"-b:a 64k",
+	} {
+		if !strings.Contains(args, want) {
+			t.Errorf("audio args missing %q:\n%s", want, args)
+		}
+	}
+	if strings.Contains(args, "-an") {
+		t.Errorf("audio args must not mute the output:\n%s", args)
+	}
+}
+
+func TestHLSArgsStaysMuteWithoutAudio(t *testing.T) {
+	args := strings.Join(hlsArgs(HLSProfile{}, media.CodecH265, "/tmp/hls/x", 2, 6, false), " ")
+	if !strings.Contains(args, "-an") {
+		t.Errorf("video-only args should pass -an:\n%s", args)
+	}
+	if strings.Contains(args, "pipe:3") {
+		t.Errorf("video-only args must not open the audio pipe:\n%s", args)
 	}
 }

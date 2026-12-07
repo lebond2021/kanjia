@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"os"
 	"os/exec"
 	"strings"
 	"time"
@@ -24,7 +25,7 @@ type LiveOptions struct {
 // LiveMP4 streams the live view of one lens to w as fragmented MP4. By default
 // frames are copied, never transcoded: ffmpeg only remuxes Annex-B into fMP4
 // fragments, so a viewer costs one cheap process and no extra camera session.
-// Asking for codec=h264 spawns one libx264 encoder instead (鈮? core per viewer).
+// Asking for codec=h264 spawns one libx264 encoder instead (閳? core per viewer).
 func (r *Runtime) LiveMP4(ctx context.Context, lens string, w io.Writer, opt LiveOptions) error {
 	camID, _, ok := strings.Cut(lens, "#")
 	if !ok {
@@ -41,7 +42,7 @@ func (r *Runtime) LiveMP4(ctx context.Context, lens string, w io.Writer, opt Liv
 
 	var first media.Frame
 	// A decoder cannot start on a P-frame: wait for an IDR that carries the
-	// parameter sets, otherwise ffmpeg sits idle until the next GOP (≈3.3s).
+	// parameter sets, otherwise ffmpeg sits idle until the next GOP (鈮?.3s).
 	deadline := time.After(6 * time.Second)
 wait:
 	for {
@@ -62,6 +63,15 @@ wait:
 		}
 	}
 
+	// Audio rides the same subscription. Give it a short window so the first
+	// fragment already carries sound; video that arrives meanwhile is buffered
+	// and written once ffmpeg is up, so nothing is dropped on the floor.
+	var pending, audioFirst []media.Frame
+	haveAudio := false
+	if r.cfg.Storage.Audio {
+		audioFirst, pending, haveAudio = collectAudio(ctx, sub, 500*time.Millisecond, 50)
+	}
+
 	srcCodec := "hevc"
 	if first.Codec == media.CodecH264 {
 		srcCodec = "h264"
@@ -72,8 +82,10 @@ wait:
 		"-fflags", "nobuffer", "-flags", "low_delay",
 		"-f", srcCodec, "-i", "pipe:0",
 	}
+	if haveAudio {
+		args = append(args, "-f", "ogg", "-i", "pipe:3")
+	}
 	if wantH264 && srcCodec != "h264" {
-		args = append(args, "-an")
 		// The reason to transcode at all is a thin link, so cap the bitrate well
 		// below the HEVC main stream instead of letting the encoder pick its own.
 		rate := "1200k"
@@ -87,37 +99,86 @@ wait:
 	} else {
 		args = append(args, "-c", "copy")
 	}
+	if haveAudio {
+		// AAC rather than Opus: MSE plays Opus in MP4 on Chrome, but the HEVC
+		// lane exists for Safari and Edge, and they do not.
+		args = append(args, "-map", "0:v:0", "-map", "1:a:0",
+			"-c:a", "aac", "-b:a", "64k", "-ar", "48000", "-ac", "1")
+	} else {
+		args = append(args, "-an")
+	}
 	args = append(args, "-f", "mp4",
 		"-movflags", "+frag_keyframe+empty_moov+default_base_moof",
 		"pipe:1")
 
 	cmd := exec.CommandContext(ctx, r.cfg.FFmpegPath(), args...)
+	r.log.Debug("live: ffmpeg starting", "lens", lens, "audio", haveAudio,
+		"args", strings.Join(args, " "))
+	var feed *audioFeed
+	if haveAudio {
+		feed, err = newAudioFeed(uint32(time.Now().UnixNano()), r.log, lens)
+		if err != nil {
+			return err
+		}
+		cmd.ExtraFiles = []*os.File{feed.r}
+	}
 	stdin, err := cmd.StdinPipe()
 	if err != nil {
+		if feed != nil {
+			feed.close()
+		}
 		return err
 	}
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
+		if feed != nil {
+			feed.close()
+		}
 		return err
 	}
-	cmd.Stderr = &liveErrTail{}
+	tail := &liveErrTail{}
+	cmd.Stderr = tail
 	if err := cmd.Start(); err != nil {
+		if feed != nil {
+			feed.close()
+		}
 		return err
 	}
 	defer func() {
 		_ = stdin.Close()
 		_ = cmd.Wait()
+		if msg := strings.TrimSpace(tail.String()); msg != "" {
+			r.log.Warn("live: ffmpeg output", "lens", lens, "msg", msg)
+		}
 	}()
-
-	if _, err := stdin.Write(first.Data); err != nil {
-		return err
+	if feed != nil {
+		_ = feed.r.Close() // ffmpeg holds the duplicate
+		defer feed.close()
 	}
+
+	// Drain ffmpeg's stdout before feeding it any more video. Both pipes are
+	// 64 KB: writing a buffered burst into stdin while nobody reads stdout is a
+	// deadlock, and with an audio track ffmpeg starts writing sooner.
 	copyDone := make(chan struct{})
 	go func() {
 		defer close(copyDone)
 		_, _ = io.Copy(w, stdout)
 		cancel() // client gone or ffmpeg finished
 	}()
+
+	if feed != nil {
+		for _, f := range audioFirst {
+			feed.push(f)
+		}
+	}
+	if _, err := stdin.Write(first.Data); err != nil {
+		return err
+	}
+	for _, f := range pending {
+		if _, err := stdin.Write(f.Data); err != nil {
+			return err
+		}
+	}
 
 	// Feed frames until the viewer leaves.
 	for {
@@ -128,7 +189,13 @@ wait:
 			if !ok {
 				return nil
 			}
-			if ev.Frame.Audio || ev.Reset || len(ev.Frame.Data) == 0 {
+			if ev.Frame.Audio {
+				if feed != nil {
+					feed.push(ev.Frame)
+				}
+				continue
+			}
+			if ev.Reset || len(ev.Frame.Data) == 0 {
 				continue
 			}
 			if _, err := stdin.Write(ev.Frame.Data); err != nil {
@@ -151,6 +218,9 @@ func (w *liveErrTail) Write(p []byte) (int, error) {
 	}
 	return len(p), nil
 }
+
+// String returns what ffmpeg said so far, for the log line on exit.
+func (w *liveErrTail) String() string { return string(w.buf) }
 
 // LiveStats reports how many viewers each lens currently has.
 func (r *Runtime) LiveViewers() map[string]int {

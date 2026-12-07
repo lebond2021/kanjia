@@ -41,13 +41,14 @@ v0.26.0 之后，时间轴下面有一条十二格的预览带（每格两小时
 
 代价：中。服务端按时间点抽帧拼图，前端加一条预览带。
 
-### 3. 没有声音 —— 录像与回放已补（v0.27.0），实时待补（v0.27.1）
+### 3. 没有声音 —— 录像、回放、实时已补（v0.27.0 / v0.27.1），WebRTC 待补（v0.27.2）
 
 `internal/media/frame.go` 的 `Frame` 只有视频；`internal/source/rtspsource.go` 不解析音轨；
 `internal/runtime/runtime.go:359` 写死 `audio := false`。所以录像无声、直播无声、切片无声。
 
 v0.27.0 之后，录像段有第二条 Opus 轨，事件切片与回放（含 720p 转码）都有声；
-实时页、HLS、WebRTC 还要第二路输入管道，留给 v0.27.1。
+v0.27.1 之后，实时页与 HLS 也有声（第二路管道喂 Ogg/Opus，转 AAC）。
+还差 WebRTC 与 RTSP 源。
 
 代价：中。RTSP 源要解第二路 track 并转 AAC，`internal/recorder` 的 fMP4 mux 要加音轨。
 米家源取决于 `libmiot_camera_lite` 是否暴露音频——如果不暴露，就明确标注「该来源无音频」，
@@ -97,12 +98,16 @@ ONVIF 只做了发现和取流。改分辨率、帧率、码率、OSD、NTP、�
 - **与计划不同**：实时页 / HLS / WebRTC 仍然没有声音——它们给 ffmpeg 的是一路裸
   Annex-B，加音轨要再开一个管道（见 v0.27.1）。RTSP 源的音轨也还没解。
 
-### v0.27.1 实时声音
+### v0.27.1 实时声音 —— 已完成（2026-12-07）
 
-- 实时页与 HLS 的 ffmpeg 加第二个输入（`ExtraFiles` → `pipe:3`），把 Opus 包封成
-  Ogg 喂进去，输出 `-c:a aac`；视频按到达时间、音频按 granule，需要一次时钟对齐。
-- `rtspsource.go` 解 AAC/PCMA/PCMU，转 AAC 后与视频一起进 `media.Frame`。
-- WebRTC 的 Opus 直通（浏览器原生支持，不需要转码）。
+- 实时页与 HLS 的 ffmpeg 加第二个输入（`ExtraFiles` → `pipe:3`）：服务端把裸 Opus 包封成
+  Ogg（`internal/media/ogg.go`，CRC 自己算），ffmpeg 用 `-f ogg -i pipe:3` 读，
+  输出 `-map 0:v:0 -map 1:a:0 -c:a aac -b:a 64k -ar 48000 -ac 1`。
+- Ogg 每页的 granule 按**到达时间**推进（`opusSamples`），不是固定 20 ms。这一条是能不能出片的关键：
+  按固定值记，丢包时音频时间轴比视频慢一半，`-c copy` 档的 HLS 复用器会一直等音频，一个分片都不切。
+- 前端 MSE 的 `SourceBuffer` 换成 `video/mp4; codecs="avc1.640032, mp4a.40.2"`——
+  只写 `avc1` 时浏览器会把音轨静默丢掉。
+- **没做**：RTSP 源的音轨（`rtspsource.go` 仍只解视频）、WebRTC 的 Opus 直通，一起留给 v0.27.2。
 
 ### v0.28.0 管理面
 
