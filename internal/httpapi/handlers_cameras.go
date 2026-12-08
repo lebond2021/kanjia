@@ -69,6 +69,9 @@ type Live interface {
 	// EnrollCandidates adds the ones the operator picked.
 	SuggestForPerson(ctx context.Context, personID int64, limit int) ([]runtime.Suggestion, error)
 	EnrollCandidates(ctx context.Context, personID int64, ids []int64) (int, []string)
+	// LabelCandidate records the operator's verdict on one candidate: a person
+	// id enrols it, 0 marks it as nobody in the library.
+	LabelCandidate(ctx context.Context, candidateID, personID int64) error
 	PreviewJPEG(lens string) ([]byte, error)
 	AIStatus() runtime.AIStatus
 	DetectPreview(ctx context.Context, lens string) ([]ai.Detection, []byte, int64, error)

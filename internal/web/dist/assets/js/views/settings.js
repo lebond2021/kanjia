@@ -2026,7 +2026,7 @@ function suggestModal(personID, personName, onDone) {
     grid.innerHTML = list.map((c) => `<button type="button" class="face-item" data-cid="${c.candidate_id}"
       title="相似度 ${c.score} · 质量 ${c.quality}${c.seen > 1 ? ` · 见过 ${c.seen} 次` : ""}">
       <img data-cid="${c.candidate_id}" alt="候选">
-      <span>${c.score.toFixed(2)}${c.seen > 1 ? ` · ${c.seen}次` : ""}</span></button>`).join("");
+      <span>${c.score.toFixed(2)}${c.seen > 1 ? ` · ${c.seen}次` : ""}</span><i class="face-no" data-no="${c.candidate_id}" title="不是这个人">✕</i></button>`).join("");
     await Promise.all(list.map(async (c) => {
       try {
         const res = await fetch(`/api/faces/candidates/${c.candidate_id}/thumb`, { headers: { Authorization: `Bearer ${token()}` } });
@@ -2038,7 +2038,24 @@ function suggestModal(personID, personName, onDone) {
       } catch { /* 单张失败不影响整批 */ }
     }));
   })();
-  grid.onclick = (e) => {
+  grid.onclick = async (e) => {
+    const no = e.target.closest(".face-no");
+    if (no) {
+      const id = Number(no.dataset.no) || 0;
+      if (!id) return;
+      no.classList.add("busy");
+      try {
+        await api("/api/faces/labels", { method: "POST", body: { candidate_id: id, person_id: 0 } });
+        const row = no.closest(".face-item");
+        if (row) row.remove();
+        chosen.delete(id);
+        sync();
+      } catch (err) {
+        no.classList.remove("busy");
+        toast(err.message, "err", 4000);
+      }
+      return;
+    }
     const item = e.target.closest(".face-item");
     if (!item) return;
     const id = Number(item.dataset.cid) || 0;

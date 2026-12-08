@@ -112,6 +112,14 @@ type Calibration struct {
 	MedianScore float64    `json:"median_score"`
 	Rows        []CalibRow `json:"rows"`
 	Hint        string     `json:"hint"`
+
+	// Labelled subset: what the operator confirmed, and what each threshold
+	// would do on it. Empty until somebody labels a candidate.
+	Labels    int           `json:"labels,omitempty"`
+	Positives int           `json:"positives,omitempty"`
+	Negatives int           `json:"negatives,omitempty"`
+	Sweep     []CalibBucket `json:"sweep,omitempty"`
+	Suggested float64       `json:"suggested_threshold,omitempty"`
 }
 
 // CalibrateFaces scores every stored candidate against the whole library.
@@ -141,6 +149,7 @@ func (r *Runtime) CalibrateFaces(ctx context.Context) (Calibration, error) {
 	out.Persons = len(people)
 
 	scores := make([]float64, 0, len(list))
+	vecs := make(map[int64][]float32, len(list))
 	for _, c := range list {
 		// The list query leaves the blob out on purpose; fetch the vector for
 		// the handful of rows that actually get scored.
@@ -153,6 +162,7 @@ func (r *Runtime) CalibrateFaces(ctx context.Context) (Calibration, error) {
 			out.Stale++
 			continue
 		}
+		vecs[c.ID] = vec
 		m, _ := face.MatchBest(vec, known, out.Threshold, out.Margin)
 		state := m.State(out.Threshold, out.Margin)
 		switch state {
@@ -176,6 +186,8 @@ func (r *Runtime) CalibrateFaces(ctx context.Context) (Calibration, error) {
 		out.MedianScore = round3(scores[len(scores)/2])
 		out.BestScore = round3(scores[len(scores)-1])
 	}
+	out.Labels, out.Positives, out.Negatives, out.Sweep, out.Suggested =
+		r.labelSweep(ctx, eng.Dim(), known, vecs)
 	out.Hint = calibrationHint(out)
 	return out, nil
 }

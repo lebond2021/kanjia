@@ -222,3 +222,10 @@ CREATE TABLE IF NOT EXISTS alerts (
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_open ON alerts(kind, subject) WHERE resolved_ms = 0;
 CREATE INDEX IF NOT EXISTS idx_alerts_last ON alerts(last_ms DESC);
+
+CREATE TABLE IF NOT EXISTS face_labels (
+    candidate_id INTEGER PRIMARY KEY,
+    person_id    INTEGER NOT NULL,
+    ts_ms        INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_face_labels_person ON face_labels(person_id);

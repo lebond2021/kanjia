@@ -170,7 +170,7 @@ SetVideoEncoderConfiguration / GetOSD / SetOSD / GetNTP / SetNTP），相机对�
 | E | `face.night_enroll`：允许红外画面命名并进库 |
 | F | `events.face_status` + 事件卡原因 + `/api/faces/status` 的 `verdicts_24h` |
 
-D（人工标注表 + 按标注算召回/误报）没做：它需要用户先标一批，留待有真实标注后再上。
+D（人工标注 + 按标注算召回/误报）已在 v0.30.1 补上：`face_labels` 表、`POST /api/faces/labels`、calibrate 的 `sweep` 与 `suggested_threshold`，界面上是建议弹窗里的 ✕。
 
 ### v0.29.0 自适应码率 —— 已完成（2026-12-07）
 

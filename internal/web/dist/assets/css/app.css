@@ -860,3 +860,15 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   border-radius: var(--r-pill);
   background: var(--ok);
 }
+
+/* The "not this person" cross on a suggestion: it records a negative label,
+   which is what the threshold sweep needs to estimate false names. */
+.face-pick .face-item { position: relative; }
+.face-pick .face-no {
+  position: absolute; top: 2px; right: 2px; width: 18px; height: 18px;
+  display: grid; place-items: center; border-radius: 50%;
+  background: rgba(11, 18, 32, .78); color: var(--dim);
+  font-style: normal; font-size: 11px; line-height: 1; cursor: pointer;
+}
+.face-pick .face-no:hover { background: var(--bad); color: #fff; }
+.face-pick .face-no.busy { opacity: .4; pointer-events: none; }

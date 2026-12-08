@@ -682,6 +682,20 @@ curl -s -X POST http://NAS:8600/api/faces/rebuild -H "Authorization: Bearer $TOK
 
 `GET /api/faces/status` 多了一个 `verdicts_24h`，就是近 24 小时这些状态的分布 —— 先看这张表，再决定调哪个门限。
 
+### 标注一次，阈值就有依据
+
+建议弹窗里每张候选右上角有个 ✕：点了就是「不是这个人」，记成一条负样本。批量录入则是正样本。这两类标注攒起来之后，`GET /api/faces/calibrate` 会多出一段 `sweep`：
+
+```json
+{"labels": 12, "positives": 8, "negatives": 4,
+ "sweep": [{"threshold": 0.42, "recall": 0.75, "false_rate": 0.0}],
+ "suggested_threshold": 0.46}
+```
+
+`recall` 是「你标过的同一个人里，这个阈值能认出来的比例」，`false_rate` 是「你标过不是他的人里，被认错的比例」。`suggested_threshold` 取的是「召回 ≥60% 且认错 ≤3%」里最高的那个 —— 没有标注时它不出现，也不会瞎猜。
+
+接口：`POST /api/faces/labels {"candidate_id": 12, "person_id": 0}`（0 = 不是库里任何人；大于 0 就是「是他」，同时把这脸录进库）。
+
 ### 从候选里批量录人脸
 
 设置 → 人脸 → 某个人 → 「登记的人脸」弹窗 → **从候选里挑**：按与该人已有样本的相似度排出候选，勾几张一起录入（一次最多 20 张）。这比一张张点快，也比拿一张正脸照反复凑更像真实场景。
