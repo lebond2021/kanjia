@@ -218,9 +218,9 @@ const track = m.body.querySelector("#ptzTrack");
     m.foot.querySelector("#ptzClose").onclick = m.close;
   }
 
-  // A MIoT camera with no LAN address is registered on the account but lives on
-  // another network. The cloud will not hand out a relay, so the tile must say
-  // so instead of spinning forever.
+  // A camera that only exists in the account is reached through the cloud relay.
+  // That path works, it is just slower to come up, so the tile tries it and only
+  // explains itself if the picture really does not arrive.
   function awayCamera(cam) {
     return !!cam && cam.source !== "rtsp" && !cam.host;
   }
@@ -246,7 +246,7 @@ const track = m.body.querySelector("#ptzTrack");
         <div class="idle hide" data-role="idle"><div>轮播等待中</div></div>
         <div class="away hide" data-role="away">
           <div class="away-t">这台相机在别的网络</div>
-          <div class="away-d">云端没有给出它的局域网地址，本机取不到码流。把那个网段接到本机（VPN / 子网路由），或在这个站点换一台支持 RTSP 的相机。</div>
+          <div class="away-d">它在云端注册，本机没有它的局域网地址。服务端会走云端中继取流，第一次连上要十几秒；一直停在这里说明中继没建起来，看看相机是不是离线。</div>
         </div>
       </div>
     </div>`;
@@ -373,6 +373,18 @@ const track = m.body.querySelector("#ptzTrack");
     entry.video.muted = muted;
     entries.set(l.id, { entry, onState });
 
+    const away = node.querySelector('[data-role="away"]');
+    if (away && awayCamera(l.cam)) {
+      // The relay needs a while: give it 15 seconds before saying anything.
+      const hint = setTimeout(() => {
+        if (entry.video.readyState < 2) away.classList.remove("hide");
+      }, 15000);
+      entry.video.addEventListener("playing", () => {
+        clearTimeout(hint);
+        away.classList.add("hide");
+      }, { once: true });
+    }
+
     entry.video.addEventListener("playing", () => {
       stateBadge.className = "badge ok dot";
       stateBadge.textContent = "直播";
@@ -430,15 +442,6 @@ const track = m.body.querySelector("#ptzTrack");
       const offline = node.querySelector('[data-role="offline"]');
       const away = node.querySelector('[data-role="away"]');
       tiles.set(l.id, { node, stateBadge, statsBadge, resEl, offline, away, camID: l.cam.id });
-
-      if (awayCamera(l.cam)) {
-        stateBadge.className = "badge warn dot";
-        stateBadge.textContent = "异地";
-        offline.classList.add("hide");
-        away.classList.remove("hide");
-        for (const b of node.querySelectorAll("[data-act]")) if (b.dataset.act !== "fs") b.disabled = true;
-        continue;
-      }
 
       node.querySelector('[data-act="snap"]').onclick = () => {
         const v = node.querySelector(".stage video");

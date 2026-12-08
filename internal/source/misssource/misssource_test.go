@@ -101,7 +101,7 @@ func TestApplyKeepsTransportSane(t *testing.T) {
 		{"carrier-pigeon", "auto"},
 	}
 	for _, c := range cases {
-		cfg := Config{Transport: c.in}
+		cfg := Config{IP: "192.168.50.14", Transport: c.in}
 		cfg.apply()
 		if cfg.Transport != c.want {
 			t.Errorf("apply(%q).Transport = %q, want %q", c.in, cfg.Transport, c.want)
@@ -109,7 +109,26 @@ func TestApplyKeepsTransportSane(t *testing.T) {
 	}
 }
 
-func TestCheckAddressNeedsOneOnlyForTheLAN(t *testing.T) {
+func TestApplySendsAnAddresslessCameraToTheCloud(t *testing.T) {
+	// An imported camera on another network has no LAN address. "auto" cannot
+	// mean "try the LAN" there, so it becomes wan; an explicit lan still stands
+	// (and is rejected later, with a reason).
+	cases := []struct{ in, want string }{
+		{"", "wan"},
+		{"auto", "wan"},
+		{"wan", "wan"},
+		{"lan", "lan"},
+	}
+	for _, c := range cases {
+		cfg := Config{Transport: c.in}
+		cfg.apply()
+		if cfg.Transport != c.want {
+			t.Errorf("apply(%q) without an ip = %q, want %q", c.in, cfg.Transport, c.want)
+		}
+	}
+}
+
+func TestCheckAddressOnlyStopsAForcedLAN(t *testing.T) {
 	cases := []struct {
 		ip, transport string
 		wantErr       bool
@@ -117,11 +136,11 @@ func TestCheckAddressNeedsOneOnlyForTheLAN(t *testing.T) {
 		{"192.168.50.14", "auto", false},
 		{"192.168.50.14", "lan", false},
 		{"192.168.50.14", "wan", false},
-		{"", "auto", true},
-		{"   ", "lan", true},
-		// A camera on another network has no address of ours to dial, and the
-		// cloud path never uses one.
+		// No address: the cloud path is fine, a forced LAN is not.
+		{"", "auto", false},
 		{"", "wan", false},
+		{"", "lan", true},
+		{"   ", "lan", true},
 	}
 	for _, c := range cases {
 		err := checkAddress(c.ip, c.transport)

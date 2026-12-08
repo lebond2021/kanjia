@@ -166,7 +166,7 @@ export async function render(root) {
             <h3 class="m0">${esc(c.name)}</h3>
             <span class="badge ${state === "ok" ? "ok" : state === "idle" ? "" : "err"} dot">${stateText}</span>
             ${c.enabled ? "" : '<span class="badge warn">已停用</span>'}
-            ${!c.host && c.source !== "rtsp" ? '<span class="badge warn" title="云端没有它的局域网地址，本机取不到码流">异地</span>' : ""}
+            ${!c.host && c.source !== "rtsp" ? '<span class="badge warn" title="本机没有它的局域网地址，取流走云端中继">异地</span>' : ""}
       ${c.transport === "wan" ? '<span class="badge" title="强制走小米云中继，不用局域网">外网</span>' : ""}
           </div>
           <div class="dim mono" style="font-size:12px;margin-top:4px">

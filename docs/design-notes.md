@@ -1393,3 +1393,30 @@ MISS 的握手函数一开始就写了回落：`cs2.DialOptions` 先拿局域网
 
 顺带记住：改 `transport` 和改 `source` 一样会重建这一台相机。`RestartCamera` 实际是重启
 守护进程——注释里写着，关掉再立刻打开相机会在 `kj_call_start` 里段错误，所以宁可多花三秒。
+
+## 没有局域网地址的相机：`auto` 该挑哪条引擎（v0.33.2，2026-12-08）
+
+从账户里导进来的相机，`host` 常常是空的——云端只知道它在另一个网络。这条链路以前两头都堵着：
+
+1. `source: auto` 走 miotlib，而 miotlib 的第一件事是拿局域网地址，拿不到就返回
+   `ErrNoLocalIP`。这个错误在 hub 里是**终态**（`upstream cannot recover without a
+   config change`），重连循环根本不会再转。
+2. 实时页在 `mountTiles()` 里有一条 MISS 之前写下的守卫：`host` 为空就跳过
+   `attachStream()`，磁贴写「这台相机在别的网络」。于是哪怕服务端能出流，浏览器一个
+   请求都不发。
+
+两处都是「当时正确的结论过期了」。修法不是加分支，而是把过期的那条删掉：
+
+- `newSource`：`auto` 且地址为空 → 直接返回 MISS 源。**不包 `newEngineFallback`**——
+  回落到 miotlib 只会把「客户端自己退避重连」换成「终态放弃」，兜底在这里是负收益。
+- `misssource.apply()`：地址为空且不是 `lan` 时把 `transport` 抬成 `wan`。不是猜，
+  是不该为一条注定失败的局域网握手花掉 500 ms。
+- `checkAddress`：只拒绝「强制 `lan` 又没有地址」。空地址 + `auto|wan` 是合法组合。
+- 实时页：删掉那个 `continue`，照常拉流；异地相机给 15 秒宽限，仍未出画面才提示，
+  文案从「本机取不到码流」改成「服务端会走云端中继」。
+
+验收看三样：服务端日志 `via=cs2+p2p transport=wan`、`gop_bytes` 不为 0、浏览器里那块
+磁贴 `readyState=4` 且 `currentTime>0`（截图 `runs/live/live-remote.png`）。
+
+顺带一条产品判断：异地相机的第一帧要等云端把中继建起来（这次 2 秒，慢的时候十几秒），
+这个等待应该被说明，而不是被当成故障拦下来。

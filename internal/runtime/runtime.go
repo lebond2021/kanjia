@@ -427,33 +427,44 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 				OnStatus: r.setCameraStatus(c.ID),
 			})
 		}
-		if c.Source == store.CameraSourceMiss {
+		// A camera imported from the account often has no LAN address at all: the
+		// cloud knows it is on another network. The library cannot dial that, but
+		// the MISS client can go out through the relay, so "auto" means MISS when
+		// there is no address to try.
+		addressless := strings.TrimSpace(c.Host) == ""
+		if c.Source == store.CameraSourceMiss || (c.Source == store.CameraSourceAuto && addressless) {
 			if cloud := r.missCloud(); cloud != nil {
+				if addressless && c.Source != store.CameraSourceMiss {
+					r.log.Info("miss: camera has no lan address, using the cloud path", "camera", c.ID)
+				}
 				missQuality := "hd"
 				if quality <= 1 {
 					missQuality = "sd"
 				}
-				// The MISS client is the only one that can move the motor and
-				// read the SD index, but it is also the newer path: if it never
-				// produces a frame, the session drops back to the library.
-				return newEngineFallback(
-					misssource.New(misssource.Config{
-						Cloud:      cloud,
-						Region:     r.cfg.Xiaomi.Region,
-						DID:        c.DID,
-						Model:      c.Model,
-						IP:         c.Host,
-						Channels:   channels,
-						Quality:    missQuality,
-						Transport:  c.Transport,
-						Audio:      audio,
-						LensPrefix: c.ID,
-						OnStatus:   r.setCameraStatus(c.ID),
-						Log:        r.log,
-					}),
-					r.miotSource(c, channels, quality, audio),
-					r.log, c.ID,
-				)
+				// The MISS client is the only one that can move the motor, and
+				// the only one that works without a LAN address. For a camera we
+				// can reach on the LAN it is still the newer path, so a session
+				// that never produces a frame drops back to the library.
+				miss := misssource.New(misssource.Config{
+					Cloud:      cloud,
+					Region:     r.cfg.Xiaomi.Region,
+					DID:        c.DID,
+					Model:      c.Model,
+					IP:         c.Host,
+					Channels:   channels,
+					Quality:    missQuality,
+					Transport:  c.Transport,
+					Audio:      audio,
+					LensPrefix: c.ID,
+					OnStatus:   r.setCameraStatus(c.ID),
+					Log:        r.log,
+				})
+				if addressless {
+					// Falling back to the library here would only trade the
+					// client's own backoff loop for a terminal "no local ip".
+					return miss
+				}
+				return newEngineFallback(miss, r.miotSource(c, channels, quality, audio), r.log, c.ID)
 			}
 			r.log.Warn("miss: no account session, using the miot library", "camera", c.ID)
 		}

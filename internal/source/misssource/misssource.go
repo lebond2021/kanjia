@@ -78,6 +78,11 @@ func (c *Config) apply() {
 	default:
 		c.Transport = "auto"
 	}
+	if strings.TrimSpace(c.IP) == "" && c.Transport != "lan" {
+		// There is no address to try, so the cloud is the only path. Saying
+		// "auto" here would spend 500 ms dialing the placeholder host.
+		c.Transport = "wan"
+	}
 }
 
 // Source is a single camera session.
@@ -119,12 +124,12 @@ func (s *Source) Close() error {
 //
 // A lens that loses its connection reconnects on its own: the cloud hands out
 // fresh keys every time, and a dropped P2P link is routine, not fatal.
-// checkAddress decides whether a session can start at all: the LAN path needs
-// an address, the cloud path does not — a camera on another network has no
-// address we can reach, and the relay never uses one.
+// checkAddress decides whether a session can start at all. Only "stay on the
+// LAN" needs an address: with none, the cloud relay is the only path, and
+// apply() has already pinned the transport to wan for that case.
 func checkAddress(ip, transport string) error {
-	if strings.TrimSpace(ip) == "" && transport != "wan" {
-		return fmt.Errorf("%w: miss: camera has no local ip, it is on another network (set transport=wan)", hub.ErrTerminal)
+	if strings.TrimSpace(ip) == "" && transport == "lan" {
+		return fmt.Errorf("%w: miss: transport=lan needs a local address for this camera", hub.ErrTerminal)
 	}
 	return nil
 }

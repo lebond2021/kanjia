@@ -225,6 +225,22 @@ D（人工标注 + 按标注算召回/误报）已在 v0.30.1 补上：`face_lab
   `auto` 下就已经落到 `cs2+p2p`——回落本来就在工作，只是以前看不出来。
 - 相机对话框加「连接方式」，列表里 `transport: wan` 的带「外网」标记。
 
+### v0.33.2 没有局域网地址的相机自动走云 —— 已完成（2026-12-08）
+
+- 现象：从账户新导入一台「小米智能摄像机3 云台版」，它在另一个城市。实时页空白，
+  服务端 `last_error` 是 `upstream cannot recover without a config change:
+  miot: camera has no local ip, it is on another network`。
+- 原因两层：①账号导入只写 `source: auto`、不写 `host`，而 `auto` 走 miotlib，
+  miotlib 拿不到局域网地址就是终态错误；②实时页有一条旧守卫——`host` 为空就把磁贴
+  标成「异地」并**根本不发请求**，那是 MISS 之前的结论。
+- 修法：`newSource` 里 `source: auto` 且地址为空 → 直接走 MISS（不打 miotlib 兜底，
+  兜底只会把重连换成终态错误）；`misssource.apply()` 在没有地址时把 `transport` 抬成
+  `wan`；`checkAddress` 只拒绝「强制 lan 又没地址」；实时页去掉那条守卫，改成 15 秒
+  没画面才提示「这台相机在别的网络」。
+- 真机验收：`miss: camera has no lan address, using the cloud path` →
+  `miss: connected ... via=cs2+p2p transport=wan`，`frames 719 gop_bytes 209118 drops 0`，
+  实时页第四路 `t=0.58 rs=4 1280x721`，截图 `runs/live/live-remote.png`。
+
 ## 明确不做，或者缓做
 
 | 项 | 理由 |

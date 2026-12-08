@@ -155,7 +155,7 @@ curl -X PATCH http://HOST:8600/api/cameras/4f83d53103567a43 \
   -d '{"source":"miss"}'
 ```
 
-`source` 决定整条上游栈，改完这一台相机会被重建（`RestartCamera`），不用重启服务。`auto` 与 `miotlib` 都走 miotlib。
+`source` 决定整条上游栈，改完这一台相机会被重建（`RestartCamera`），不用重启服务。`auto` 平时走 miotlib，只有相机没有局域网地址时改走 MISS（见下面「没有局域网地址的相机」）；`miotlib` 无论如何都走 miotlib。
 
 MISS 会自己退回 miotlib：只有「一帧都没拿到且确实报错」才回落（日志 `miss: no frames, falling back to the miot library`）。网络里 MISS 被挡也不至于黑屏。
 
@@ -184,7 +184,18 @@ msg="miss: connected" lens=... via=cs2+p2p transport=wan
 
 `cs2+tcp` / `cs2+udp` 是局域网，`cs2+p2p` / `cs2+relay` 是外网（打洞 / 中继）。相机列表里 `transport: wan` 的会带一个「外网」标记。
 
-### 方向盘（一次一小步）
+### 没有局域网地址的相机
+
+从「小米账户」导进来的相机，如果它在别的网络，云端给的就是一个异地网段（或干脆是空地址）。这种相机 `source: auto` 会直接走 MISS：miotlib 拿不到能用的地址，只会报 `miot: camera has no local ip` 然后停在那儿，而 MISS 能靠云中继把流拉回来。
+
+```
+msg="miss: camera has no lan address, using the cloud path" camera=452e50038cb68949
+msg="miss: connected" lens=452e50038cb68949#1 quality=hd via=cs2+p2p transport=wan
+```
+
+`transport` 这时会被抬成 `wan`（没有地址可试局域网）。实时页照常出图，只是第一帧要等云端把中继建起来，通常十几秒；真的连不上时磁贴会写「这台相机在别的网络」，而不是空转。
+
+## 方向盘（一次一小步）
 
 MIoT spec 只有预置位，没有「向左转 0.3 秒」。要一步一挪只能走 MISS 的电机通道，所以方向盘只在 `source: miss` 的相机上出现（`GET /api/ptz/{lens}` 的 `move` 字段）：
 
