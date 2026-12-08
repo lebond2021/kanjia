@@ -445,6 +445,7 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 						IP:         c.Host,
 						Channels:   channels,
 						Quality:    missQuality,
+						Transport:  c.Transport,
 						Audio:      audio,
 						LensPrefix: c.ID,
 						OnStatus:   r.setCameraStatus(c.ID),

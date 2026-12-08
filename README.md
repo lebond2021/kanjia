@@ -159,6 +159,31 @@ curl -X PATCH http://HOST:8600/api/cameras/4f83d53103567a43 \
 
 MISS 会自己退回 miotlib：只有「一帧都没拿到且确实报错」才回落（日志 `miss: no frames, falling back to the miot library`）。网络里 MISS 被挡也不至于黑屏。
 
+### 异地相机：`transport` 决定走哪条网
+
+MISS 客户端默认「先局域网、连不上再走小米云」：局域网握手 500 ms 超时后自动切 P2P 打洞或云中继。相机不在同一网段、或者想固定路径时，用 `transport` 钉住：
+
+| 值 | 行为 |
+| --- | --- |
+| `auto`（默认） | 先局域网，失败再走云 |
+| `lan` | 只走局域网，连不上就报错（排查用） |
+| `wan` | 直接走云（P2P 打洞或中继），不试局域网 |
+
+```bash
+curl -X PATCH http://HOST:8600/api/cameras/14e50f073c83a0d2 \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"transport":"wan"}'
+```
+
+改完同样会重建这一台相机。连上后日志写明实际走的哪条路：
+
+```
+msg="miss: connected" lens=... via=cs2+tcp transport=auto
+msg="miss: connected" lens=... via=cs2+p2p transport=wan
+```
+
+`cs2+tcp` / `cs2+udp` 是局域网，`cs2+p2p` / `cs2+relay` 是外网（打洞 / 中继）。相机列表里 `transport: wan` 的会带一个「外网」标记。
+
 ### 方向盘（一次一小步）
 
 MIoT spec 只有预置位，没有「向左转 0.3 秒」。要一步一挪只能走 MISS 的电机通道，所以方向盘只在 `source: miss` 的相机上出现（`GET /api/ptz/{lens}` 的 `move` 字段）：

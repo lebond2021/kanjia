@@ -90,3 +90,21 @@ func TestFrameFromPacketCarriesTimestamps(t *testing.T) {
 		t.Errorf("SrcTS = %d, want the camera stamp", f.SrcTS)
 	}
 }
+
+func TestApplyKeepsTransportSane(t *testing.T) {
+	cases := []struct{ in, want string }{
+		{"", "auto"},
+		{"auto", "auto"},
+		{"lan", "lan"},
+		{"wan", "wan"},
+		{"WAN", "auto"},
+		{"carrier-pigeon", "auto"},
+	}
+	for _, c := range cases {
+		cfg := Config{Transport: c.in}
+		cfg.apply()
+		if cfg.Transport != c.want {
+			t.Errorf("apply(%q).Transport = %q, want %q", c.in, cfg.Transport, c.want)
+		}
+	}
+}

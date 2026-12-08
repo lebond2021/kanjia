@@ -165,8 +165,9 @@ export async function render(root) {
           <div class="row tight">
             <h3 class="m0">${esc(c.name)}</h3>
             <span class="badge ${state === "ok" ? "ok" : state === "idle" ? "" : "err"} dot">${stateText}</span>
-            ${c.enabled ? "" : '<span class="badge warn">已停用</span>'}
+            ${c.enabled ? "" : '<span class="badge warn">已停用</span>'}
             ${!c.host && c.source !== "rtsp" ? '<span class="badge warn" title="云端没有它的局域网地址，本机取不到码流">异地</span>' : ""}
+      ${c.transport === "wan" ? '<span class="badge" title="强制走小米云中继，不用局域网">外网</span>' : ""}
           </div>
           <div class="dim mono" style="font-size:12px;margin-top:4px">
             ${esc(c.did)} · ${esc(c.model || "未知型号")} · ${c.channels} 通道${c.host ? " · " + esc(c.host) : ""}
@@ -327,7 +328,7 @@ export async function render(root) {
       if (!f.name) { toast("名称不能为空", "warn"); return; }
       const body = c.source === "rtsp"
         ? { name: f.name, host: f.host, quality: f.quality }
-        : { name: f.name, channels: f.channels, quality: f.quality };
+        : { name: f.name, channels: f.channels, quality: f.quality, transport: f.transport };
       try {
         await api("/api/cameras/" + c.id, { method: "PATCH", body });
         m.close();
@@ -354,6 +355,11 @@ export async function render(root) {
       </div>
       <label id="fUrlWrap" class="${isRTSP ? "" : "hide"}">RTSP 地址<input id="fUrl" value="${esc(v.host || "")}" placeholder="rtsp://用户名:口令@192.168.1.10:554/stream1"></label>
       <label>码流档位<select id="fQuality">${QUALITY.map((q) => `<option value="${q.v}" ${q.v === (v.quality || 3) ? "selected" : ""}>${q.t}</option>`).join("")}</select></label>
+      <label id="fTransportWrap" class="${isRTSP ? "hide" : ""}">连接方式<select id="fTransport">
+        <option value="auto"${v.transport === "lan" || v.transport === "wan" ? "" : " selected"}>自动（先局域网，连不上再走小米云）</option>
+        <option value="lan"${v.transport === "lan" ? " selected" : ""}>只走局域网</option>
+        <option value="wan"${v.transport === "wan" ? " selected" : ""}>只走外网（异地相机）</option>
+      </select></label>
       <div id="fOnvif" class="${isRTSP ? "" : "hide"}">
         <label>ONVIF 用户名<input id="fOnvifUser" placeholder="admin"></label>
         <label>ONVIF 口令<input id="fOnvifPass" type="pass" placeholder="设备口令"></label>
@@ -368,6 +374,8 @@ export async function render(root) {
     const rtsp = body.querySelector("#fSource").value === "rtsp";
     body.querySelector("#fMi").classList.toggle("hide", rtsp);
     body.querySelector("#fUrlWrap").classList.toggle("hide", !rtsp);
+    const tr = body.querySelector("#fTransportWrap");
+    if (tr) tr.classList.toggle("hide", rtsp);
     const onvif = body.querySelector("#fOnvif");
     if (onvif) onvif.classList.toggle("hide", !rtsp);
     const hint = body.querySelector("#fHint");
@@ -435,6 +443,7 @@ export async function render(root) {
       channels: Number(body.querySelector("#fChannels").value) || 1,
       quality: Number(body.querySelector("#fQuality").value),
       source: body.querySelector("#fSource").value,
+      transport: (body.querySelector("#fTransport") || {}).value || "auto",
       host: body.querySelector("#fUrl").value.trim(),
     };
   }
@@ -457,7 +466,7 @@ export async function render(root) {
       if (rtsp && !/^rtsps?:\/\//i.test(f.host)) { toast("RTSP 地址要以 rtsp:// 开头", "warn"); return; }
       const body = rtsp
         ? { name: f.name, source: "rtsp", host: f.host, quality: f.quality }
-        : { name: f.name, did: f.did, model: f.model, channels: f.channels, quality: f.quality };
+        : { name: f.name, did: f.did, model: f.model, channels: f.channels, quality: f.quality, transport: f.transport };
       try {
         const d = await api("/api/cameras", { method: "POST", body });
         m.close();

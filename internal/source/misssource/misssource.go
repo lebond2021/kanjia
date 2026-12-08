@@ -48,8 +48,11 @@ type Config struct {
 	IP      string // LAN address the cloud reported
 	Channels int
 	Quality string // hd | sd | auto
-	Audio   bool
-	Queue   int
+	// Transport pins the path to the camera: "" / "auto" lets the client try the
+	// LAN and fall back to the cloud, "lan" and "wan" forbid the other one.
+	Transport string
+	Audio     bool
+	Queue     int
 	// LensPrefix is the camera id used in frame lens names ("<prefix>#<ch>").
 	// Empty falls back to DID.
 	LensPrefix string
@@ -69,6 +72,11 @@ func (c *Config) apply() {
 	}
 	if c.Region == "" {
 		c.Region = "cn"
+	}
+	switch c.Transport {
+	case "lan", "wan":
+	default:
+		c.Transport = "auto"
 	}
 }
 
@@ -215,8 +223,11 @@ func (s *Source) lensOnce(ctx context.Context, ch int) error {
 	}
 
 	s.conns.Add(1)
+	// Protocol() is the only place that says which path the handshake ended up
+	// on: cs2+udp is the LAN, cs2+p2p/relay went out through the cloud.
 	s.logf(slog.LevelInfo, "miss: connected",
-		"lens", fmt.Sprintf("%s#%d", s.lensPrefix(), ch+1), "quality", s.cfg.Quality)
+		"lens", fmt.Sprintf("%s#%d", s.lensPrefix(), ch+1), "quality", s.cfg.Quality,
+		"via", client.Protocol(), "transport", s.cfg.Transport)
 	if s.cfg.OnStatus != nil {
 		s.cfg.OnStatus(StatusConnected)
 	}
@@ -372,6 +383,9 @@ func (s *Source) dialURL() (string, error) {
 	}
 	if v.Vendor.Params.CRCKey != "" {
 		fmt.Fprintf(&b, "&crc_key=%s", v.Vendor.Params.CRCKey)
+	}
+	if s.cfg.Transport != "" && s.cfg.Transport != "auto" {
+		fmt.Fprintf(&b, "&transport=%s", s.cfg.Transport)
 	}
 	return b.String(), nil
 }

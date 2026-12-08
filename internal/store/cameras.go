@@ -20,6 +20,15 @@ const (
 	CameraSourceMiss = "miss"
 )
 
+// Camera transport preferences. The MISS client tries the LAN address first and
+// falls back to the cloud relay on its own; these values let an operator pin the
+// path instead, which is what a camera that lives on another network needs.
+const (
+	CameraTransportAuto = "auto"
+	CameraTransportLAN  = "lan"
+	CameraTransportWAN  = "wan"
+)
+
 // Camera is one physical body. A dual-lens body carries two lenses but only one
 // upstream session.
 type Camera struct {
@@ -28,6 +37,7 @@ type Camera struct {
 	Model     string `json:"model"`
 	DID       string `json:"did"`
 	Source    string `json:"source"`
+	Transport string `json:"transport"`
 	Host      string `json:"host"`
 	Channels  int    `json:"channels"`
 	Enabled   bool   `json:"enabled"`
@@ -72,12 +82,12 @@ type Segment struct {
 
 // ---------- cameras ----------
 
-const cameraCols = `id, name, model, did, source, host, channels, enabled, settings_json, zones_json, created_at, updated_at`
+const cameraCols = `id, name, model, did, source, transport, host, channels, enabled, settings_json, zones_json, created_at, updated_at`
 
 func scanCamera(sc interface{ Scan(...any) error }) (Camera, error) {
 	var c Camera
 	var enabled int
-	err := sc.Scan(&c.ID, &c.Name, &c.Model, &c.DID, &c.Source, &c.Host, &c.Channels,
+	err := sc.Scan(&c.ID, &c.Name, &c.Model, &c.DID, &c.Source, &c.Transport, &c.Host, &c.Channels,
 		&enabled, &c.Settings, &c.Zones, &c.CreatedAt, &c.UpdatedAt)
 	c.Enabled = enabled != 0
 	return c, err
@@ -122,6 +132,9 @@ func (s *Store) PutCamera(ctx context.Context, c Camera) error {
 	if c.Source == "" {
 		c.Source = "auto"
 	}
+	if c.Transport == "" {
+		c.Transport = CameraTransportAuto
+	}
 	if c.Channels <= 0 {
 		c.Channels = 1
 	}
@@ -132,13 +145,14 @@ func (s *Store) PutCamera(ctx context.Context, c Camera) error {
 		c.Zones = "[]"
 	}
 	_, err := s.exec(ctx,
-		`INSERT INTO cameras(`+cameraCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
+		`INSERT INTO cameras(`+cameraCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   name=excluded.name, model=excluded.model, did=excluded.did, source=excluded.source,
+		   transport=excluded.transport,
 		   host=excluded.host, channels=excluded.channels, enabled=excluded.enabled,
 		   settings_json=excluded.settings_json, zones_json=excluded.zones_json,
 		   updated_at=excluded.updated_at`,
-		c.ID, c.Name, c.Model, c.DID, c.Source, c.Host, c.Channels, boolToInt(c.Enabled),
+		c.ID, c.Name, c.Model, c.DID, c.Source, c.Transport, c.Host, c.Channels, boolToInt(c.Enabled),
 		c.Settings, c.Zones, c.CreatedAt, now)
 	if err != nil {
 		return fmt.Errorf("store: put camera: %w", err)

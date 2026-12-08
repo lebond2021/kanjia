@@ -81,6 +81,23 @@ func TestCameraCRUD(t *testing.T) {
 		t.Fatalf("enabled flag not applied: %v", body)
 	}
 
+	// transport picks the network path; it defaults to auto and rejects anything
+	// that is not one of the three known values.
+	if body["transport"] != store.CameraTransportAuto {
+		t.Fatalf("transport default = %v, want auto", body["transport"])
+	}
+	res, body = h.do(t, http.MethodPatch, "/api/cameras/"+camID, token, map[string]any{"transport": "wan"})
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("set transport: %d %v", res.StatusCode, body)
+	}
+	if body["transport"] != store.CameraTransportWAN {
+		t.Fatalf("transport not applied: %v", body["transport"])
+	}
+	res, body = h.do(t, http.MethodPatch, "/api/cameras/"+camID, token, map[string]any{"transport": "carrier-pigeon"})
+	if res.StatusCode != http.StatusBadRequest {
+		t.Fatalf("bad transport accepted: %d %v", res.StatusCode, body)
+	}
+
 	res, body = h.do(t, http.MethodDelete, "/api/cameras/"+camID, token, nil)
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("delete camera: %d %v", res.StatusCode, body)

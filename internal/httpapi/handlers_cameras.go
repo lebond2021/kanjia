@@ -136,6 +136,7 @@ type cameraPayload struct {
 	DID       string                  `json:"did"`
 	Host      string                  `json:"host"`
 	Source    string                  `json:"source"`
+	Transport string                  `json:"transport"`
 	Channels  int                     `json:"channels"`
 	Enabled   *bool                   `json:"enabled"`
 	Quality   int                     `json:"quality"`
@@ -305,14 +306,15 @@ func (s *Server) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cam := store.Camera{
-		ID:       newID(),
-		Name:     p.Name,
-		Model:    p.Model,
-		DID:      p.DID,
-		Host:     p.Host,
-		Source:   p.Source,
-		Channels: p.Channels,
-		Enabled:  enabled,
+		ID:        newID(),
+		Name:      p.Name,
+		Model:     p.Model,
+		DID:       p.DID,
+		Host:      p.Host,
+		Source:    p.Source,
+		Transport: p.Transport,
+		Channels:  p.Channels,
+		Enabled:   enabled,
 	}
 	if p.Detection != nil {
 		cam.Settings = mergeCameraDetection("", p.Detection)
@@ -392,6 +394,21 @@ func (s *Server) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
 	if p.Source != "" {
 		cam.Source = p.Source
 	}
+	if p.Transport != "" {
+		switch p.Transport {
+		case store.CameraTransportAuto, store.CameraTransportLAN, store.CameraTransportWAN:
+		default:
+			writeJSON(w, http.StatusBadRequest, map[string]any{
+				"error":   "bad_transport",
+				"message": "transport must be auto, lan or wan",
+			})
+			return
+		}
+		if p.Transport != cam.Transport {
+			srcChanged = true
+			cam.Transport = p.Transport
+		}
+	}
 	if p.Enabled != nil {
 		cam.Enabled = *p.Enabled
 	}
@@ -431,8 +448,9 @@ func (s *Server) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
 			s.d.Live.RestartCamera(r.Context(), cam.ID)
 		}
 	}
-	// The source decides the whole upstream stack (miot library / MISS / RTSP),
-	// so it cannot be applied in place: the camera session has to be rebuilt.
+	// The source and the transport decide the whole upstream stack (miot library
+	// / MISS / RTSP, LAN or cloud relay), so they cannot be applied in place: the
+	// camera session has to be rebuilt.
 	if srcChanged && s.d.Live != nil && cam.Enabled {
 		s.d.Live.RestartCamera(r.Context(), cam.ID)
 	}

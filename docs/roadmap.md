@@ -212,6 +212,19 @@ D（人工标注 + 按标注算召回/误报）已在 v0.30.1 补上：`face_lab
 - 留下两条经验（见 design-notes）：这些相机只肯让固定几条连接，第三条会被对端关掉
   （cs2: closed by peer）；卡里存 HEVC，桌面浏览器多半没有解码器。
 
+### v0.33.0 异地相机：`transport` 把路钉住 —— 已完成（2026-12-08）
+
+- MISS 客户端本来就会 LAN → WAN 回落（`cs2.DialOptions`：局域网 500 ms 快握失败后走
+  `handshakeWAN`，P2P 打洞或云中继）。缺的是「能钉住」和「看得见走了哪条」。
+- `cameras.transport`（`auto | lan | wan`，默认 `auto`）：schema + 迁移 + `Camera` 结构体 +
+  `PATCH /api/cameras/{id}` 校验（坏值 400 `bad_transport`），改了和 `source` 一样重建会话。
+- `misssource.Config.Transport` 拼进 `dialURL()` 的 `transport=` 参数；连上后日志写
+  `via=<Protocol()> transport=<mode>`：`cs2+tcp/udp` 是局域网，`cs2+p2p/relay` 是外网。
+- 真机验收：院子相机设成 `wan` 后日志 `via=cs2+p2p transport=wan`，`frames 4321 drops 0`，
+  实时流仍是 `h264 1280x720` + `aac 48000 1`；改回 `auto` 正常。顺带发现院子第二路在
+  `auto` 下就已经落到 `cs2+p2p`——回落本来就在工作，只是以前看不出来。
+- 相机对话框加「连接方式」，列表里 `transport: wan` 的带「外网」标记。
+
 ## 明确不做，或者缓做
 
 | 项 | 理由 |
