@@ -294,7 +294,12 @@ export class LivePlayer {
       if (this.stopped) return;
       const v = this.video;
       if (v.paused && !document.hidden) v.play().catch(() => {});
-      if (Date.now() - this.lastProgress > 12000) {
+      // A camera reached through the cloud relay can take tens of seconds to
+      // send its first byte. Cutting the request there only throws away the
+      // connection that was about to come up, so a stream that has not started
+      // yet gets a longer leash than one that went quiet mid-flight.
+      const limit = this.bytes > 0 ? 12000 : 45000;
+      if (Date.now() - this.lastProgress > limit) {
         this.lastProgress = Date.now();
         this.restart();
       }

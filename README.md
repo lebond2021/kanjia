@@ -193,7 +193,7 @@ msg="miss: camera has no lan address, using the cloud path" camera=452e50038cb68
 msg="miss: connected" lens=452e50038cb68949#1 quality=hd via=cs2+p2p transport=wan
 ```
 
-`transport` 这时会被抬成 `wan`（没有地址可试局域网）。实时页照常出图，只是第一帧要等云端把中继建起来，通常十几秒；真的连不上时磁贴会写「这台相机在别的网络」，而不是空转。
+`transport` 这时会被抬成 `wan`（没有地址可试局域网）。实时页照常出图，只是第一帧要等云端把中继建起来：快的时候两三秒，慢的时候一分钟上下。播放器对「一个字节都还没到」的流放宽到 45 秒才重试，已经在出数据的流仍是 12 秒没进展就重连；真的等不到时磁贴会写「这台相机在别的网络」，而不是空转。
 
 ## 方向盘（一次一小步）
 
