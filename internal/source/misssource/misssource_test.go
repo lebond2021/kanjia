@@ -108,3 +108,25 @@ func TestApplyKeepsTransportSane(t *testing.T) {
 		}
 	}
 }
+
+func TestCheckAddressNeedsOneOnlyForTheLAN(t *testing.T) {
+	cases := []struct {
+		ip, transport string
+		wantErr       bool
+	}{
+		{"192.168.50.14", "auto", false},
+		{"192.168.50.14", "lan", false},
+		{"192.168.50.14", "wan", false},
+		{"", "auto", true},
+		{"   ", "lan", true},
+		// A camera on another network has no address of ours to dial, and the
+		// cloud path never uses one.
+		{"", "wan", false},
+	}
+	for _, c := range cases {
+		err := checkAddress(c.ip, c.transport)
+		if (err != nil) != c.wantErr {
+			t.Errorf("checkAddress(%q, %q) err = %v, want error %v", c.ip, c.transport, err, c.wantErr)
+		}
+	}
+}

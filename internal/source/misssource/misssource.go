@@ -119,9 +119,19 @@ func (s *Source) Close() error {
 //
 // A lens that loses its connection reconnects on its own: the cloud hands out
 // fresh keys every time, and a dropped P2P link is routine, not fatal.
+// checkAddress decides whether a session can start at all: the LAN path needs
+// an address, the cloud path does not — a camera on another network has no
+// address we can reach, and the relay never uses one.
+func checkAddress(ip, transport string) error {
+	if strings.TrimSpace(ip) == "" && transport != "wan" {
+		return fmt.Errorf("%w: miss: camera has no local ip, it is on another network (set transport=wan)", hub.ErrTerminal)
+	}
+	return nil
+}
+
 func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
-	if strings.TrimSpace(s.cfg.IP) == "" {
-		return fmt.Errorf("%w: miss: camera has no local ip, it is on another network", hub.ErrTerminal)
+	if err := checkAddress(s.cfg.IP, s.cfg.Transport); err != nil {
+		return err
 	}
 
 	var wg sync.WaitGroup
@@ -368,9 +378,15 @@ func (s *Source) dialURL() (string, error) {
 	}
 
 	uid, _ := s.cfg.Cloud.UserToken()
+	// The cloud path does not use the LAN address, but the URL still needs a
+	// host, and an empty one would not parse.
+	host := strings.TrimSpace(s.cfg.IP)
+	if host == "" {
+		host = "0.0.0.0"
+	}
 	var b strings.Builder
 	fmt.Fprintf(&b, "xiaomi://%s:%s@%s?did=%s&model=%s",
-		uid, s.cfg.Region, s.cfg.IP, s.cfg.DID, s.cfg.Model)
+		uid, s.cfg.Region, host, s.cfg.DID, s.cfg.Model)
 	fmt.Fprintf(&b, "&client_public=%s&client_private=%s",
 		hex.EncodeToString(clientPublic), hex.EncodeToString(clientPrivate))
 	fmt.Fprintf(&b, "&device_public=%s&sign=%s", v.PublicKey, v.Sign)
