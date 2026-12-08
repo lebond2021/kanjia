@@ -14,6 +14,10 @@ import (
 const (
 	CameraSourceAuto = "auto"
 	CameraSourceRTSP = "rtsp"
+	// CameraSourceMiss talks to the camera through the MISS (CS2/TUTK) client
+	// instead of the MIoT library. It is the path that can also move the motor
+	// and read the SD-card index.
+	CameraSourceMiss = "miss"
 )
 
 // Camera is one physical body. A dual-lens body carries two lenses but only one

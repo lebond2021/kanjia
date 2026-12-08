@@ -183,6 +183,25 @@ D（人工标注 + 按标注算召回/误报）已在 v0.30.1 补上：`face_lab
 - 验收：`scripts/_ui_abr.js` 8/8（限速 700 kbit/s 时三路都降到 480，解除后爬回 720）；
   安卓上服务端日志能看到同一路先 `h264-480` 再 `h264-1080`。
 
+### v0.31.0 取流引擎换成 MISS，云台有了方向盘 —— 已完成（2026-12-08）
+
+- 客户端层直接从 go2rtc 的 `pkg/xiaomi` 取（MIT，BASE_COMMIT
+  `e220416fd477324be6d4e85491b1b2903a8bf4ee`）：`internal/xiaomi/proto/` 下的
+  `cloud.go`、`crypto/`、`miss/{client.go,cs2/}`、`tutk/`，加一个 `rand.go` 替掉 `pkg/core`
+  的 `RandString`。只有 `producer.go` 深度依赖 go2rtc core，没搬。
+- 新引擎 `internal/source/misssource`：每个 lens 一条 CS2 会话（相机按 `(did, channel)`
+  分会话），`CodecID 4/5 → H264/H265`、`1032 → Opus`，帧进同一个 `hub.Upstream`。
+  `source: miss` 才走它；`newEngineFallback` 只在「一帧都没拿到且确实报错」时退回 miotlib。
+- **改 `source` 必须重建会话**：`Runtime.Reload` 只启动「不在 `r.cams` 里」的相机，已在跑的
+  直接跳过，所以 `PATCH /api/cameras/{id}` 发现 `source` 变了会显式 `RestartCamera`。
+- 云台步进走 MISS 的电机通道：`{"op":"move","direction":"right","ms":400}`，`ms` 夹
+  100–2000，转完服务端补一条 `stop`（相机收到方向会一直转）。`PTZCapabilities.Move` 由
+  `misssource.HasSession(camID)` 决定，实时页据此显示十字方向盘，方向键接同一路。
+- 真机验收：室内 `chuangmi.camera.039a01` 与院子 `isa.camera.hlmax` 都连上，`map[5:7 1032:13]`
+  （HEVC + Opus）；院子 `-sd` 读到 4139 个 SD 段；实时流 `h264 1296x720` + `aac 48000 1`；
+  录像照常（200 段、最后一段 62 MB、54 个关键帧）。方向盘：`scripts/_ui_ptz.js` 6/6；
+  移动前后抓帧 SSIM 从静止基线 0.885 掉到 **0.388**，说明画面真的转了。
+
 ## 明确不做，或者缓做
 
 | 项 | 理由 |

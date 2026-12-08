@@ -153,6 +153,16 @@ export function render(root, query = {}) {
           <div class="row" id="ptzPresets">
             ${[0, 1, 2, 3, 4].map((n) => `<button class="btn sm ${caps.active_preset === n ? "on" : ""}" data-preset="${n}">${n === 0 ? "原位" : "位置 " + n}</button>`).join("")}
           </div>
+        ${caps.move ? `<div>
+          <div class="dim mb-2">方向盘（每次转一小步）</div>
+          <div class="ptz-pad">
+            <button class="btn sm" data-move="up" title="向上">▲</button>
+            <button class="btn sm" data-move="left" title="向左">◀</button>
+            <button class="btn sm" data-move="stop" title="停下">■</button>
+            <button class="btn sm" data-move="right" title="向右">▶</button>
+            <button class="btn sm" data-move="down" title="向下">▼</button>
+          </div>
+        </div>` : ""}
         </div>
         ${caps.tracking ? `<label class="sw"><input type="checkbox" id="ptzTrack"><span>移动追踪</span></label>` : ""}
         <div class="row">
@@ -179,7 +189,29 @@ export function render(root, query = {}) {
         send({ op: "preset", value: Number(b.dataset.preset) }, `已切到${b.dataset.preset === "0" ? "原位" : "位置 " + b.dataset.preset}`);
       };
     });
-    const track = m.body.querySelector("#ptzTrack");
+        const DIR_CN = { left: "左", right: "右", up: "上", down: "下" };
+    const step = (dir) => {
+      if (dir === "stop") return send({ op: "move", direction: "stop" }, "已停下");
+      send({ op: "move", direction: dir, ms: 400 }, `已向${DIR_CN[dir]}转一步`);
+    };
+    m.body.querySelectorAll("[data-move]").forEach((b) => {
+      b.onclick = () => step(b.dataset.move);
+    });
+    // Arrow keys are the whole point of a step control: tapping a button with a
+    // mouse is slower than holding a key while watching the picture.
+    const onKey = (e) => {
+      if (!document.body.contains(m.body)) {
+        document.removeEventListener("keydown", onKey);
+        return;
+      }
+      const dir = { ArrowLeft: "left", ArrowRight: "right", ArrowUp: "up", ArrowDown: "down" }[e.key];
+      if (!dir) return;
+      if (e.target && /^(INPUT|TEXTAREA|SELECT)$/.test(e.target.tagName)) return;
+      e.preventDefault();
+      step(dir);
+    };
+    if (caps.move) document.addEventListener("keydown", onKey);
+const track = m.body.querySelector("#ptzTrack");
     if (track) track.onchange = () => send({ op: "tracking", on: track.checked }, track.checked ? "已开启移动追踪" : "已关闭移动追踪");
     const cal = m.body.querySelector("#ptzCal");
     if (cal) cal.onclick = () => send({ op: "calibrate" }, "校准指令已下发，云台会自动回中");

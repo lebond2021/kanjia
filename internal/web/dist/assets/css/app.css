@@ -872,3 +872,11 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 }
 .face-pick .face-no:hover { background: var(--bad); color: #fff; }
 .face-pick .face-no.busy { opacity: .4; pointer-events: none; }
+
+/* PTZ direction pad: a 3x3 grid with the stop button in the middle. */
+.ptz-pad{display:grid;grid-template-columns:repeat(3,48px);grid-auto-rows:34px;gap:6px;justify-content:center;margin:4px 0 8px}
+.ptz-pad [data-move="up"]{grid-column:2;grid-row:1}
+.ptz-pad [data-move="left"]{grid-column:1;grid-row:2}
+.ptz-pad [data-move="stop"]{grid-column:2;grid-row:2}
+.ptz-pad [data-move="right"]{grid-column:3;grid-row:2}
+.ptz-pad [data-move="down"]{grid-column:2;grid-row:3}

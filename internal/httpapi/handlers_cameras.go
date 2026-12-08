@@ -388,6 +388,7 @@ func (s *Server) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
 	if p.Host != "" {
 		cam.Host = p.Host
 	}
+	srcChanged := p.Source != "" && p.Source != cam.Source
 	if p.Source != "" {
 		cam.Source = p.Source
 	}
@@ -429,6 +430,11 @@ func (s *Server) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
 		if s.d.Live != nil && cam.Enabled {
 			s.d.Live.RestartCamera(r.Context(), cam.ID)
 		}
+	}
+	// The source decides the whole upstream stack (miot library / MISS / RTSP),
+	// so it cannot be applied in place: the camera session has to be rebuilt.
+	if srcChanged && s.d.Live != nil && cam.Enabled {
+		s.d.Live.RestartCamera(r.Context(), cam.ID)
 	}
 	_ = s.d.Store.Audit(r.Context(), "admin", "camera.update", cam.ID, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
 	s.reload(r.Context())

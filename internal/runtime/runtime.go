@@ -23,11 +23,12 @@ import (
 	"kanjia/internal/miotlib"
 	"kanjia/internal/mqttbridge"
 	"kanjia/internal/recorder"
-	"kanjia/internal/source/miotsource"
+	"kanjia/internal/source/misssource"
 	"kanjia/internal/source/rtspsource"
 	"kanjia/internal/store"
 	"kanjia/internal/whep"
 	"kanjia/internal/xiaomi/miotspec"
+	"kanjia/internal/xiaomi/proto"
 )
 
 // Runtime is the supervisor of every camera session.
@@ -72,6 +73,12 @@ type Runtime struct {
 
 	ptzMu sync.Mutex
 	ptz   *miotspec.Session
+
+	// missMu guards the MISS cloud session. One session serves every camera on
+	// the miss engine; it is rebuilt when the account passToken changes.
+	missMu      sync.Mutex
+	missSession *proto.Cloud
+	missPass    string
 
 	ptzCapsMu sync.Mutex
 	ptzCaps   map[string]ptzCapsEntry
@@ -420,17 +427,36 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 				OnStatus: r.setCameraStatus(c.ID),
 			})
 		}
-		return miotsource.New(miotsource.Config{
-			Lib:        r.lib,
-			DID:        c.DID,
-			Model:      c.Model,
-			IP:         c.Host,
-			Channels:   channels,
-			Quality:    quality,
-			Audio:      audio,
-			LensPrefix: c.ID,
-			OnStatus:   r.setCameraStatus(c.ID),
-		})
+		if c.Source == store.CameraSourceMiss {
+			if cloud := r.missCloud(); cloud != nil {
+				missQuality := "hd"
+				if quality <= 1 {
+					missQuality = "sd"
+				}
+				// The MISS client is the only one that can move the motor and
+				// read the SD index, but it is also the newer path: if it never
+				// produces a frame, the session drops back to the library.
+				return newEngineFallback(
+					misssource.New(misssource.Config{
+						Cloud:      cloud,
+						Region:     r.cfg.Xiaomi.Region,
+						DID:        c.DID,
+						Model:      c.Model,
+						IP:         c.Host,
+						Channels:   channels,
+						Quality:    missQuality,
+						Audio:      audio,
+						LensPrefix: c.ID,
+						OnStatus:   r.setCameraStatus(c.ID),
+						Log:        r.log,
+					}),
+					r.miotSource(c, channels, quality, audio),
+					r.log, c.ID,
+				)
+			}
+			r.log.Warn("miss: no account session, using the miot library", "camera", c.ID)
+		}
+		return r.miotSource(c, channels, quality, audio)
 	}
 
 	id := c.ID

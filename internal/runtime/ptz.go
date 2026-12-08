@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"kanjia/internal/source/misssource"
 	"kanjia/internal/xiaomi/miotspec"
 )
 
@@ -37,15 +38,55 @@ type PTZCapabilities struct {
 	Preset       bool   `json:"preset"`
 	Calibrate    bool   `json:"calibrate"`
 	Tracking     bool   `json:"tracking"`
+	Move         bool   `json:"move"`
 	ActivePreset int    `json:"active_preset"`
 	Reason       string `json:"reason,omitempty"`
 }
 
 // PTZRequest is one operator command.
 type PTZRequest struct {
-	Op    string `json:"op"`    // preset | calibrate | tracking
-	Value int    `json:"value"` // preset number
-	On    bool   `json:"on"`    // tracking switch
+	Op        string `json:"op"`        // preset | calibrate | tracking | move
+	Value     int    `json:"value"`     // preset number
+	On        bool   `json:"on"`        // tracking switch
+	Direction string `json:"direction"` // move: left | right | up | down | stop
+	Ms        int    `json:"ms"`        // move: how long to hold, 100..2000
+}
+
+// ptzMove nudges the motor over the P2P control channel.
+//
+// The cloud spec has no step command, only presets, so this is the one PTZ
+// action that cannot go through miotspec: it needs the MISS session the media
+// stream already holds.
+func (r *Runtime) ptzMove(lensID, direction string, ms int) error {
+	camID := lensID
+	if i := strings.IndexByte(lensID, '#'); i > 0 {
+		camID = lensID[:i]
+	}
+	dir := strings.ToLower(strings.TrimSpace(direction))
+	switch dir {
+	case "left", "right", "up", "down", "stop", "calibrate":
+	default:
+		return fmt.Errorf("unknown direction %q", direction)
+	}
+	if ms <= 0 {
+		ms = 300
+	}
+	if ms < 100 {
+		ms = 100
+	}
+	if ms > 2000 {
+		ms = 2000
+	}
+	if err := misssource.MoveMotor(camID, dir); err != nil {
+		return err
+	}
+	if dir == "stop" || dir == "calibrate" {
+		return nil
+	}
+	// Hold the button for ms, then release: the camera keeps moving until told
+	// to stop, so a missed stop would leave the lens panning into its limit.
+	time.Sleep(time.Duration(ms) * time.Millisecond)
+	return misssource.MoveMotor(camID, "stop")
 }
 
 func (r *Runtime) ptzSession(ctx context.Context) (*miotspec.Session, error) {
@@ -90,6 +131,30 @@ func (r *Runtime) cameraByLens(lensID string) (did, model string, err error) {
 // Results are cached for ptzCapsTTL: the live page asks once per tile, and a
 // cloud round trip each time made opening the grid feel slow.
 func (r *Runtime) PTZCapabilities(ctx context.Context, lensID string) (PTZCapabilities, error) {
+	camID := lensID
+	if i := strings.IndexByte(lensID, '#'); i > 0 {
+		camID = lensID[:i]
+	}
+	// A step command runs over the P2P control channel, not the cloud, so the
+	// panel has to show up even when the cloud probe fails: that is exactly the
+	// situation where a step button is the only thing that still works.
+	move := misssource.HasSession(camID)
+
+	caps, err := r.ptzCapsFor(ctx, lensID)
+	caps.Move = move
+	if move {
+		caps.Supported = true
+		if caps.Reason == ErrPTZUnsupported.Error() {
+			caps.Reason = ""
+		}
+	}
+	if err != nil && !move {
+		return caps, err
+	}
+	return caps, nil
+}
+
+func (r *Runtime) ptzCapsFor(ctx context.Context, lensID string) (PTZCapabilities, error) {
 	did, _, err := r.cameraByLens(lensID)
 	if err != nil {
 		return PTZCapabilities{}, err
@@ -162,6 +227,11 @@ func (r *Runtime) storePTZ(did string, caps PTZCapabilities) {
 
 // PTZ applies one command.
 func (r *Runtime) PTZ(ctx context.Context, lensID string, req PTZRequest) error {
+	// A step command never touches the cloud, so it must not wait on the
+	// account session: that is what makes it work when the RPC path is down.
+	if req.Op == "move" {
+		return r.ptzMove(lensID, req.Direction, req.Ms)
+	}
 	did, _, err := r.cameraByLens(lensID)
 	if err != nil {
 		return err

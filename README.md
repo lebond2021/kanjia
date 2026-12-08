@@ -24,7 +24,7 @@ MIT，见 `LICENSE`；第三方与参考项目见 `NOTICES.md`。
 | 安全 | 登录限流、两步验证（TOTP）、多账号与只读角色、登录设备列表与单会话吊销、API 密钥与只读看板 |
 | 共享 | 免登录看板（只读、可换链、可停用/过期；宫格/四宫格/轮播/全屏）、`kj_…` API 密钥（read/write scope） |
 | 运维 | 分时段计划、按类型保留、备份/恢复、诊断包（自动脱敏）、录像索引对账、切片补齐、存储巡检、审计日志（谁改过什么）、磁盘 SMART 健康、`/metrics` 指标 |
-| 云台 | 预置位 / 校准 / 移动追踪（走 MIoT spec RPC；方向键未做） |
+| 云台 | 预置位 / 校准 / 移动追踪（MIoT spec RPC）；方向盘与方向键（走 MISS 会话，`source: miss` 时可用） |
 | 客户端 | 安卓 APK（手机 / 安卓 TV）：自动扫局域网找服务端、账号登录、2×2 四宫格直播、遥控器操作；只读，不带管理 |
 
 ## 快速开始
@@ -136,6 +136,40 @@ level=WARN msg="upstream needs a config change" camera=806888cf6fd24e07
 | 只用米家 | 这台机器上把它当「只看实时」挂着，需要时打开米家 App | 没有录像、没有事件 |
 
 「只看实时」的异地相机不占资源：`record=false, detect=false`，不解码、不推理、不写盘，只是列表里的一条记录。
+
+## 取流引擎：miotlib 还是 miss
+
+米家相机有两条本地取流路子，本项目两条都实现了：
+
+| 引擎 | 怎么走 | 能做什么 | 缺什么 |
+| --- | --- | --- | --- |
+| `miotlib`（默认） | MIoT spec 的 `get_stream_address` 拿到局域网地址，再走库的 P2P | 画面、录像、声音、AI | 电机通道没暴露，SD 卡索引读不到 |
+| `miss` | 自建 CS2 / TUTK 会话（客户端层取自 go2rtc 的 `pkg/xiaomi`） | 上面全部，外加电机与 SD 卡索引 | 要小米账号会话（`pass_token`） |
+
+用哪条由相机上的 `source` 决定：
+
+```bash
+# 换成 MISS 引擎（能控云台、读 SD 卡）
+curl -X PATCH http://HOST:8600/api/cameras/4f83d53103567a43 \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"source":"miss"}'
+```
+
+`source` 决定整条上游栈，改完这一台相机会被重建（`RestartCamera`），不用重启服务。`auto` 与 `miotlib` 都走 miotlib。
+
+MISS 会自己退回 miotlib：只有「一帧都没拿到且确实报错」才回落（日志 `miss: no frames, falling back to the miot library`）。网络里 MISS 被挡也不至于黑屏。
+
+### 方向盘（一次一小步）
+
+MIoT spec 只有预置位，没有「向左转 0.3 秒」。要一步一挪只能走 MISS 的电机通道，所以方向盘只在 `source: miss` 的相机上出现（`GET /api/ptz/{lens}` 的 `move` 字段）：
+
+```bash
+curl -X POST http://HOST:8600/api/ptz/4f83d53103567a43%231 \
+  -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
+  -d '{"op":"move","direction":"right","ms":400}'
+```
+
+`direction` 收 `left|right|up|down|stop|calibrate`，`ms` 夹在 100–2000 之间，缺省 300。服务端转完会自己补一条 `stop`——相机收到方向就一直转，漏了这条会顶到限位。实时页打开云台面板就能看到十字方向盘，方向键接在同一路。
 
 ## 配置
 
@@ -1061,7 +1095,7 @@ ai:
 
 ## 已知限制
 
-- 云台方向键（连续转动）没做：需要自建 CS2 会话，而同设备只接受一条会话，会打断录像；预置位/校准/追踪已可用。
+- 云台方向盘只对 `source: miss` 的相机可用：MIoT spec 没有步进动作，电机通道只在 MISS 会话里。预置位/校准/追踪两种引擎都能用。
 - 对讲（音频上行）没做：库没有发送入口，MIoT spec 也没暴露扬声器动作。
 - RTSP 只支持 RTP over TCP、单视频轨、H.264/HEVC。
 - 车牌识别没做：当前摄像头清晰度不足，OCR 命中率不可用。
