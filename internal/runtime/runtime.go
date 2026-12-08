@@ -441,6 +441,12 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 				if quality <= 1 {
 					missQuality = "sd"
 				}
+				// A thin link cannot carry the full frame at all, so ask the
+				// camera itself for its small profile: less relay traffic, and
+				// the picture arrives instead of piling up.
+				if c.LowBandwidth || addressless {
+					missQuality = "sd"
+				}
 				// The MISS client is the only one that can move the motor, and
 				// the only one that works without a LAN address. For a camera we
 				// can reach on the LAN it is still the newer path, so a session

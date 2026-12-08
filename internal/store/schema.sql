@@ -71,6 +71,7 @@ CREATE TABLE IF NOT EXISTS cameras (
     did           TEXT NOT NULL DEFAULT '',
     source        TEXT NOT NULL DEFAULT 'auto',   -- auto | miotlib | miss | onvif
     transport     TEXT NOT NULL DEFAULT 'auto',   -- auto | lan | wan
+    low_bandwidth INTEGER NOT NULL DEFAULT 0,     -- 1: cap transcodes at 480p/15fps
     host          TEXT NOT NULL DEFAULT '',
     channels      INTEGER NOT NULL DEFAULT 1,
     enabled       INTEGER NOT NULL DEFAULT 1,

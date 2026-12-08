@@ -11,6 +11,7 @@ import (
 
 	"kanjia/internal/hub"
 	"kanjia/internal/media"
+	"kanjia/internal/store"
 )
 
 // LiveOptions tunes one live stream request.
@@ -25,6 +26,9 @@ type LiveOptions struct {
 	// and flush the headers: a player that declares an audio codec the init
 	// segment does not carry has its first append rejected outright.
 	OnAudio func(hasAudio bool)
+	// OnLane reports whether this stream is on the small lane, before any byte
+	// is written. The player uses it to be patient with a thin link.
+	OnLane func(low bool)
 }
 
 // LiveMP4 streams the live view of one lens to w as fragmented MP4. By default
@@ -82,9 +86,30 @@ wait:
 		srcCodec = "h264"
 	}
 	wantH264 := opt.Codec == "h264"
+	// A camera on a thin link (relay, distant LAN) is unwatchable precisely
+	// because the full frame is more than the link can carry. For those, the
+	// transcode lane is capped so the picture stays ahead of the network.
+	// The switch is either explicit, or implied by the camera having no LAN
+	// address at all: that stream can only come through the cloud relay.
+	lowBand := false
+	if cam, err := r.st.GetCamera(ctx, camID); err == nil {
+		lowBand = lowBandwidthLane(cam)
+	}
+	if opt.OnLane != nil {
+		// Told before the first byte: a thin link stalls for seconds at a time,
+		// and the player should wait rather than tear the stream down.
+		opt.OnLane(lowBand)
+	}
+	if lowBand && wantH264 && (opt.Height == 0 || opt.Height > lowBandHeight) {
+		opt.Height = lowBandHeight
+	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
 		"-fflags", "nobuffer", "-flags", "low_delay",
+		// Raw HEVC has no timestamps, so ffmpeg assumes 25 fps. A camera that
+		// sends 15 fps would then look slow: media time advances at 0.6x and
+		// playback starves after half a minute. Stamp by arrival instead.
+		"-use_wallclock_as_timestamps", "1",
 		"-f", srcCodec, "-i", "pipe:0",
 	}
 	if haveAudio {
@@ -100,7 +125,28 @@ wait:
 		case opt.Height > 720:
 			rate = "2500k"
 		}
-		args = append(args, r.h264Args(opt.Height, rate, 0)...)
+		fps := 0
+		if lowBand {
+			// Half the frames and a third of the bitrate: still enough to see
+			// what is happening, small enough to survive a relay.
+			rate = lowBandRate
+			fps = lowBandFPS
+			r.log.Info("live: low bandwidth lane", "lens", lens,
+				"height", opt.Height, "fps", fps, "rate", rate)
+		}
+		if lowBand {
+			// Software on purpose: 480p at 15 fps is a few percent of one core,
+			// while a fourth job on the shared iGPU competes with the three
+			// full-size streams and loses.
+			args = append(args,
+				"-c:v", "libx264", "-preset", "ultrafast", "-tune", "zerolatency",
+				"-pix_fmt", "yuv420p", "-g", "30", "-profile:v", "high",
+				"-vf", "scale=-2:'min("+itoa(int64(lowBandHeight))+",ih)'",
+				"-b:v", rate, "-maxrate", rate, "-bufsize", rate,
+				"-r", itoa(int64(fps)))
+		} else {
+			args = append(args, r.h264Args(opt.Height, rate, fps)...)
+		}
 	} else {
 		args = append(args, "-c", "copy")
 	}
@@ -181,16 +227,29 @@ wait:
 			feed.push(f)
 		}
 	}
-	if _, err := stdin.Write(first.Data); err != nil {
+	// Video goes through its own writer: a blocking stdin.Write would stall the
+	// hub subscription, and the hub would then drop the oldest frames - which for
+	// an inter-frame codec means the rest of the GOP is garbage.
+	sink := newVideoSink(stdin, lowBand)
+	defer sink.close()
+
+	if _, err := sink.write(first.Data); err != nil {
 		return err
 	}
 	for _, f := range pending {
-		if _, err := stdin.Write(f.Data); err != nil {
+		if _, err := sink.write(f.Data); err != nil {
 			return err
 		}
 	}
 
 	// Feed frames until the viewer leaves.
+	skipping := false
+	skipped := 0
+	defer func() {
+		if skipped > 0 {
+			r.log.Info("live: skipped frames to catch up", "lens", lens, "frames", skipped)
+		}
+	}()
 	for {
 		select {
 		case <-ctx.Done():
@@ -207,10 +266,37 @@ wait:
 				}
 				continue
 			}
-			if ev.Reset || len(ev.Frame.Data) == 0 {
+			if ev.Reset {
+				// The upstream restarted, possibly with a different codec (a
+				// camera asked for its small profile sends H.264 where it used
+				// to send H.265). The decoder in this ffmpeg cannot switch, so
+				// end the stream and let the player ask again.
+				endReason = "reset"
+				return nil
+			}
+			if len(ev.Frame.Data) == 0 {
 				continue
 			}
-			if _, err := stdin.Write(ev.Frame.Data); err != nil {
+			if skipping {
+				// Dropping single frames would leave dangling references, so
+				// wait for an IDR before joining again.
+				if !ev.Frame.Keyframe {
+					continue
+				}
+				skipping = false
+			}
+			if sink.try(ev.Frame.Data) {
+				continue
+			}
+			if !ev.Frame.Keyframe {
+				skipping = true
+				skipped++
+				continue
+			}
+			// Queue is full but this is an IDR: it is the only frame that can
+			// resync the decoder, so wait for room instead of skipping it.
+			if err := sink.put(ctx, ev.Frame.Data); err != nil {
+				endReason = "client"
 				return nil
 			}
 		case <-copyDone:
@@ -218,6 +304,85 @@ wait:
 			return nil
 		}
 	}
+}
+
+// Low bandwidth lane: a camera behind a relay gets a small, slow picture rather
+// than a beautiful one that never arrives.
+const (
+	lowBandHeight = 480
+	lowBandFPS    = 15
+	lowBandRate   = "450k"
+)
+
+// lowBandwidthLane reports whether a camera belongs on the small lane: it was
+// asked for explicitly, or it has no LAN address at all - in which case the
+// stream can only come through the cloud relay.
+func lowBandwidthLane(cam store.Camera) bool {
+	if cam.LowBandwidth {
+		return true
+	}
+	return strings.TrimSpace(cam.Host) == "" && cam.Source != store.CameraSourceRTSP
+}
+
+// videoSink writes frames to ffmpeg's stdin from its own goroutine. offer never
+// blocks: when the encoder is behind, the caller decides to skip to the next
+// keyframe instead of queueing more references it cannot use.
+type videoSink struct {
+	in   chan []byte
+	done chan struct{}
+	err  error
+}
+
+func newVideoSink(w io.Writer, small bool) *videoSink {
+	depth := 24
+	if small {
+		// Six seconds of 15 fps: enough to ride out a relay hiccup without
+		// dropping the frames the decoder depends on.
+		depth = 90
+	}
+	s := &videoSink{in: make(chan []byte, depth), done: make(chan struct{})}
+	go func() {
+		defer close(s.done)
+		for b := range s.in {
+			if _, err := w.Write(b); err != nil {
+				s.err = err
+				return
+			}
+		}
+	}()
+	return s
+}
+
+func (s *videoSink) write(b []byte) (int, error) {
+	s.in <- b
+	return len(b), nil
+}
+
+// try hands a frame over if there is room, and reports whether it did.
+func (s *videoSink) try(b []byte) bool {
+	select {
+	case s.in <- b:
+		return true
+	default:
+		return false
+	}
+}
+
+// put blocks until the frame is queued or the viewer goes away.
+func (s *videoSink) put(ctx context.Context, b []byte) error {
+	select {
+	case s.in <- b:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.done:
+		return errors.New("live: the encoder stopped")
+	}
+}
+
+func (s *videoSink) close() {
+	close(s.in)
+	<-s.done
 }
 
 type liveErrTail struct {

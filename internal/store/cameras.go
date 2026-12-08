@@ -38,7 +38,11 @@ type Camera struct {
 	DID       string `json:"did"`
 	Source    string `json:"source"`
 	Transport string `json:"transport"`
-	Host      string `json:"host"`
+	// LowBandwidth caps this camera at 480p/15fps whenever the live pipeline has
+	// to transcode. It is for cameras on a thin link - a relay, a distant LAN -
+	// where the full stream is more than the link can carry.
+	LowBandwidth bool   `json:"low_bandwidth"`
+	Host         string `json:"host"`
 	Channels  int    `json:"channels"`
 	Enabled   bool   `json:"enabled"`
 	Settings  string `json:"settings"`
@@ -82,14 +86,15 @@ type Segment struct {
 
 // ---------- cameras ----------
 
-const cameraCols = `id, name, model, did, source, transport, host, channels, enabled, settings_json, zones_json, created_at, updated_at`
+const cameraCols = `id, name, model, did, source, transport, low_bandwidth, host, channels, enabled, settings_json, zones_json, created_at, updated_at`
 
 func scanCamera(sc interface{ Scan(...any) error }) (Camera, error) {
 	var c Camera
-	var enabled int
-	err := sc.Scan(&c.ID, &c.Name, &c.Model, &c.DID, &c.Source, &c.Transport, &c.Host, &c.Channels,
+	var enabled, lowBW int
+	err := sc.Scan(&c.ID, &c.Name, &c.Model, &c.DID, &c.Source, &c.Transport, &lowBW, &c.Host, &c.Channels,
 		&enabled, &c.Settings, &c.Zones, &c.CreatedAt, &c.UpdatedAt)
 	c.Enabled = enabled != 0
+	c.LowBandwidth = lowBW != 0
 	return c, err
 }
 
@@ -145,14 +150,14 @@ func (s *Store) PutCamera(ctx context.Context, c Camera) error {
 		c.Zones = "[]"
 	}
 	_, err := s.exec(ctx,
-		`INSERT INTO cameras(`+cameraCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)
+		`INSERT INTO cameras(`+cameraCols+`) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(id) DO UPDATE SET
 		   name=excluded.name, model=excluded.model, did=excluded.did, source=excluded.source,
-		   transport=excluded.transport,
+		   transport=excluded.transport, low_bandwidth=excluded.low_bandwidth,
 		   host=excluded.host, channels=excluded.channels, enabled=excluded.enabled,
 		   settings_json=excluded.settings_json, zones_json=excluded.zones_json,
 		   updated_at=excluded.updated_at`,
-		c.ID, c.Name, c.Model, c.DID, c.Source, c.Transport, c.Host, c.Channels, boolToInt(c.Enabled),
+		c.ID, c.Name, c.Model, c.DID, c.Source, c.Transport, boolToInt(c.LowBandwidth), c.Host, c.Channels, boolToInt(c.Enabled),
 		c.Settings, c.Zones, c.CreatedAt, now)
 	if err != nil {
 		return fmt.Errorf("store: put camera: %w", err)

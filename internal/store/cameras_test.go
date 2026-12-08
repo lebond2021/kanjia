@@ -6,6 +6,42 @@ import (
 	"testing"
 )
 
+func TestCameraLowBandwidthRoundtrip(t *testing.T) {
+	ctx := context.Background()
+	st, err := Open(filepath.Join(t.TempDir(), "test.db"))
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	defer st.Close()
+
+	// Imported cameras carry no LAN address; the flag has to survive both a
+	// create and an update, otherwise the small lane silently disappears.
+	cam := Camera{ID: "cam2", Name: "away", Source: CameraSourceAuto, Channels: 1, Enabled: true}
+	if err := st.PutCamera(ctx, cam); err != nil {
+		t.Fatalf("put camera: %v", err)
+	}
+	got, err := st.GetCamera(ctx, "cam2")
+	if err != nil {
+		t.Fatalf("get camera: %v", err)
+	}
+	if got.LowBandwidth {
+		t.Fatal("a fresh camera must not claim the small lane")
+	}
+
+	got.LowBandwidth = true
+	got.Transport = CameraTransportWAN
+	if err := st.PutCamera(ctx, got); err != nil {
+		t.Fatalf("update camera: %v", err)
+	}
+	again, err := st.GetCamera(ctx, "cam2")
+	if err != nil {
+		t.Fatalf("get camera again: %v", err)
+	}
+	if !again.LowBandwidth || again.Transport != CameraTransportWAN {
+		t.Fatalf("flags did not persist: %+v", again)
+	}
+}
+
 func TestCamerasAndSegments(t *testing.T) {
 	ctx := context.Background()
 	st, err := Open(filepath.Join(t.TempDir(), "test.db"))

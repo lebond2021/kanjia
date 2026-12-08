@@ -156,6 +156,9 @@ export class LivePlayer {
     } else {
       this.mime = AVC_MIME;
     }
+    // A camera on the small lane sends in bursts: a pause of ten seconds is
+    // normal there, and restarting would throw away the GOP we already have.
+    this.slowLane = res.headers.get("x-live-lane") === "low";
 
     const ms = new MediaSource();
     this.ms = ms;
@@ -298,7 +301,7 @@ export class LivePlayer {
       // send its first byte. Cutting the request there only throws away the
       // connection that was about to come up, so a stream that has not started
       // yet gets a longer leash than one that went quiet mid-flight.
-      const limit = this.bytes > 0 ? 12000 : 45000;
+      const limit = this.bytes > 0 ? (this.slowLane ? 24000 : 12000) : 45000;
       if (Date.now() - this.lastProgress > limit) {
         this.lastProgress = Date.now();
         this.restart();

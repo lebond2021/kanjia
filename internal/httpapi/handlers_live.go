@@ -57,6 +57,13 @@ func (s *Server) handleLiveMP4(w http.ResponseWriter, r *http.Request) {
 			f.Flush()
 		}
 	}
+	// The small lane is a stream that arrives slowly and in bursts; the player
+	// gives it more rope before deciding the picture died.
+	opt.OnLane = func(low bool) {
+		if low {
+			w.Header().Set("X-Live-Lane", "low")
+		}
+	}
 	if err := s.d.Live.LiveMP4(r.Context(), lens, w, opt); err != nil && r.Context().Err() == nil {
 		s.d.Log.Debug("live stream ended", "lens", lens, "err", err)
 	}

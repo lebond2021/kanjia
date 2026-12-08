@@ -118,6 +118,13 @@ func New(opt Options) *Hub {
 type gopState struct {
 	frames []media.Frame
 	bytes  int
+	// codec is the codec of the cached frames. A camera asked for another
+	// profile can switch from H.265 to H.264 mid-session; frames of both kinds
+	// in one cache would hand a new viewer a keyframe its decoder cannot
+	// continue, so the cache restarts on the next keyframe of the new codec.
+	codec media.Codec
+	// broken is set when the codec changed without a keyframe to start from.
+	broken bool
 }
 
 type source struct {
@@ -475,14 +482,26 @@ func (s *source) dispatch(f media.Frame) {
 		g = &gopState{}
 		s.gops[lensID] = g
 	}
+	changed := false
 	if f.Keyframe {
 		g.frames = g.frames[:0]
 		g.bytes = 0
+		g.broken = false
+	}
+	if !f.Audio && g.codec != 0 && g.codec != f.Codec {
+		// New codec, old keyframe: nothing in the cache can be continued.
+		g.frames = g.frames[:0]
+		g.bytes = 0
+		g.broken = true
+		changed = true
+	}
+	if !f.Audio {
+		g.codec = f.Codec
 	}
 	// The GOP cache exists so a subscriber that joins mid-stream can start on a
 	// keyframe. Audio packets have no such role, and keeping them would push
 	// video frames out of the byte budget.
-	if !f.Audio && g.bytes+len(f.Data) <= s.hub.opt.GOPMaxBytes {
+	if !f.Audio && !g.broken && g.bytes+len(f.Data) <= s.hub.opt.GOPMaxBytes {
 		g.frames = append(g.frames, f)
 		g.bytes += len(f.Data)
 	}
@@ -492,6 +511,15 @@ func (s *source) dispatch(f media.Frame) {
 		subs = append(subs, sub)
 	}
 	s.mu.Unlock()
+
+	if changed {
+		// Whoever is watching has a decoder configured for the old codec and
+		// cannot follow this stream any more. Tell them to start over.
+		s.resets.Add(1)
+		for _, sub := range subs {
+			sub.offer(Event{Gen: gen, Reset: true})
+		}
+	}
 
 	for _, sub := range subs {
 		if !sub.wants(lensID) {
@@ -512,6 +540,9 @@ type Subscriber struct {
 	done  chan struct{}
 	allow map[string]bool
 	drops atomic.Int64
+	// behind is set when a frame was dropped mid-GOP: until the next keyframe
+	// the consumer can only be given garbage.
+	behind atomic.Bool
 	once  sync.Once
 	mu    sync.Mutex
 	err   error
@@ -569,12 +600,38 @@ func (s *Subscriber) offer(ev Event) bool {
 		return true
 	default:
 	}
+	// A consumer that fell behind cannot be fed from the middle of a GOP: the
+	// frames it missed are the references the rest of the group is built on.
+	// Drop everything until the next keyframe, then hand it a clean start.
+	if s.behind.Load() && !ev.Reset {
+		if ev.Frame.Audio || !ev.Frame.Keyframe {
+			s.drops.Add(1)
+			return false
+		}
+		s.drain()
+		s.behind.Store(false)
+	}
 	select {
 	case s.ch <- ev:
 		return true
 	default:
 		s.drops.Add(1)
+		if !ev.Reset && !ev.Frame.Audio && !ev.Frame.Keyframe {
+			s.behind.Store(true)
+		}
 		return false
+	}
+}
+
+// drain throws away whatever is still queued, so the keyframe about to be
+// offered is the first thing the consumer sees.
+func (s *Subscriber) drain() {
+	for {
+		select {
+		case <-s.ch:
+		default:
+			return
+		}
 	}
 }
 

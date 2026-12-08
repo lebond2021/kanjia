@@ -280,7 +280,14 @@ peek:
 					}
 					continue
 				}
-				if ev.Reset || ev.Frame.Lens != lens {
+				if ev.Reset {
+					// The upstream restarted, possibly with another codec; this
+					// ffmpeg cannot switch, so the session ends and the next
+					// playlist request builds a fresh one.
+					r.log.Info("hls: upstream reset, closing the session", "lens", lens, "profile", p.key())
+					return
+				}
+				if ev.Frame.Lens != lens {
 					continue
 				}
 				if !writeVideo(ev.Frame.Data) {

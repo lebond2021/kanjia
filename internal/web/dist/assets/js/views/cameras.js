@@ -168,6 +168,7 @@ export async function render(root) {
             ${c.enabled ? "" : '<span class="badge warn">已停用</span>'}
             ${!c.host && c.source !== "rtsp" ? '<span class="badge warn" title="本机没有它的局域网地址，取流走云端中继">异地</span>' : ""}
       ${c.transport === "wan" ? '<span class="badge" title="强制走小米云中继，不用局域网">外网</span>' : ""}
+      ${c.low_bandwidth ? '<span class="badge" title="向相机要它的小码流（480p），窄带也能看">省流</span>' : ""}
           </div>
           <div class="dim mono" style="font-size:12px;margin-top:4px">
             ${esc(c.did)} · ${esc(c.model || "未知型号")} · ${c.channels} 通道${c.host ? " · " + esc(c.host) : ""}
@@ -328,7 +329,7 @@ export async function render(root) {
       if (!f.name) { toast("名称不能为空", "warn"); return; }
       const body = c.source === "rtsp"
         ? { name: f.name, host: f.host, quality: f.quality }
-        : { name: f.name, channels: f.channels, quality: f.quality, transport: f.transport };
+        : { name: f.name, channels: f.channels, quality: f.quality, transport: f.transport, low_bandwidth: f.low_bandwidth };
       try {
         await api("/api/cameras/" + c.id, { method: "PATCH", body });
         m.close();
@@ -360,6 +361,10 @@ export async function render(root) {
         <option value="lan"${v.transport === "lan" ? " selected" : ""}>只走局域网</option>
         <option value="wan"${v.transport === "wan" ? " selected" : ""}>只走外网（异地相机）</option>
       </select></label>
+      <label id="fLowBandWrap" class="${isRTSP ? "hide" : ""}"><span>省流档
+        <input id="fLowBand" type="checkbox" style="width:auto;margin-left:8px" ${v.low_bandwidth ? "checked" : ""}></span>
+        <span class="dim" style="font-size:12px">窄带链路用：向相机要它的小码流（通常 480p），画面先到、不再糊。没有局域网地址的相机自动走这一档，不用勾。</span>
+      </label>
       <div id="fOnvif" class="${isRTSP ? "" : "hide"}">
         <label>ONVIF 用户名<input id="fOnvifUser" placeholder="admin"></label>
         <label>ONVIF 口令<input id="fOnvifPass" type="pass" placeholder="设备口令"></label>
@@ -376,6 +381,8 @@ export async function render(root) {
     body.querySelector("#fUrlWrap").classList.toggle("hide", !rtsp);
     const tr = body.querySelector("#fTransportWrap");
     if (tr) tr.classList.toggle("hide", rtsp);
+    const lb = body.querySelector("#fLowBandWrap");
+    if (lb) lb.classList.toggle("hide", rtsp);
     const onvif = body.querySelector("#fOnvif");
     if (onvif) onvif.classList.toggle("hide", !rtsp);
     const hint = body.querySelector("#fHint");
@@ -444,6 +451,7 @@ export async function render(root) {
       quality: Number(body.querySelector("#fQuality").value),
       source: body.querySelector("#fSource").value,
       transport: (body.querySelector("#fTransport") || {}).value || "auto",
+      low_bandwidth: !!(body.querySelector("#fLowBand") || {}).checked,
       host: body.querySelector("#fUrl").value.trim(),
     };
   }
@@ -466,7 +474,7 @@ export async function render(root) {
       if (rtsp && !/^rtsps?:\/\//i.test(f.host)) { toast("RTSP 地址要以 rtsp:// 开头", "warn"); return; }
       const body = rtsp
         ? { name: f.name, source: "rtsp", host: f.host, quality: f.quality }
-        : { name: f.name, did: f.did, model: f.model, channels: f.channels, quality: f.quality, transport: f.transport };
+        : { name: f.name, did: f.did, model: f.model, channels: f.channels, quality: f.quality, transport: f.transport, low_bandwidth: f.low_bandwidth };
       try {
         const d = await api("/api/cameras", { method: "POST", body });
         m.close();

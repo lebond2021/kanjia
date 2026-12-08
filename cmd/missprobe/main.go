@@ -15,6 +15,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 
@@ -62,6 +63,8 @@ func main() {
 	creds := flag.String("creds", "", "JSON with xiaomi.pass_token / xiaomi.user_id (as stored in settings)")
 	region := flag.String("region", "", "cloud region (cn/de/sg/us...)")
 	did := flag.String("did", "", "camera did; empty prints the device list")
+	ch := flag.Int("ch", 0, "media channel: 0 is the main stream, 1 the sub stream")
+	qual := flag.String("q", "hd", "quality hint: hd or sd")
 	packets := flag.Int("packets", 40, "how many packets to read")
 	sd := flag.Bool("sd", false, "also ask the camera for its SD timeline")
 	play := flag.Bool("play", false, "play back the newest SD segment and read from it")
@@ -144,7 +147,7 @@ func main() {
 	}
 	defer client.Close()
 
-	if err := client.StartMedia("0", "hd", "1"); err != nil {
+	if err := client.StartMedia(strconv.Itoa(*ch), *qual, "1"); err != nil {
 		fmt.Fprintln(os.Stderr, "missprobe: start media:", err)
 		os.Exit(1)
 	}

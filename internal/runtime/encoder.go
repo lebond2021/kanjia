@@ -142,7 +142,9 @@ func (r *Runtime) h264Args(height int, rate string, fps int) []string {
 		"-pix_fmt", "yuv420p", "-g", "30", "-profile:v", "high", "-level", "5.0",
 	}
 	if height > 0 {
-		args = append(args, "-vf", "scale=-2:"+itoa(int64(height)))
+		// min() keeps a small source small: scaling 480p up to 480p costs bits
+		// and gains nothing.
+		args = append(args, "-vf", "scale=-2:'min("+itoa(int64(height))+",ih)'")
 	}
 	args = append(args, "-b:v", rate, "-maxrate", rate, "-bufsize", rate)
 	if fps > 0 && fps < 25 {

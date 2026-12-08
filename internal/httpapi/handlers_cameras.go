@@ -137,10 +137,13 @@ type cameraPayload struct {
 	Host      string                  `json:"host"`
 	Source    string                  `json:"source"`
 	Transport string                  `json:"transport"`
-	Channels  int                     `json:"channels"`
-	Enabled   *bool                   `json:"enabled"`
-	Quality   int                     `json:"quality"`
-	Detection *cameraDetectionPayload `json:"detection"`
+	// LowBandwidth is a pointer so "absent" keeps the stored value: the camera
+	// dialog only sends the fields it changed.
+	LowBandwidth *bool                   `json:"low_bandwidth"`
+	Channels     int                     `json:"channels"`
+	Enabled      *bool                   `json:"enabled"`
+	Quality      int                     `json:"quality"`
+	Detection    *cameraDetectionPayload `json:"detection"`
 }
 
 // cameraDetectionPayload is the camera-level detection switch block. Each
@@ -306,15 +309,16 @@ func (s *Server) handleCreateCamera(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cam := store.Camera{
-		ID:        newID(),
-		Name:      p.Name,
-		Model:     p.Model,
-		DID:       p.DID,
-		Host:      p.Host,
-		Source:    p.Source,
-		Transport: p.Transport,
-		Channels:  p.Channels,
-		Enabled:   enabled,
+		ID:           newID(),
+		Name:         p.Name,
+		Model:        p.Model,
+		DID:          p.DID,
+		Host:         p.Host,
+		Source:       p.Source,
+		Transport:    p.Transport,
+		LowBandwidth: p.LowBandwidth != nil && *p.LowBandwidth,
+		Channels:     p.Channels,
+		Enabled:      enabled,
 	}
 	if p.Detection != nil {
 		cam.Settings = mergeCameraDetection("", p.Detection)
@@ -408,6 +412,11 @@ func (s *Server) handleUpdateCamera(w http.ResponseWriter, r *http.Request) {
 			srcChanged = true
 			cam.Transport = p.Transport
 		}
+	}
+	if p.LowBandwidth != nil {
+		// Only affects what the live pipeline does on the next viewer, so the
+		// session does not have to be rebuilt.
+		cam.LowBandwidth = *p.LowBandwidth
 	}
 	if p.Enabled != nil {
 		cam.Enabled = *p.Enabled
