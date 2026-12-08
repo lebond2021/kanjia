@@ -143,13 +143,13 @@ level=WARN msg="upstream needs a config change" camera=806888cf6fd24e07
 
 | 引擎 | 怎么走 | 能做什么 | 缺什么 |
 | --- | --- | --- | --- |
-| `miotlib`（默认） | MIoT spec 的 `get_stream_address` 拿到局域网地址，再走库的 P2P | 画面、录像、声音、AI | 电机通道没暴露，SD 卡索引读不到 |
-| `miss` | 自建 CS2 / TUTK 会话（客户端层取自 go2rtc 的 `pkg/xiaomi`） | 上面全部，外加电机与 SD 卡索引 | 要小米账号会话（`pass_token`） |
+| `miotlib`（默认） | MIoT spec 的 `get_stream_address` 拿到局域网地址，再走库的 P2P | 画面、录像、声音、AI | 电机通道没暴露（方向盘用不了） |
+| `miss` | 自建 CS2 / TUTK 会话（客户端层取自 go2rtc 的 `pkg/xiaomi`） | 上面全部，外加电机通道 | 要小米账号会话（`pass_token`） |
 
 用哪条由相机上的 `source` 决定：
 
 ```bash
-# 换成 MISS 引擎（能控云台、读 SD 卡）
+# 换成 MISS 引擎（能控云台）
 curl -X PATCH http://HOST:8600/api/cameras/4f83d53103567a43 \
   -H "Authorization: Bearer $TOKEN" -H 'Content-Type: application/json' \
   -d '{"source":"miss"}'
@@ -318,28 +318,6 @@ curl -s -D- -o runs/today.jpg \
   -H "Authorization: Bearer $TOKEN" \
   "http://192.168.50.20:8600/api/thumbs/strip?lens=4f83d53103567a43%231&from=1796659200000&to=1796745600000&cols=12"
 ```
-
-## SD 卡回放
-
-NAS 停电、网络断了、或者录像目录被清过，那段时间就只剩相机自己卡里的那一份。`#/sd` 读的就是这张卡：镜头、日期、倍速，一段一行。
-
-```
-GET /api/cameras/{id}/sd/timeline?day=2026-12-08
-GET /api/sd/{lens}/stream?from=<unix 秒>&speed=1|4|16&v=h264
-```
-
-| 接口 | 说明 |
-| --- | --- |
-| `sd/timeline` | 返回 `{ok, day, segments, days}`：`segments` 是这一天（含跨午夜的重叠段）的片段，`days` 是卡上有录像的日期，新→旧 |
-| `sd/stream` | 从 `from` 开始播，`speed` 只收 1 / 4 / 16；`v=h264` 让服务端转码 |
-
-片段只有 `start`、`duration`、`kind`（`normal` / `motion` / `alarm`）三个字段：卡上是固定长度的切片，不是「一段事件」，页面自己按需要画。
-
-三件必须知道的事：
-
-- **回放要占用相机会话。** 这些机器只接受固定的几条连接（两台相机分别 1 条和 2 条，对应镜头数），第三条会被直接关掉（日志里是 `cs2: closed by peer`）。所以开始回放时运行时先把这台相机的实时管道停下来，播完再放回去——页面顶上那句「这台相机的实时画面此刻是断开的」说的就是这个。停和起之间留了 1.5 秒，否则新连接会撞上还没拆完的旧会话。
-- **卡里存的是 HEVC。** 桌面 Chrome 和多数手机浏览器都没有 HEVC 解码器，直接 `-c copy` 会拿到时长和分辨率、但画面永远停在 0 秒。所以页面先问 `canPlayType('video/mp4; codecs="hvc1"')`，不会解就自动带 `v=h264`，服务端转成 720p 的 H.264 再发。
-- **回放不录像、不检测。** 这条流只往浏览器走，不进 hub——否则回放的历史画面会被当成「刚刚发生」再录一遍、再报一次事件。
 
 ## 录像模式
 

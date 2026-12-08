@@ -12,7 +12,6 @@ import * as sync from "./views/sync.js";
 import * as cameras from "./views/cameras.js";
 import * as settings from "./views/settings.js";
 import * as ops from "./views/ops.js";
-import * as sd from "./views/sd.js";
 
 const $ = (id) => document.getElementById(id);
 
@@ -138,7 +137,6 @@ route("/sync", sync.render);
 route("/events", events.render);
 route("/cameras", cameras.render);
 route("/ops", ops.render);
-route("/sd", sd.render);
 route("/settings", settings.render);
 
 // Offline shell. Service workers only run in a secure context, so this is a

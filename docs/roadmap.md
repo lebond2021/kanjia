@@ -202,24 +202,15 @@ D（人工标注 + 按标注算召回/误报）已在 v0.30.1 补上：`face_lab
   录像照常（200 段、最后一段 62 MB、54 个关键帧）。方向盘：`scripts/_ui_ptz.js` 6/6；
   移动前后抓帧 SSIM 从静止基线 0.885 掉到 **0.388**，说明画面真的转了。
 
-### v0.32.0 SD 卡回放：相机自己的那一份 —— 已完成（2026-12-08）
+### v0.32.0 SD 卡回放 —— 已撤回（2026-12-08）
 
-- `GET /api/cameras/{id}/sd/timeline?day=` 读相机的 SD 索引，一次调用同时给出「这一天的片段」
-  与「卡上有录像的日期」：索引几千条，问两遍没有意义。片段只保留 `start/duration/kind`，
-  跨午夜的重叠段留在当天（23:59 开始的那一段是这一夜的）。
-- `GET /api/sd/{lens}/stream?from=&speed=` 回放。**回放必须让实时让位**：这些相机只接受
-  固定几条连接，第三条会被对端直接关掉（`cs2: closed by peer`），所以 `pauseCamera` 先停掉
-  这台相机的实时管道，播完 resume；两次之间留 1.5 秒给相机拆旧会话。resume 前先查
-  `r.cams`，避免第二次回放把同一个相机启两遍。
-- 转码档 `v=h264`：卡里是 HEVC，桌面 Chrome 没有解码器，`-c copy` 会拿到分辨率与时长、
-  画面却停在 0 秒。页面先问 `canPlayType('video/mp4; codecs="hvc1"')`，不会解就自动带
-  `v=h264`，服务端转 720p H.264（`-c:v libx264 -crf 23 -vf scale=-2:min(720\,ih)`）。
-- 新页面 `#/sd`：镜头 / 日期 / 1×4×16× / 刷新，一行一段，跨午夜的段显示 `MM-DD HH:MM:SS`。
-  `scripts/_ui_sd.js` 8/8（774 段、日期选择器、`v=h264` 的 URL、`t=1.17` 真在解码、
-  切倍速重建流、无页面错误），截图 `runs/sd/sd-play.png`。
-- 实测：院子 `speed=4` 10 秒 55,844 B（`hevc 640x360` + `aac`）；室内 `speed=1` 15 秒
-  948,548 B（`hevc 2560x1440 12.02s` + `aac`）；播完 `sd: camera resumed`，两台相机
-  `running True`、`drops 0`、`move:true` 仍在。
+- 做过什么：GET /api/cameras/{id}/sd/timeline?day=（卡上的片段与有录像的日期）、
+  GET /api/sd/{lens}/stream?from=&speed=（1×/4×/16× 回放）、页面 #/sd。
+- **为什么撤回**：这个项目本身就是 NVR，录像写在自己的盘上；相机卡里那一份是重复的。
+  为了看它还要把实时管道停下来、跟相机抢那条会话，代价远大于收益。代码、接口、页面
+  已全部删除，/api/sd/... 与 #/sd 不再存在。
+- 留下两条经验（见 design-notes）：这些相机只肯让固定几条连接，第三条会被对端关掉
+  （cs2: closed by peer）；卡里存 HEVC，桌面浏览器多半没有解码器。
 
 ## 明确不做，或者缓做
 

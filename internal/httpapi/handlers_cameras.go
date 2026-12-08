@@ -65,8 +65,6 @@ type Live interface {
 	// Disks lists the physical disks and their SMART verdict.
 	Disks(ctx context.Context) []runtime.Disk
 	SmartctlAvailable() bool
-	SDIndex(ctx context.Context, cameraID string, day time.Time) ([]runtime.SDSegment, []string, error)
-	SDPlay(ctx context.Context, lens string, from int64, speed int, w io.Writer, onAudio func(bool), transcode bool) error
 	// SuggestForPerson ranks unnamed candidates against one person, and
 	// EnrollCandidates adds the ones the operator picked.
 	SuggestForPerson(ctx context.Context, personID int64, limit int) ([]runtime.Suggestion, error)
