@@ -72,6 +72,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/users/{id}", s.requireAuth(s.requireAdmin(s.handleDeleteUser)))
 	mux.HandleFunc("GET /api/system/info", s.requireAuth(s.handleSystemInfo))
 	mux.HandleFunc("GET /api/system/disks", s.requireAuth(s.handleDisks))
+	mux.HandleFunc("GET /api/cameras/{id}/sd/timeline", s.requireAuth(s.handleSDTimeline))
+	mux.HandleFunc("GET /api/sd/{lens}/stream", s.requireAuth(s.handleSDPlay))
 
 	// The log ring is admin-only: it carries request paths, client addresses
 	// and whatever an error message quoted.

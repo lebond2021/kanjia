@@ -424,6 +424,41 @@ func MoveMotor(camera, direction string) error {
 	return c.MoveMotor(direction)
 }
 
+// SDTimeline asks the camera for its recording index.
+//
+// This rides the session that is already streaming: the index comes back over
+// the RDT channel, which the media loop does not touch, so reading it does not
+// interrupt live video. A camera that is not on the MISS engine has no session
+// to ask, and the caller has to say so rather than showing an empty day.
+func SDTimeline(ctx context.Context, camera string) ([]miss.SDRecordSegment, error) {
+	sharedMu.Lock()
+	c := shared[camera]
+	sharedMu.Unlock()
+	if c == nil {
+		return nil, ErrNoMotorSession
+	}
+
+	type result struct {
+		segs []miss.SDRecordSegment
+		err  error
+	}
+	done := make(chan result, 1)
+	go func() {
+		segs, err := c.GetSDTimeline("0")
+		done <- result{segs, err}
+	}()
+	select {
+	case r := <-done:
+		return r.segs, r.err
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case <-time.After(20 * time.Second):
+		// The index for a 128 GB card is a few thousand entries; a camera that
+		// has not answered by now is not going to.
+		return nil, errors.New("miss: sd timeline timed out")
+	}
+}
+
 func vendorName(id byte) string {
 	switch id {
 	case 1:
