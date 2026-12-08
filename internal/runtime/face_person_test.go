@@ -68,9 +68,18 @@ func TestKeepFaceCombinesEveryGate(t *testing.T) {
 	if !keepFace(ok, persons, f, candidateMinSidePx) {
 		t.Fatal("a bright, person-attached face must pass")
 	}
-	noPerson := face.Candidate{Face: face.Face{Score: 0.9, Box: face.Box{X: 5, Y: 5, W: 30, H: 30}}}
-	if keepFace(noPerson, persons, f, candidateMinSidePx) {
-		t.Fatal("a face with no person box behind it must be rejected")
+	// A face in the corner while the only person stands at the other end of
+	// the room: that is the wall clock, not a person.
+	across := face.Candidate{Face: face.Face{Score: 0.9, Box: face.Box{X: 2, Y: 2, W: 30, H: 30}}}
+	farPersons := []face.Box{{X: 60, Y: 60, W: 30, H: 30}}
+	if keepFace(across, farPersons, f, candidateMinSidePx) {
+		t.Fatal("a face across the room from every person must be rejected")
+	}
+	// No person boxes at all is "no opinion": the detector runs on a
+	// downscaled frame and misses people, so the face gates decide.
+	lonely := face.Candidate{Face: face.Face{Score: 0.9, Box: face.Box{X: 30, Y: 35, W: 26, H: 30}}}
+	if !keepFace(lonely, nil, f, candidateMinSidePx) {
+		t.Fatal("an empty person list must not reject on its own")
 	}
 	dark := face.Candidate{Face: face.Face{Score: 0.9, Box: face.Box{X: 30, Y: 5, W: 26, H: 18}}}
 	if keepFace(dark, persons, f, candidateMinSidePx) {

@@ -107,6 +107,16 @@ func alignFace(rgb []byte, w, h int, landmarks [5][2]float64) ([]byte, error) {
 	return out, nil
 }
 
+// Align warps one detected face onto the 112x112 ArcFace template.
+//
+// The recogniser uses this internally. It is exported so the runtime can save
+// exactly the pixels the model was fed: a picker that shows the raw detector box
+// asks the operator to judge a crop the model never saw, and a box that is half
+// hair looks like a different person to a human too.
+func Align(rgb []byte, w, h int, f Face) ([]byte, error) {
+	return alignFace(rgb, w, h, f.Landmarks)
+}
+
 func bilinear(rgb []byte, w, h int, x, y float64) (byte, byte, byte) {
 	if x < 0 || y < 0 || x >= float64(w-1) || y >= float64(h-1) {
 		// Clamp to the edge instead of wrapping; a landmark at the border is

@@ -65,6 +65,10 @@ type Live interface {
 	// Disks lists the physical disks and their SMART verdict.
 	Disks(ctx context.Context) []runtime.Disk
 	SmartctlAvailable() bool
+	// SuggestForPerson ranks unnamed candidates against one person, and
+	// EnrollCandidates adds the ones the operator picked.
+	SuggestForPerson(ctx context.Context, personID int64, limit int) ([]runtime.Suggestion, error)
+	EnrollCandidates(ctx context.Context, personID int64, ids []int64) (int, []string)
 	PreviewJPEG(lens string) ([]byte, error)
 	AIStatus() runtime.AIStatus
 	DetectPreview(ctx context.Context, lens string) ([]ai.Detection, []byte, int64, error)

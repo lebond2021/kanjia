@@ -94,6 +94,7 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 		return
 	}
 	if !r.faceSlot(lens, time.Duration(r.cfg.Face.CooldownSec)*time.Second) {
+		r.setFaceStatus(eventID, "cooldown")
 		return
 	}
 	r.faceStat.add("events")
@@ -109,6 +110,7 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 		r.log.Info("face: no face found", "event", eventID, "lens", lens,
 			"frame", fmt.Sprintf("%dx%d", src.W, src.H), "persons", len(dets),
 			"native", r.cfg.Face.Native, "ms", time.Since(started).Milliseconds())
+		r.setFaceStatus(eventID, "no_face")
 		return
 	}
 	r.faceStat.addN("candidates", int64(len(cands)))
@@ -121,16 +123,36 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 	}
 	rows := make([]store.EventFace, 0, len(cands))
 	persons := personPixels(dets, src)
+	gates := r.faceGatesFor()
+	// One line on the event card has to explain the whole pass, so keep the
+	// tally here instead of leaving the operator to read the log.
+	named, kept, night, small := 0, 0, 0, 0
+	reasons := map[string]int{}
 	for i, c := range cands {
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
-		if ok {
+		// A face smaller than the recognition floor is still shown to the
+		// operator — they may well recognise the person — but its vector is not
+		// trusted enough to put a name on the event or to enter the library.
+		side := math.Min(c.Face.Box.W, c.Face.Box.H)
+		nameable := gates.minRecog <= 0 || side >= gates.minRecog
+		if ok && nameable {
 			r.faceStat.add("named")
+			named++
+		} else if ok {
+			r.faceStat.add("small_unnamed")
+		}
+		if !nameable {
+			small++
 		}
 		// Keep a crop so the UI can show who was seen without re-decoding the
 		// original segment. Every candidate gets one: the enrolment picker lets
 		// the operator name a face that was never matched to anybody.
-		thumb := r.saveFaceThumb(eventID, i, src, c.Face.Box)
-		if why, q := rejectReason(c, persons, src, r.faceGatesFor()); why == "" {
+		thumb := r.saveFaceThumb(eventID, i, src, c.Face)
+		if why, q := rejectReason(c, persons, src, gates); why == "" {
+			kept++
+			if q.Night {
+				night++
+			}
 			cand := store.FaceCandidate{
 				EventID:   eventID,
 				LensID:    lens,
@@ -143,33 +165,60 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 			// A night-vision face is grey: the vector cannot be compared with the
 			// daylight samples, so it is kept as a candidate for the operator to
 			// confirm, but it does not get a name and does not enter the library.
-			if ok && !q.Night {
+			// The same goes for a face below the recognition floor.
+			if ok && nameable && (!q.Night || r.cfg.Face.NightEnroll) {
 				cand.PersonID = m.PersonID
 				cand.Name = m.Name
-			} else if q.Night {
+			} else if (q.Night && !r.cfg.Face.NightEnroll) || !nameable {
 				cand.State = face.StateUnknown
 			}
 			if _, err := r.storeCandidate(ctx, cand, c.Vec, src.At); err != nil {
 				r.log.Debug("face: candidate store failed", "event", eventID, "err", err)
 			}
-			if ok && !q.Night {
+			// A match can name the face, but only a frame where the detector
+			// also saw a person is allowed to teach the library: otherwise a
+			// photo on the wall slowly becomes a sample of whoever it shows.
+			if ok && nameable && len(persons) > 0 && (!q.Night || r.cfg.Face.NightEnroll) {
 				r.growPerson(ctx, m.PersonID, c.Vec, thumb, m.Score, q.Score)
 			}
 		} else {
 			r.faceStat.add("rejected:" + why)
+			reasons[why]++
 			r.log.Info("face: candidate rejected", "event", eventID, "lens", lens, "why", why,
-				"score", round3(c.Face.Score), "side", math.Round(math.Min(c.Face.Box.W, c.Face.Box.H)))
+				"score", round3(c.Face.Score), "side", math.Round(side))
 		}
 		if !ok && !r.cfg.Face.KeepUnknown {
 			continue
 		}
 		row := store.EventFace{EventID: eventID, Score: round3(m.Score)}
-		if ok {
+		if ok && nameable {
 			row.PersonID = m.PersonID
 			row.Name = m.Name
 		}
 		rows = append(rows, row)
 	}
+	status := "unknown"
+	switch {
+	case named > 0:
+		status = "named"
+	case kept == 0:
+		// Nothing usable came out of this event; report the reason that cost
+		// the most faces rather than the first one the loop happened to hit.
+		worst, worstN := "", 0
+		for why, n := range reasons {
+			if n > worstN || (n == worstN && why < worst) {
+				worst, worstN = why, n
+			}
+		}
+		if worst != "" {
+			status = "rejected:" + worst
+		}
+	case night > 0:
+		status = "night"
+	case small > 0:
+		status = "small"
+	}
+	r.setFaceStatus(eventID, status)
 	// The picker only needs a recent window; older crops are dead weight.
 	if n, err := r.st.PruneFaceCandidates(ctx, 500); err == nil && n > 0 {
 		r.log.Debug("face: pruned candidates", "n", n)
@@ -397,6 +446,50 @@ func personPixels(dets []ai.Detection, f decode.Frame) []face.Box {
 	return out
 }
 
+// faceNearPerson reports whether a face belongs to a person the detector saw.
+//
+// The old test asked for the face centre to sit inside the person box. That is
+// wrong in the two cases this camera actually produces: a head bowed over a
+// phone, or a person sitting with their shoulders turned, puts the face centre
+// above the box drawn around the body, and somebody walking in from the edge of
+// the frame has a box that stops at the picture border. Overlap plus a band
+// above the box covers both. The television is still rejected: a face printed on
+// the screen has no person box anywhere near it, and the minimum person width
+// keeps a 40 px "person" on a screen from counting as somebody in the room.
+func faceNearPerson(b face.Box, persons []face.Box, frameW int, overlapMin float64) bool {
+	area := b.W * b.H
+	if area <= 0 {
+		return false
+	}
+	if overlapMin <= 0 {
+		overlapMin = 0.3
+	}
+	minW := personMinWidthFrac * float64(frameW)
+	for _, p := range persons {
+		if p.W < minW {
+			continue
+		}
+		ix := math.Min(b.X+b.W, p.X+p.W) - math.Max(b.X, p.X)
+		iy := math.Min(b.Y+b.H, p.Y+p.H) - math.Max(b.Y, p.Y)
+		if ix > 0 && iy > 0 && ix*iy/area >= overlapMin {
+			return true
+		}
+		// Head above the body: the person detector often boxes only the torso,
+		// so a face that sits just above the box top still belongs to it. The
+		// face has to be over the body horizontally, though — that is what
+		// keeps a poster on the wall from attaching to somebody across the room.
+		if b.Y+b.H >= p.Y-0.5*p.H && b.Y+b.H <= p.Y+0.2*p.H {
+			ox := math.Min(b.X+b.W, p.X+p.W) - math.Max(b.X, p.X)
+			if ox >= 0.7*b.W {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// insidePerson is the strict centre test, kept for the geometry tests that
+// document why the overlap rule replaced it.
 func insidePerson(b face.Box, persons []face.Box, frameW int) bool {
 	cx, cy := b.X+b.W/2, b.Y+b.H/2
 	minW := personMinWidthFrac * float64(frameW)
@@ -439,14 +532,19 @@ func faceLuma(rgb []byte, w, h int, b face.Box) float64 {
 // faceGates bundles the numeric floors, so adding one does not touch every
 // call site with another positional argument.
 type faceGates struct {
-	minSide    float64
-	minQuality float64
-	minFrontal float64
+	minSide       float64
+	minQuality    float64
+	minFrontal    float64
+	minRecog      float64
+	requirePerson bool
+	personOverlap float64
 }
 
-// keepFace is the single gate both the live pipeline and the re-scan use.
+// keepFace is the single gate the re-scan path uses. It keeps the person gate
+// on: a crop the live pipeline would have thrown away must not sneak into the
+// library through a rescan.
 func keepFace(c face.Candidate, persons []face.Box, f decode.Frame, minSide float64) bool {
-	why, _ := rejectReason(c, persons, f, faceGates{minSide: minSide})
+	why, _ := rejectReason(c, persons, f, faceGates{minSide: minSide, requirePerson: true, personOverlap: 0.3})
 	return why == ""
 }
 
@@ -461,7 +559,11 @@ func rejectReason(c face.Candidate, persons []face.Box, f decode.Frame, g faceGa
 	if !goodCandidate(c, f.W, f.H, g.minSide) {
 		return "too_small", q
 	}
-	if !insidePerson(c.Face.Box, persons, f.W) {
+	// The person gate only speaks when the detector actually saw somebody in
+	// this frame. An empty person list means "no opinion", not "not a person":
+	// the detector runs on a downscaled frame and misses people at the far end
+	// of a room, while the face detector is looking at a 2560 px original.
+	if g.requirePerson && len(persons) > 0 && !faceNearPerson(c.Face.Box, persons, f.W, g.personOverlap) {
 		return "no_person", q
 	}
 	if q.Brightness < faceMinLuma {
@@ -490,7 +592,14 @@ func (r *Runtime) faceFrontalMin() float64 {
 
 // faceGatesFor reads the three floors in one place.
 func (r *Runtime) faceGatesFor() faceGates {
-	return faceGates{minSide: r.faceMinSide(), minQuality: r.faceQualityMin(), minFrontal: r.faceFrontalMin()}
+	return faceGates{
+		minSide:       r.faceMinSide(),
+		minQuality:    r.faceQualityMin(),
+		minFrontal:    r.faceFrontalMin(),
+		minRecog:      r.cfg.Face.RecogMinPx,
+		requirePerson: r.cfg.Face.RequirePerson,
+		personOverlap: r.cfg.Face.PersonOverlap,
+	}
 }
 
 // faceMinSide is the smallest face worth keeping: the configured minimum, but
@@ -619,8 +728,30 @@ func (r *Runtime) faceSlot(lens string, cooldown time.Duration) bool {
 	return true
 }
 
-func (r *Runtime) saveFaceThumb(eventID int64, idx int, f decode.Frame, b face.Box) string {
-	crop, w, h := face.CropRGB(f.RGB, f.W, f.H, b)
+// setFaceStatus records the outcome of the face pass on the event. Failures are
+// not worth an error: the event is already stored, and the operator sees the
+// empty status as "no idea" rather than a lie.
+func (r *Runtime) setFaceStatus(eventID int64, status string) {
+	if eventID <= 0 || status == "" {
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if err := r.st.SetEventFaceStatus(ctx, eventID, status); err != nil {
+		r.log.Debug("face: status write failed", "event", eventID, "err", err)
+	}
+}
+
+func (r *Runtime) saveFaceThumb(eventID int64, idx int, f decode.Frame, fc face.Face) string {
+	// Save the aligned 112x112 crop, not the raw detector box: the picker is
+	// where the operator decides who this is, and it should show the same pixels
+	// the recogniser was fed. A box that is half hair reads as a stranger to a
+	// human too, which is how good samples used to get skipped.
+	crop, err := face.Align(f.RGB, f.W, f.H, fc)
+	w, h := 112, 112
+	if err != nil || crop == nil {
+		crop, w, h = face.CropRGB(f.RGB, f.W, f.H, fc.Box)
+	}
 	if crop == nil {
 		return ""
 	}
@@ -635,7 +766,7 @@ func (r *Runtime) saveFaceThumb(eventID int64, idx int, f decode.Frame, b face.B
 		return ""
 	}
 	defer fh.Close()
-	if err := jpeg.Encode(fh, img, &jpeg.Options{Quality: 82}); err != nil {
+	if err := jpeg.Encode(fh, img, &jpeg.Options{Quality: 88}); err != nil {
 		return ""
 	}
 	return path
@@ -665,7 +796,7 @@ func (r *Runtime) EnrollFace(ctx context.Context, personID int64, img []byte, so
 		}
 	}
 	var thumb string
-	if p := r.saveFaceThumb(personID, int(time.Now().UnixNano()%100000), decode.Frame{RGB: canvas, W: cw, H: ch}, best.Face.Box); p != "" {
+	if p := r.saveFaceThumb(personID, int(time.Now().UnixNano()%100000), decode.Frame{RGB: canvas, W: cw, H: ch}, best.Face); p != "" {
 		thumb = p
 	}
 	return r.st.AddFace(ctx, personID, best.Vec, thumb, source)
@@ -788,17 +919,17 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 		}
 		// Offset the crop index so a re-scan never overwrites the crops the
 		// live pipeline wrote for the same event.
-		thumb := r.saveFaceThumb(eventID, 100+i, fr, c.Face.Box)
+		thumb := r.saveFaceThumb(eventID, 100+i, fr, c.Face)
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
 		cand := store.FaceCandidate{
 			EventID: eventID, LensID: ev.LensID, ThumbPath: thumb,
 			Vec: face.EncodeVec(c.Vec), Score: round3(c.Face.Score), Quality: round3(q.Score),
 			State: m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
 		}
-		if ok && !q.Night {
+		if ok && (!q.Night || r.cfg.Face.NightEnroll) {
 			cand.PersonID = m.PersonID
 			cand.Name = m.Name
-		} else if q.Night {
+		} else if q.Night && !r.cfg.Face.NightEnroll {
 			cand.State = face.StateUnknown
 		}
 		if _, err := r.storeCandidate(ctx, cand, c.Vec, fr.At); err != nil {
@@ -806,7 +937,7 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 			continue
 		}
 		stored++
-		if ok && !q.Night {
+		if ok && (!q.Night || r.cfg.Face.NightEnroll) {
 			rows = append(rows, store.EventFace{EventID: eventID, PersonID: m.PersonID, Name: m.Name, Score: round3(m.Score)})
 		}
 	}
@@ -881,6 +1012,10 @@ type FaceStatus struct {
 	// at, how many native frames came out, how many faces the detector found and
 	// which gate dropped the rest.
 	Counters map[string]int64 `json:"counters,omitempty"`
+	// Verdicts counts the face_status written on each event over the last day:
+	// named, unknown, small, night, no_face, rejected:<why>. This is the number
+	// to watch when the question is "is recognition getting better".
+	Verdicts map[string]int `json:"verdicts_24h,omitempty"`
 	// Detector, Model and Dim report what is actually loaded, not what the
 	// config asked for: "auto" follows the model file.
 	Detector string `json:"detector,omitempty"`
@@ -902,6 +1037,9 @@ func (r *Runtime) FaceStatus(ctx context.Context) FaceStatus {
 		Threshold: r.cfg.Face.MatchThreshold,
 		Margin:    r.cfg.Face.MatchMargin,
 		Counters:  r.faceStat.snapshot(),
+	}
+	if m, err := r.st.CountEventFaceStatus(ctx, time.Now().Add(-24*time.Hour).UnixMilli()); err == nil {
+		st.Verdicts = m
 	}
 	persons, err := r.st.ListPersons(ctx)
 	if err == nil {

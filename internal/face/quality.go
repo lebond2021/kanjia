@@ -15,8 +15,14 @@ type Quality struct {
 	// colour filter) collapses it near zero, and an ArcFace vector built from a
 	// grey face is not comparable with the daylight vectors in the library.
 	Saturation float64 `json:"saturation"`
-	Night      bool    `json:"night"`
-	Score      float64 `json:"score"`
+	// Geometry is how much the five landmarks look like a face at all: eyes
+	// level and a plausible distance apart, nose between and below them, mouth
+	// under the nose. A detector will happily put a box on a shirt collar and
+	// invent landmarks for it; those landmarks do not hold this shape, and the
+	// sharpness term alone (fabric is full of edges) used to let them through.
+	Geometry float64 `json:"geometry"`
+	Night    bool    `json:"night"`
+	Score    float64 `json:"score"`
 }
 
 // Score measures one crop. Sharpness is a Tenengrad energy on the grey crop,
@@ -26,17 +32,60 @@ func Score(rgb []byte, w, h int, f Face) Quality {
 	q := Quality{Brightness: faceMean(rgb, w, h, f.Box)}
 	q.Sharpness = tenengrad(rgb, w, h, f.Box)
 	q.Frontality = frontality(f.Landmarks)
+	q.Geometry = geometry(f)
 	q.Saturation = roundQ(saturation(rgb, w, h, f.Box))
 	q.Night = q.Saturation < nightSaturation && q.Brightness > 50
 	exposure := 1 - math.Abs(q.Brightness-118)/118
 	if exposure < 0 {
 		exposure = 0
 	}
-	q.Score = roundQ(0.5*q.Sharpness + 0.3*q.Frontality + 0.2*exposure)
+	// Geometry carries as much weight as sharpness now: a blurred real face can
+	// be enrolled after a better frame arrives, but a crisp crop that is not a
+	// face at all is pure noise in the picker and in the vector store.
+	q.Score = roundQ(0.35*q.Sharpness + 0.2*q.Frontality + 0.15*exposure + 0.3*q.Geometry)
 	q.Sharpness = roundQ(q.Sharpness)
 	q.Brightness = float64(int(q.Brightness*10+0.5)) / 10
 	q.Frontality = roundQ(q.Frontality)
 	return q
+}
+
+// geometry scores the landmark constellation as a face, independent of how
+// sharp or how frontal it is. Landmark order is the ArcFace template: left eye,
+// right eye, nose, left mouth, right mouth.
+func geometry(f Face) float64 {
+	l := f.Landmarks
+	dx, dy := l[1][0]-l[0][0], l[1][1]-l[0][1]
+	eyeDist := math.Hypot(dx, dy)
+	if eyeDist < 2 || f.Box.W <= 0 || f.Box.H <= 0 {
+		return 0
+	}
+	// Eyes sit about 0.3-0.6 of the box width apart on a real detection. Far
+	// outside that range the box and the landmarks disagree about what a face is.
+	ratio := eyeDist / f.Box.W
+	eyeRatio := 1.0
+	switch {
+	case ratio < 0.3:
+		eyeRatio = ratio / 0.3
+	case ratio > 0.62:
+		eyeRatio = 1 - (ratio-0.62)/0.5
+	}
+	if eyeRatio < 0 {
+		eyeRatio = 0
+	}
+	level := 1 - math.Min(1, math.Abs(dy)/eyeDist/0.35)
+	midX := (l[0][0] + l[1][0]) / 2
+	midY := (l[0][1] + l[1][1]) / 2
+	noseX := 1 - math.Min(1, math.Abs(l[2][0]-midX)/eyeDist/0.4)
+	noseDown := 0.0
+	if l[2][1] > midY {
+		noseDown = 1 - math.Min(1, (l[2][1]-midY)/eyeDist/1.3)
+	}
+	mouthY := (l[3][1] + l[4][1]) / 2
+	mouthDown := 0.0
+	if mouthY > l[2][1] {
+		mouthDown = 1 - math.Min(1, (mouthY-l[2][1])/eyeDist/1.3)
+	}
+	return roundQ(0.2*eyeRatio + 0.2*level + 0.25*noseX + 0.15*noseDown + 0.2*mouthDown)
 }
 
 // nightSaturation is the chroma below which a frame is night vision rather than

@@ -72,6 +72,34 @@ func (s *Store) ListFaceCandidates(ctx context.Context, limit int, onlyUnknown b
 // ListFaceCandidatesSorted is the same list with an order the caller picks.
 // Sorting by quality puts the frames a person can actually be recognised from
 // at the top, which is what the enrolment picker should show first.
+// ListUnknownCandidateVectors returns the unnamed candidates with their vectors.
+// The picker lists crops without them (the image is what matters there), but
+// ranking a candidate against a person needs the numbers, and loading 400 of
+// them one GetFaceCandidate at a time is 400 queries.
+func (s *Store) ListUnknownCandidateVectors(ctx context.Context, limit int) ([]FaceCandidate, error) {
+	if limit <= 0 || limit > 1000 {
+		limit = 400
+	}
+	rows, err := s.query(ctx, `SELECT id, event_id, lens_id, thumb_path, score, quality, state,
+	                                  person_id, name, created_at, seen, last_seen_at, vec
+	                             FROM face_candidates WHERE person_id = 0
+	                            ORDER BY quality DESC, id DESC LIMIT ?`, limit)
+	if err != nil {
+		return nil, fmt.Errorf("store: list candidate vectors: %w", err)
+	}
+	defer rows.Close()
+	out := make([]FaceCandidate, 0, limit)
+	for rows.Next() {
+		var c FaceCandidate
+		if err := rows.Scan(&c.ID, &c.EventID, &c.LensID, &c.ThumbPath, &c.Score, &c.Quality,
+			&c.State, &c.PersonID, &c.Name, &c.CreatedAt, &c.Seen, &c.LastSeenMS, &c.Vec); err != nil {
+			return nil, err
+		}
+		out = append(out, c)
+	}
+	return out, rows.Err()
+}
+
 func (s *Store) ListFaceCandidatesSorted(ctx context.Context, limit int, onlyUnknown bool, order string) ([]FaceCandidate, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 24

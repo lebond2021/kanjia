@@ -26,6 +26,10 @@ type Event struct {
 	Handled    bool    `json:"handled"`
 	HandledAt  int64   `json:"handled_at"`
 	CreatedAt  int64   `json:"created_at"`
+	// FaceStatus says what the recognizer made of this event: named, unknown,
+	// small, night, no_face, or rejected:<why>. Empty on events recorded
+	// before the column existed, and on events with no person in them.
+	FaceStatus string `json:"face_status,omitempty"`
 	// Faces is filled by the HTTP layer (it is not a column).
 	Faces []EventFace `json:"faces,omitempty"`
 }
@@ -63,14 +67,50 @@ func (s *Store) InsertEvent(ctx context.Context, e Event) (int64, error) {
 	}
 	res, err := s.exec(ctx, `
 		INSERT INTO events (lens_id, type, level, start_ms, end_ms, score, has_person,
-		                    zones, clip_path, thumb_path, detections, handled, handled_at, created_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		                    zones, clip_path, thumb_path, detections, handled, handled_at, created_at, face_status)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.LensID, e.Type, e.Level, e.StartMS, e.EndMS, e.Score, boolInt(e.HasPerson),
-		e.Zones, e.ClipPath, e.ThumbPath, e.Detections, boolInt(e.Handled), e.HandledAt, e.CreatedAt)
+		e.Zones, e.ClipPath, e.ThumbPath, e.Detections, boolInt(e.Handled), e.HandledAt, e.CreatedAt, e.FaceStatus)
 	if err != nil {
 		return 0, fmt.Errorf("store: insert event: %w", err)
 	}
 	return res.LastInsertId()
+}
+
+// SetEventFaceStatus records what the recognizer made of an event. It is
+// written after the fact, once the face pass finishes, so an event shows the
+// reason it has no name instead of looking like the face code never ran.
+func (s *Store) SetEventFaceStatus(ctx context.Context, id int64, status string) error {
+	if id <= 0 {
+		return nil
+	}
+	if _, err := s.exec(ctx, `UPDATE events SET face_status = ? WHERE id = ?`, status, id); err != nil {
+		return fmt.Errorf("store: set event face status: %w", err)
+	}
+	return nil
+}
+
+// CountEventFaceStatus counts the recognizer's verdicts since fromMS. It is what
+// turns "recognition feels bad" into a number an operator can watch move.
+func (s *Store) CountEventFaceStatus(ctx context.Context, fromMS int64) (map[string]int, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT face_status, COUNT(*) FROM events
+		  WHERE start_ms >= ? AND face_status <> ''
+		  GROUP BY face_status`, fromMS)
+	if err != nil {
+		return nil, fmt.Errorf("store: count face status: %w", err)
+	}
+	defer rows.Close()
+	out := map[string]int{}
+	for rows.Next() {
+		var k string
+		var n int
+		if err := rows.Scan(&k, &n); err != nil {
+			return nil, fmt.Errorf("store: scan face status: %w", err)
+		}
+		out[k] = n
+	}
+	return out, rows.Err()
 }
 
 // GetEvent loads one event.
@@ -374,7 +414,7 @@ func (s *Store) EventUsage(ctx context.Context) (EventStats, error) {
 }
 
 const eventColumns = `SELECT id, lens_id, type, level, start_ms, end_ms, score, has_person,
-	zones, clip_path, thumb_path, detections, handled, handled_at, created_at FROM events`
+	zones, clip_path, thumb_path, detections, handled, handled_at, created_at, face_status FROM events`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -384,7 +424,7 @@ func scanEvent(row rowScanner) (Event, error) {
 	var e Event
 	var hasPerson, handled int
 	err := row.Scan(&e.ID, &e.LensID, &e.Type, &e.Level, &e.StartMS, &e.EndMS, &e.Score, &hasPerson,
-		&e.Zones, &e.ClipPath, &e.ThumbPath, &e.Detections, &handled, &e.HandledAt, &e.CreatedAt)
+		&e.Zones, &e.ClipPath, &e.ThumbPath, &e.Detections, &handled, &e.HandledAt, &e.CreatedAt, &e.FaceStatus)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Event{}, ErrNotFound
 	}

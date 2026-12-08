@@ -135,6 +135,8 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("GET /api/persons/{id}/faces", s.requireAuth(s.handleListPersonFaces))
 	mux.HandleFunc("GET /api/persons/{id}/faces/{fid}/thumb", s.requireAuth(s.handleFaceThumb))
 	mux.HandleFunc("POST /api/persons/{id}/faces", s.requireAuth(s.handleAddPersonFace))
+	mux.HandleFunc("GET /api/persons/{id}/faces/suggest", s.requireAuth(s.handlePersonFaceSuggest))
+	mux.HandleFunc("POST /api/persons/{id}/faces/batch", s.requireAuth(s.handlePersonFaceBatch))
 	mux.HandleFunc("DELETE /api/persons/{id}/faces/{fid}", s.requireAuth(s.handleDeletePersonFace))
 	mux.HandleFunc("POST /api/faces/test", s.requireAuth(s.handleFaceTest))
 	mux.HandleFunc("GET /api/faces/status", s.requireAuth(s.handleFaceStatus))

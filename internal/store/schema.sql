@@ -124,6 +124,7 @@ CREATE TABLE IF NOT EXISTS events (
     clip_path   TEXT NOT NULL DEFAULT '',
     thumb_path  TEXT NOT NULL DEFAULT '',
     detections  TEXT NOT NULL DEFAULT '',         -- JSON
+    face_status TEXT NOT NULL DEFAULT '',         -- named | unknown | small | night | no_face | rejected:<why>
     handled     INTEGER NOT NULL DEFAULT 0,
     handled_at  INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL

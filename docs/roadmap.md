@@ -160,6 +160,18 @@ SetVideoEncoderConfiguration / GetOSD / SetOSD / GetNTP / SetNTP），相机对�
 这一页只能靠 httptest 假设备写测试，等于交付一个没验过的设置面板——写错了用户点一下就可能把
 相机配成黑屏，比没有这个功能更糟。等哪天有 ONVIF 相机了再捡起来。
 
+### v0.30.0 人脸：先证明是脸，再谈认得出 —— 已完成（2026-12-08）
+
+| 块 | 做了什么 |
+| --- | --- |
+| A | 对齐后的 112×112 缩略图、`face.recog_min_px`（小于它只留候选不命名） |
+| B | 人框门限从「脸中心在人框内」改成「交叠或头在身体上方」；这一帧没人框时不作判断 |
+| C | `GET /api/persons/{id}/faces/suggest` + `POST .../faces/batch`，界面里勾选批量录入 |
+| E | `face.night_enroll`：允许红外画面命名并进库 |
+| F | `events.face_status` + 事件卡原因 + `/api/faces/status` 的 `verdicts_24h` |
+
+D（人工标注表 + 按标注算召回/误报）没做：它需要用户先标一批，留待有真实标注后再上。
+
 ### v0.29.0 自适应码率 —— 已完成（2026-12-07）
 
 - 服务端：`HLSVariants` 三档（480/720/1080，预算 900/2000/4000 kbps），

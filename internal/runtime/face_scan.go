@@ -106,6 +106,9 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 		res.Frames += sampled
 		res.Faces += len(cands)
 		if len(cands) == 0 {
+			// The backfill writes the same verdict the live pass would, so an
+			// event scanned here explains itself in the list too.
+			r.setFaceStatus(ev.ID, "no_face")
 			continue
 		}
 		// The same gates as the live path: a face that is not attached to a
@@ -120,6 +123,7 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 		if err != nil {
 			return res, err
 		}
+		namedHere, keptHere, whyHere := 0, 0, ""
 		for i, c := range cands {
 			if i >= 3 {
 				break
@@ -128,9 +132,13 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 			if why != "" {
 				res.Rejected++
 				r.faceStat.add("scan_rejected:" + why)
+				if whyHere == "" {
+					whyHere = why
+				}
 				continue
 			}
-			thumb := r.saveFaceThumb(ev.ID, i, src, c.Face.Box)
+			keptHere++
+			thumb := r.saveFaceThumb(ev.ID, i, src, c.Face)
 			m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
 			cand := store.FaceCandidate{
 				EventID:   ev.ID,
@@ -141,15 +149,24 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 				Quality:   round3(q.Score),
 				State:     m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
 			}
-			if ok && !q.Night {
+			if ok && (!q.Night || r.cfg.Face.NightEnroll) {
 				cand.PersonID = m.PersonID
 				cand.Name = m.Name
-			} else if q.Night {
+				namedHere++
+			} else if q.Night && !r.cfg.Face.NightEnroll {
 				cand.State = face.StateUnknown
 			}
 			if _, err := r.storeCandidate(ctx, cand, c.Vec, start); err == nil {
 				res.Stored++
 			}
+		}
+		switch {
+		case namedHere > 0:
+			r.setFaceStatus(ev.ID, "named")
+		case keptHere == 0:
+			r.setFaceStatus(ev.ID, "rejected:"+whyHere)
+		default:
+			r.setFaceStatus(ev.ID, "unknown")
 		}
 	}
 	if _, err := r.st.PruneFaceCandidates(ctx, 500); err != nil {

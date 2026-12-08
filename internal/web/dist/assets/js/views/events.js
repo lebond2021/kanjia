@@ -231,6 +231,36 @@ export function render(root, query = {}) {
     return out.length ? ` · ${out.join("、")}` : "";
   }
 
+  // The event card has to say why it has no name, otherwise "recognition is bad"
+  // is all the operator can ever conclude. The server writes one verdict per
+  // event; this turns it into four words.
+  const WHY = {
+    no_person: "\u6ca1\u6709\u8eab\u4f53",
+    too_small: "\u592a\u5c0f",
+    too_dark: "\u592a\u6697",
+    low_quality: "\u592a\u7cca",
+    low_score: "\u4e0d\u50cf\u8138",
+    side_face: "\u4fa7\u8138",
+  };
+  const VERDICT = {
+    unknown: "\u6ca1\u8ba4\u51fa\u6765",
+    small: "\u592a\u5c0f",
+    night: "\u591c\u95f4",
+    no_face: "\u6ca1\u68c0\u51fa",
+    cooldown: "\u51b7\u5374\u4e2d",
+  };
+
+  function faceWhy(e) {
+    const st = e.face_status || "";
+    if (!st || st === "named") return "";
+    let text = VERDICT[st] || st;
+    if (st.startsWith("rejected:")) {
+      const why = st.slice(9);
+      text = WHY[why] || why;
+    }
+    return `<span class="ev-why" title="\u4eba\u8138\u8bc6\u522b\uff1a${esc(text)}">\u4eba\u8138 ${esc(text)}</span>`;
+  }
+
   function card(e) {
     const sel = state.selected.has(e.id);
     const names = [...new Set((e.faces || []).filter((f) => f.name).map((f) => f.name))];
@@ -246,7 +276,7 @@ export function render(root, query = {}) {
       <div class="ev-shot"><img loading="lazy" decoding="async" src="${mediaURL(`/api/events/${e.id}/thumb?w=480`)}" srcset="${mediaURL(`/api/events/${e.id}/thumb?w=480`)} 480w, ${mediaURL(`/api/events/${e.id}/thumb`)} 960w" sizes="(max-width: 720px) 45vw, 232px" alt=""
         onerror="this.parentNode.classList.add('missing')"><span class="ev-shot-ph">无快照</span></div>
       <div class="meta">
-        <span class="ev-type"><i style="background:${colorOf(e.type)}"></i><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}${e._n > 1 ? ` <span class="badge">×${e._n}</span>` : ""}${faceButtons(e)}</span>
+        <span class="ev-type"><i style="background:${colorOf(e.type)}"></i><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}${e._n > 1 ? ` <span class="badge">×${e._n}</span>` : ""}${faceButtons(e)}${faceWhy(e)}</span>
         <span title="${esc(fmtT(e.start_ms))}">${when}</span>
       </div>
       <div class="ev-sub">

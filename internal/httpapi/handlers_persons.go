@@ -142,6 +142,68 @@ func (s *Server) handleAddPersonFace(w http.ResponseWriter, r *http.Request) {
 	s.finishEnroll(w, r, id, img, "upload")
 }
 
+// handlePersonFaceSuggest lists the unnamed candidates that already look like
+// this person. The operator still has to say yes to each crop; the ranking just
+// saves them from scrolling the whole queue.
+func (s *Server) handlePersonFaceSuggest(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	if s.d.Live == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "runtime_unavailable", "message": "\u8bc6\u522b\u5668\u6ca1\u542f\u52a8"})
+		return
+	}
+	limit := 8
+	if v := r.URL.Query().Get("limit"); v != "" {
+		n, err := strconv.Atoi(v)
+		if err != nil || n <= 0 || n > 24 {
+			writeJSON(w, http.StatusBadRequest, map[string]any{"error": "bad_limit", "message": "limit \u8981\u5728 1 \u5230 24 \u4e4b\u95f4"})
+			return
+		}
+		limit = n
+	}
+	items, err := s.d.Live.SuggestForPerson(r.Context(), id, limit)
+	if err != nil {
+		writeJSON(w, http.StatusInternalServerError, map[string]any{"error": "suggest_failed", "message": err.Error()})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "suggestions": items})
+}
+
+// handlePersonFaceBatch enrolls several crops into one person. Partial success
+// is reported honestly: the caller gets the count that went in and a line per
+// crop that did not.
+func (s *Server) handlePersonFaceBatch(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathID(w, r)
+	if !ok {
+		return
+	}
+	var p struct {
+		CandidateIDs []int64 `json:"candidate_ids"`
+	}
+	if err := decodeJSON(w, r, &p); err != nil {
+		return
+	}
+	if len(p.CandidateIDs) == 0 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "no_candidates", "message": "\u6ca1\u9009\u4e2d\u4efb\u4f55\u5019\u9009\u4eba\u8138"})
+		return
+	}
+	if len(p.CandidateIDs) > 20 {
+		writeJSON(w, http.StatusBadRequest, map[string]any{"error": "too_many", "message": "\u4e00\u6b21\u6700\u591a\u5f55 20 \u5f20"})
+		return
+	}
+	if s.d.Live == nil {
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"error": "runtime_unavailable", "message": "\u8bc6\u522b\u5668\u6ca1\u542f\u52a8"})
+		return
+	}
+	added, problems := s.d.Live.EnrollCandidates(r.Context(), id, p.CandidateIDs)
+	if added > 0 {
+		s.auditEnroll(r, id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "added": added, "problems": problems})
+}
+
 // enrollCandidate reuses the embedding that was already computed when the
 // event came in: no second detection pass, and the crop the operator picked is
 // exactly the one stored with the face.

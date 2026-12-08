@@ -1993,6 +1993,76 @@ function counterText(st) {
   return `${model}已看 ${c.events} 个有人事件 · 原生帧 ${c.native_ok || 0} 张 · 检出 ${c.detections || 0} 张脸 · 存下 ${c.candidates || 0} 张${rej ? ` · 丢掉：${rej}` : ""}`;
 }
 
+// Enrolling one crop at a time is why the library stays thin: five samples in
+// one dialog is the difference between "it knows dad" and "it knows one photo
+// of dad". The server ranks the queue, the yes still comes from here.
+function suggestModal(personID, personName, onDone) {
+  const m = modal({
+    title: `从候选里挑${personName ? ` · ${esc(personName)}` : ""}`,
+    html: `<p class="field-help">这些是最近没认出来的候选里，最像这个人的几张（按相似度排序）。挑几张一起录进来，样本多了才认得稳。</p>
+      <div class="face-pick mt-2" id="sgGrid"><div class="msg">加载中…</div></div>`,
+    footer: `<button class="btn" data-close>取消</button><button class="btn primary" id="sgGo" disabled>录入选中的 0 张</button>`,
+  });
+  const grid = m.body.querySelector("#sgGrid");
+  const go = m.foot.querySelector("#sgGo");
+  const urls = [];
+  const chosen = new Set();
+  const sync = () => {
+    go.disabled = chosen.size === 0;
+    go.textContent = `录入选中的 ${chosen.size} 张`;
+  };
+  (async () => {
+    let list = [];
+    try {
+      list = (await api(`/api/persons/${personID}/faces/suggest?limit=12`)).suggestions || [];
+    } catch (err) {
+      grid.innerHTML = `<div class="empty">${icon("alert")}<b>取不到建议</b>${esc(err.message)}</div>`;
+      return;
+    }
+    if (!list.length) {
+      grid.innerHTML = `<div class="empty">${icon("user")}<b>没有像这个人的候选</b>先给这个人录一张，之后再有类似的就会出现在这里。</div>`;
+      return;
+    }
+    grid.innerHTML = list.map((c) => `<button type="button" class="face-item" data-cid="${c.candidate_id}"
+      title="相似度 ${c.score} · 质量 ${c.quality}${c.seen > 1 ? ` · 见过 ${c.seen} 次` : ""}">
+      <img data-cid="${c.candidate_id}" alt="候选">
+      <span>${c.score.toFixed(2)}${c.seen > 1 ? ` · ${c.seen}次` : ""}</span></button>`).join("");
+    await Promise.all(list.map(async (c) => {
+      try {
+        const res = await fetch(`/api/faces/candidates/${c.candidate_id}/thumb`, { headers: { Authorization: `Bearer ${token()}` } });
+        if (!res.ok) return;
+        const url = URL.createObjectURL(await res.blob());
+        urls.push(url);
+        const img = grid.querySelector(`img[data-cid="${c.candidate_id}"]`);
+        if (img) img.src = url;
+      } catch { /* 单张失败不影响整批 */ }
+    }));
+  })();
+  grid.onclick = (e) => {
+    const item = e.target.closest(".face-item");
+    if (!item) return;
+    const id = Number(item.dataset.cid) || 0;
+    if (!id) return;
+    if (chosen.has(id)) chosen.delete(id); else chosen.add(id);
+    item.classList.toggle("on", chosen.has(id));
+    sync();
+  };
+  go.onclick = async () => {
+    go.disabled = true;
+    try {
+      const j = await api(`/api/persons/${personID}/faces/batch`, { method: "POST", body: { candidate_ids: [...chosen] } });
+      urls.forEach((u) => URL.revokeObjectURL(u));
+      m.close();
+      if (j.added > 0) toast(`录入了 ${j.added} 张`, "ok");
+      if (j.problems && j.problems.length) toast(`${j.problems.length} 张没录上：${j.problems[0]}`, "warn", 5000);
+      onDone && onDone();
+    } catch (err) {
+      toast(err.message, "err", 4500);
+      sync();
+    }
+  };
+}
+
 async function renderFace() {
     body.innerHTML = `<div class="spin-row">加载中…</div>`;
     let st = null, people = [];
@@ -2361,8 +2431,17 @@ async function renderFace() {
         const m = modal({
           title: "已录入的人脸",
           html: `<div class="table-wrap"><table><thead><tr><th>编号</th><th>来源</th><th>时间</th><th></th></tr></thead><tbody>${list}</tbody></table></div>`,
-          footer: `<button class="btn" data-close>关闭</button>`,
+          footer: `<button class="btn primary" id="flSuggest">从候选里挑</button><button class="btn" data-close>关闭</button>`,
         });
+        const sg = m.foot.querySelector("#flSuggest");
+        if (sg) sg.onclick = () => {
+          const person = people.find((p) => String(p.id) === String(id));
+          suggestModal(id, person ? person.name : "", () => {
+            m.close();
+            renderFace();
+          });
+        };
+
         m.body.querySelectorAll("[data-face-del]").forEach((b) => {
           b.onclick = async () => {
             try {

@@ -527,6 +527,7 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 .ev-face-btn:hover{color:var(--info)}
 /* The name now rides on the type line; it is the accent colour so a named card
    reads differently from an anonymous one at a glance. */
+.ev-type .ev-why{color:var(--dim);font-size:11px;margin-left:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ev-type .ev-face-btn{color:var(--info);font-weight:500;overflow:hidden;text-overflow:ellipsis}
 .ev-rule{display:flex;align-items:center;gap:6px;padding:0 10px var(--sp-2) var(--sp-3);font-size:var(--fs-xs);color:var(--faint)}
 .ev-rule svg{width:12px;height:12px}

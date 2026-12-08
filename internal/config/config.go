@@ -190,6 +190,21 @@ type Face struct {
 	// FrontalityMin rejects profiles: a turned head aligns badly and its vector
 	// drifts towards strangers. 0 disables the gate.
 	FrontalityMin float64 `yaml:"frontality_min"`
+	// RecogMinPx is the smallest face worth matching. Below it the crop is still
+	// kept as a candidate for the operator to look at, but it is never named and
+	// never enters the library: a 40 px crop upscaled to 112 px produces a vector
+	// that is closer to strangers than to the same person, which is how a real
+	// face turns into a confident wrong answer. 0 disables the floor.
+	RecogMinPx float64 `yaml:"recog_min_px"`
+	// NightEnroll lets a night-vision face be named and added to a person.
+	// The IR image is grey and its vector is weaker, but someone who is only
+	// ever seen after dark never reaches the library otherwise.
+	NightEnroll bool `yaml:"night_enroll"`
+	// RequirePerson keeps the "is there actually a person here" gate. It stops a
+	// face on the television from being enrolled; the overlap below is how much
+	// of the face box has to sit on a detected person.
+	RequirePerson bool    `yaml:"require_person"`
+	PersonOverlap float64 `yaml:"person_overlap"`
 	// DetKind and RecKind pick the model family: auto|yunet|scrfd and
 	// auto|sface|arcface. "auto" reads the model file and follows it, which is
 	// what an install wants after swapping in buffalo_l.
@@ -318,6 +333,10 @@ func Default() Config {
 			SampleFrames:   3,
 			Tile:           960,
 			QualityMin:     0.45,
+			RecogMinPx:     64,
+			NightEnroll:    false,
+			RequirePerson:  true,
+			PersonOverlap:  0.3,
 			DetKind:        "auto",
 			RecKind:        "auto",
 		},
@@ -664,6 +683,8 @@ func (c Config) Validate() error {
 	checkInt("face_tile", c.Face.Tile, 0, 4096)
 	checkFloat("face_quality_min", c.Face.QualityMin, 0, 0.99)
 	checkFloat("face_frontality_min", c.Face.FrontalityMin, 0, 0.99)
+	checkFloat("face_recog_min_px", c.Face.RecogMinPx, 0, 512)
+	checkFloat("face_person_overlap", c.Face.PersonOverlap, 0, 1)
 	checkInt("face_cooldown_sec", c.Face.CooldownSec, 0, 3600)
 	switch c.Face.DetKind {
 	case "", "auto", "yunet", "scrfd":
