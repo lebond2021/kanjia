@@ -72,6 +72,9 @@ type Live interface {
 	// LabelCandidate records the operator's verdict on one candidate: a person
 	// id enrols it, 0 marks it as nobody in the library.
 	LabelCandidate(ctx context.Context, candidateID, personID int64) error
+	// ClusterUnknown groups unnamed candidates that look like one person, so a
+	// new face can be created from a dozen crops at once.
+	ClusterUnknown(ctx context.Context, minSize int, threshold float64) ([]runtime.FaceCluster, error)
 	PreviewJPEG(lens string) ([]byte, error)
 	AIStatus() runtime.AIStatus
 	DetectPreview(ctx context.Context, lens string) ([]ai.Detection, []byte, int64, error)

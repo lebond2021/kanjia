@@ -27,8 +27,106 @@ func (r *Runtime) detectCandidates(eng *face.Engine, lens string, f decode.Frame
 		if cands, src, ok := r.nativeCandidates(eng, lens, f.At); ok && len(cands) > 0 {
 			return cands, src
 		}
+		// Native found no whole-frame face, but the pixels are still worth
+		// taking for the regions the person detector did find: upscaling a
+		// 60 px person out of the 960 px frame invents detail, the segment
+		// holds the real thing.
+		if cands, src, ok := r.nativeRegionCandidates(eng, lens, f, dets); ok && len(cands) > 0 {
+			return cands, src
+		}
 	}
 	return r.detectFaces(eng, f, dets), f
+}
+
+// nativeRegionCandidates re-runs detection on a full-resolution frame, once for
+// the whole picture and once per person box. The result comes back in segment
+// coordinates, so everything downstream (crop, align, thumbnail) is cut from
+// real pixels instead of an upscaled 960 px frame.
+func (r *Runtime) nativeRegionCandidates(eng *face.Engine, lens string, f decode.Frame, dets []ai.Detection) ([]face.Candidate, decode.Frame, bool) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	rgb, w, h, err := r.nativeFrame(ctx, lens, f.At)
+	if err != nil || rgb == nil || w < 64 || h < 64 {
+		return nil, decode.Frame{}, false
+	}
+	src := decode.Frame{RGB: rgb, W: w, H: h, At: f.At}
+	var out []face.Candidate
+	if got, err := eng.DetectAndEmbed(rgb, w, h); err == nil {
+		out = append(out, got...)
+	} else {
+		r.log.Debug("face: native frame detect failed", "err", err)
+	}
+	sx := float64(w) / float64(f.W)
+	sy := float64(h) / float64(f.H)
+	for _, reg := range personRegions(dets, f.W, f.H) {
+		box := clampBox(face.Box{X: reg.X * sx, Y: reg.Y * sy, W: reg.W * sx, H: reg.H * sy}, w, h)
+		if box.W < 32 || box.H < 32 {
+			continue
+		}
+		crop, cw, ch := face.CropRGB(rgb, w, h, box)
+		if crop == nil || cw < 32 || ch < 32 {
+			continue
+		}
+		scale := 1.0
+		if short := math.Min(float64(cw), float64(ch)); short < 320 {
+			scale = math.Min(4, 320/short)
+		}
+		nw, nh := int(float64(cw)*scale), int(float64(ch)*scale)
+		if up := face.ResizeRGB(crop, cw, ch, nw, nh); up != nil {
+			crop, cw, ch = up, nw, nh
+		} else {
+			scale = 1
+		}
+		got, err := eng.DetectAndEmbed(crop, cw, ch)
+		if err != nil {
+			r.log.Debug("face: native region detect failed", "err", err)
+			continue
+		}
+		for _, c := range got {
+			c.Face = mapFace(c.Face, box.X, box.Y, scale)
+			out = append(out, c)
+		}
+	}
+	return out, src, len(out) > 0
+}
+
+// mapFace lifts a face measured inside a crop back into the full frame: shift by
+// where the crop started, divide by the upscale factor.
+func mapFace(f face.Face, dx, dy, scale float64) face.Face {
+	if scale <= 0 {
+		scale = 1
+	}
+	f.Box = face.Box{
+		X: dx + f.Box.X/scale,
+		Y: dy + f.Box.Y/scale,
+		W: f.Box.W / scale,
+		H: f.Box.H / scale,
+	}
+	for i := range f.Landmarks {
+		f.Landmarks[i][0] = dx + f.Landmarks[i][0]/scale
+		f.Landmarks[i][1] = dy + f.Landmarks[i][1]/scale
+	}
+	return f
+}
+
+// clampBox keeps a crop inside the frame; CropRGB clamps silently, and a silent
+// clamp would shift every coordinate we map back.
+func clampBox(b face.Box, w, h int) face.Box {
+	if b.X < 0 {
+		b.W += b.X
+		b.X = 0
+	}
+	if b.Y < 0 {
+		b.H += b.Y
+		b.Y = 0
+	}
+	if b.X+b.W > float64(w) {
+		b.W = float64(w) - b.X
+	}
+	if b.Y+b.H > float64(h) {
+		b.H = float64(h) - b.Y
+	}
+	return b
 }
 
 // nativeCandidates samples a few frames before the live event moment and keeps

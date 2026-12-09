@@ -531,6 +531,24 @@ func faceLuma(rgb []byte, w, h int, b face.Box) float64 {
 
 // faceGates bundles the numeric floors, so adding one does not touch every
 // call site with another positional argument.
+// backfillKeepsFace reports whether a face the person gate threw out is still
+// worth keeping as a candidate.
+//
+// A backfill reads old recordings. There the person detector often logs a
+// single box — the person by the door — and misses whoever else is in the
+// room, so every other face looks like it belongs to nobody and the rescan
+// returns nothing at all. That is what made "scan the old events" look broken.
+// Only faces that are clearly faces survive this relaxation: high detector
+// score and big enough to recognise. The live path keeps the strict gate, so a
+// photo on the wall still cannot walk into the library on its own.
+func backfillKeepsFace(c face.Candidate, why string, g faceGates) bool {
+	if why != "no_person" {
+		return false
+	}
+	side := math.Min(c.Face.Box.W, c.Face.Box.H)
+	return c.Face.Score >= 0.8 && (g.minRecog <= 0 || side >= g.minRecog)
+}
+
 type faceGates struct {
 	minSide       float64
 	minQuality    float64
@@ -898,7 +916,25 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 			dets = nil
 		}
 	}
-	cands := r.detectFaces(eng, fr, dets)
+	// The event row stores detections in the pixel space of the thumbnail it
+	// was cut from. Native sampling hands back a bigger frame, so the boxes
+	// have to be normalised first or the person gate compares two different
+	// coordinate systems and rejects every real face.
+	dets = normalizeDets(dets, w, h)
+	// The recording still holds the 2560x1440 stream, and this is the whole
+	// point of a backfill: in the stored thumbnail the same face measures 31 px
+	// and fails the size gate, while the segment has it at 62 px. Only when the
+	// segment is already gone do we fall back to the thumbnail.
+	start := time.UnixMilli(ev.StartMS)
+	end := time.UnixMilli(ev.EndMS)
+	if ev.EndMS <= ev.StartMS {
+		end = start.Add(time.Second)
+	}
+	cands, src, sampled := r.nativeCandidatesWindow(eng, ev.LensID, start, end)
+	if sampled == 0 || len(cands) == 0 {
+		r.log.Debug("face: rescan fell back to the thumbnail", "event", eventID, "sampled", sampled)
+		cands, src = r.detectFaces(eng, fr, dets), fr
+	}
 	if len(cands) == 0 {
 		return 0, nil
 	}
@@ -908,18 +944,23 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 	}
 	stored := 0
 	rows := make([]store.EventFace, 0, len(cands))
-	persons := personPixels(dets, fr)
+	persons := personPixels(dets, src)
 	for i, c := range cands {
-		why, q := rejectReason(c, persons, fr, r.faceGatesFor())
-		if why != "" {
+		why, q := rejectReason(c, persons, src, r.faceGatesFor())
+		if why != "" && !backfillKeepsFace(c, why, r.faceGatesFor()) {
 			r.log.Info("face: scan rejected", "event", eventID, "why", why,
 				"score", round3(c.Face.Score), "quality", round3(q.Score),
 				"side", math.Round(math.Min(c.Face.Box.W, c.Face.Box.H)))
 			continue
 		}
+		if why != "" {
+			r.log.Info("face: backfill kept a face the person gate dropped", "event", eventID,
+				"why", why, "score", round3(c.Face.Score), "side",
+				math.Round(math.Min(c.Face.Box.W, c.Face.Box.H)))
+		}
 		// Offset the crop index so a re-scan never overwrites the crops the
 		// live pipeline wrote for the same event.
-		thumb := r.saveFaceThumb(eventID, 100+i, fr, c.Face)
+		thumb := r.saveFaceThumb(eventID, 100+i, src, c.Face)
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
 		cand := store.FaceCandidate{
 			EventID: eventID, LensID: ev.LensID, ThumbPath: thumb,

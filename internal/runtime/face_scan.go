@@ -118,6 +118,11 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 		if ev.Detections != "" {
 			_ = json.Unmarshal([]byte(ev.Detections), &dets)
 		}
+		// Same coordinate problem as the single-event rescan: these boxes are in
+		// thumbnail pixels, the frame is the full segment.
+		if tw, th := imageSize(ev.ThumbPath); tw > 0 {
+			dets = normalizeDets(dets, tw, th)
+		}
 		persons := personPixels(dets, src)
 		known, err := r.st.KnownFaces(ctx, eng.ModelName())
 		if err != nil {
@@ -129,7 +134,7 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 				break
 			}
 			why, q := rejectReason(c, persons, src, r.faceGatesFor())
-			if why != "" {
+			if why != "" && !backfillKeepsFace(c, why, r.faceGatesFor()) {
 				res.Rejected++
 				r.faceStat.add("scan_rejected:" + why)
 				if whyHere == "" {
