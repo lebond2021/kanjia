@@ -30,6 +30,12 @@ type NativeScanResult struct {
 // scanBounds keeps a backfill pass to something that finishes: each event costs
 // one ffmpeg seek into a recording, so an unbounded window would hold the
 // request open for hours.
+// backfillKeepQuality is the bar a crop must clear before its event counts as
+// done. Below it the event is scanned again: the first version of this pass
+// measured faces on the event thumbnail, and a 31 px crop there can score 0.4
+// while the recording holds a 62 px face worth keeping.
+const backfillKeepQuality = 0.5
+
 func scanBounds(hours, limit int) (int, int) {
 	if hours <= 0 {
 		hours = 24
@@ -71,12 +77,13 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 		return res, err
 	}
 	// One candidate per event is enough for the picker; the pass must not pile
-	// up duplicates when it runs twice.
+	// up duplicates when it runs twice. The bar is quality, not presence: crops
+	// from the old thumbnail path sit below it, so those events get redone.
 	have := map[int64]bool{}
-	if rows, err := r.st.ListFaceCandidates(ctx, 500, false); err == nil {
-		for _, c := range rows {
-			have[c.EventID] = true
-		}
+	if ids, err := r.st.FaceCandidateEventIDs(ctx, backfillKeepQuality); err == nil {
+		have = ids
+	} else {
+		r.log.Debug("face scan: cannot read the done set", "err", err)
 	}
 	for _, ev := range events {
 		if res.Scanned >= limit {
@@ -88,6 +95,18 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 		if have[ev.ID] {
 			res.Skipped++
 			continue
+		}
+		if ev.FaceScanMS > 0 {
+			// This event already went through a native pass; the verdict it
+			// wrote is the answer. Without this the newest events were redone
+			// every pass, because their crops score below the keep bar.
+			res.Skipped++
+			continue
+		}
+		// Mark before the work: an event whose recording is already archived
+		// away, or whose pass dies halfway, must not be retried forever.
+		if err := r.st.SetEventFaceScan(ctx, ev.ID, time.Now().UnixMilli()); err != nil {
+			r.log.Debug("face scan: cannot mark the event", "event", ev.ID, "err", err)
 		}
 		// Sample across the event: the person may walk in after the trigger, and
 		// one instant in the middle of a 20 s event is a coin flip.
@@ -129,6 +148,7 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 			return res, err
 		}
 		namedHere, keptHere, whyHere := 0, 0, ""
+		cleared := false
 		for i, c := range cands {
 			if i >= 3 {
 				break
@@ -143,6 +163,14 @@ func (r *Runtime) ScanNativeFaces(ctx context.Context, hours, limit int) (Native
 				continue
 			}
 			keptHere++
+			if !cleared {
+				// Weak crops from an older pass would collide on the unique
+				// (event, thumb) index and keep the rescan out. Drop them first.
+				if n, err := r.st.DeleteFaceCandidatesForEvent(ctx, ev.ID, backfillKeepQuality); err == nil && n > 0 {
+					r.log.Info("face scan: replacing weak crops", "event", ev.ID, "dropped", n)
+				}
+				cleared = true
+			}
 			thumb := r.saveFaceThumb(ev.ID, i, src, c.Face)
 			m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
 			cand := store.FaceCandidate{

@@ -126,6 +126,47 @@ func (s *Store) ListFaceCandidatesSorted(ctx context.Context, limit int, onlyUnk
 	return out, rows.Err()
 }
 
+// FaceCandidateEventIDs lists the events that already have a crop worth keeping.
+//
+// The backfill uses this to skip work, so the bar matters: an event whose only
+// crops were made by an older pass (thumbnail pixels, wrong gate) sits below it
+// and gets scanned again. Reading the candidate list instead of this set was a
+// bug once — ListFaceCandidates clamps its limit to 200, so the "already seen"
+// set silently shrank to the newest handful of events.
+func (s *Store) FaceCandidateEventIDs(ctx context.Context, minQuality float64) (map[int64]bool, error) {
+	rows, err := s.query(ctx, `SELECT DISTINCT event_id FROM face_candidates WHERE quality >= ?`, minQuality)
+	if err != nil {
+		return nil, fmt.Errorf("store: list candidate events: %w", err)
+	}
+	defer rows.Close()
+	out := make(map[int64]bool, 64)
+	for rows.Next() {
+		var id int64
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out[id] = true
+	}
+	return out, rows.Err()
+}
+
+// DeleteFaceCandidatesForEvent drops the crops of one event that fall below the
+// bar, so a rescan can put better ones in their place. Rows already attached to
+// a person are kept: an operator decided those, not the scanner.
+func (s *Store) DeleteFaceCandidatesForEvent(ctx context.Context, eventID int64, belowQuality float64) (int64, error) {
+	if eventID <= 0 {
+		return 0, nil
+	}
+	res, err := s.exec(ctx,
+		`DELETE FROM face_candidates WHERE event_id = ? AND person_id = 0 AND quality < ?`,
+		eventID, belowQuality)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete weak candidates: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
 // GetFaceCandidate loads one row including the embedding.
 func (s *Store) GetFaceCandidate(ctx context.Context, id int64) (FaceCandidate, error) {
 	var c FaceCandidate

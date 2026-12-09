@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS events (
     thumb_path  TEXT NOT NULL DEFAULT '',
     detections  TEXT NOT NULL DEFAULT '',         -- JSON
     face_status TEXT NOT NULL DEFAULT '',         -- named | unknown | small | night | no_face | rejected:<why>
+    face_scan_ms INTEGER NOT NULL DEFAULT 0,      -- last native backfill pass, 0 = never
     handled     INTEGER NOT NULL DEFAULT 0,
     handled_at  INTEGER NOT NULL DEFAULT 0,
     created_at  INTEGER NOT NULL

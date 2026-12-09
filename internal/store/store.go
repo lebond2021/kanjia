@@ -196,6 +196,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"face_candidates", "seen", `ALTER TABLE face_candidates ADD COLUMN seen INTEGER NOT NULL DEFAULT 1`},
 		{"face_candidates", "last_seen_at", `ALTER TABLE face_candidates ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0`},
 		{"events", "face_status", `ALTER TABLE events ADD COLUMN face_status TEXT NOT NULL DEFAULT ''`},
+		{"events", "face_scan_ms", `ALTER TABLE events ADD COLUMN face_scan_ms INTEGER NOT NULL DEFAULT 0`},
 		{"cameras", "transport", `ALTER TABLE cameras ADD COLUMN transport TEXT NOT NULL DEFAULT 'auto'`},
 		{"cameras", "low_bandwidth", `ALTER TABLE cameras ADD COLUMN low_bandwidth INTEGER NOT NULL DEFAULT 0`},
 	} {

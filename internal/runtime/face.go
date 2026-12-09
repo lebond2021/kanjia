@@ -945,6 +945,10 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 	stored := 0
 	rows := make([]store.EventFace, 0, len(cands))
 	persons := personPixels(dets, src)
+	// Crops from the thumbnail era would sit next to the new ones and the picker
+	// would offer the same blurry face twice. Drop the weak ones once, before the
+	// first store; rows an operator already named are left alone.
+	cleared := false
 	for i, c := range cands {
 		why, q := rejectReason(c, persons, src, r.faceGatesFor())
 		if why != "" && !backfillKeepsFace(c, why, r.faceGatesFor()) {
@@ -960,6 +964,12 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 		}
 		// Offset the crop index so a re-scan never overwrites the crops the
 		// live pipeline wrote for the same event.
+		if !cleared {
+			if n, err := r.st.DeleteFaceCandidatesForEvent(ctx, eventID, backfillKeepQuality); err == nil && n > 0 {
+				r.log.Info("face: replacing weak crops", "event", eventID, "dropped", n)
+			}
+			cleared = true
+		}
 		thumb := r.saveFaceThumb(eventID, 100+i, src, c.Face)
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
 		cand := store.FaceCandidate{

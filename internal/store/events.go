@@ -30,6 +30,10 @@ type Event struct {
 	// small, night, no_face, or rejected:<why>. Empty on events recorded
 	// before the column existed, and on events with no person in them.
 	FaceStatus string `json:"face_status,omitempty"`
+	// FaceScanMS is when the native backfill last looked at this event. Zero
+	// means "never", which is how the pass knows an event recorded before the
+	// rescan read the recordings is still owed one look.
+	FaceScanMS int64 `json:"face_scan_ms,omitempty"`
 	// Faces is filled by the HTTP layer (it is not a column).
 	Faces []EventFace `json:"faces,omitempty"`
 }
@@ -67,10 +71,12 @@ func (s *Store) InsertEvent(ctx context.Context, e Event) (int64, error) {
 	}
 	res, err := s.exec(ctx, `
 		INSERT INTO events (lens_id, type, level, start_ms, end_ms, score, has_person,
-		                    zones, clip_path, thumb_path, detections, handled, handled_at, created_at, face_status)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		                    zones, clip_path, thumb_path, detections, handled, handled_at, created_at, face_status,
+		                    face_scan_ms)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
 		e.LensID, e.Type, e.Level, e.StartMS, e.EndMS, e.Score, boolInt(e.HasPerson),
-		e.Zones, e.ClipPath, e.ThumbPath, e.Detections, boolInt(e.Handled), e.HandledAt, e.CreatedAt, e.FaceStatus)
+		e.Zones, e.ClipPath, e.ThumbPath, e.Detections, boolInt(e.Handled), e.HandledAt, e.CreatedAt, e.FaceStatus,
+		e.FaceScanMS)
 	if err != nil {
 		return 0, fmt.Errorf("store: insert event: %w", err)
 	}
@@ -86,6 +92,22 @@ func (s *Store) SetEventFaceStatus(ctx context.Context, id int64, status string)
 	}
 	if _, err := s.exec(ctx, `UPDATE events SET face_status = ? WHERE id = ?`, status, id); err != nil {
 		return fmt.Errorf("store: set event face status: %w", err)
+	}
+	return nil
+}
+
+// SetEventFaceScan records that the native backfill has looked at an event. It
+// is the marker the pass uses to skip work: an event is owed one look with the
+// current rescan, not one look per pass.
+func (s *Store) SetEventFaceScan(ctx context.Context, id, ms int64) error {
+	if id <= 0 {
+		return nil
+	}
+	if ms <= 0 {
+		ms = time.Now().UnixMilli()
+	}
+	if _, err := s.exec(ctx, `UPDATE events SET face_scan_ms = ? WHERE id = ?`, ms, id); err != nil {
+		return fmt.Errorf("store: set event face scan: %w", err)
 	}
 	return nil
 }
@@ -414,7 +436,7 @@ func (s *Store) EventUsage(ctx context.Context) (EventStats, error) {
 }
 
 const eventColumns = `SELECT id, lens_id, type, level, start_ms, end_ms, score, has_person,
-	zones, clip_path, thumb_path, detections, handled, handled_at, created_at, face_status FROM events`
+	zones, clip_path, thumb_path, detections, handled, handled_at, created_at, face_status, face_scan_ms FROM events`
 
 type rowScanner interface {
 	Scan(dest ...any) error
@@ -424,7 +446,8 @@ func scanEvent(row rowScanner) (Event, error) {
 	var e Event
 	var hasPerson, handled int
 	err := row.Scan(&e.ID, &e.LensID, &e.Type, &e.Level, &e.StartMS, &e.EndMS, &e.Score, &hasPerson,
-		&e.Zones, &e.ClipPath, &e.ThumbPath, &e.Detections, &handled, &e.HandledAt, &e.CreatedAt, &e.FaceStatus)
+		&e.Zones, &e.ClipPath, &e.ThumbPath, &e.Detections, &handled, &e.HandledAt, &e.CreatedAt, &e.FaceStatus,
+		&e.FaceScanMS)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Event{}, ErrNotFound
 	}
