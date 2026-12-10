@@ -20,4 +20,11 @@ if ionice -c 2 -n 4 true 2>/dev/null; then
 fi
 
 # shellcheck disable=SC2086
+if [ "$#" -gt 0 ]; then
+    # Pass arguments through, so `docker run <image> -version` prints the
+    # version instead of starting a daemon against a throwaway database
+    # (that is what happened before: the smoke check silently booted a fresh
+    # install and wrote a default config into the container layer).
+    exec $NICE_CMD $IO_CMD /opt/kanjia/kanjiad "$@"
+fi
 exec $NICE_CMD $IO_CMD /opt/kanjia/kanjiad -config "$CONFIG"
