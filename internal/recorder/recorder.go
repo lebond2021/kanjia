@@ -80,6 +80,12 @@ type SegmentInfo struct {
 	Closed    bool    `json:"closed"`
 	Reason    string  `json:"reason,omitempty"`
 
+	// Error is set when the file could not be flushed or closed. The segment is
+	// still reported, because the bytes that did reach the disk are playable up
+	// to that point, but a caller that only looks at Reason would record a disk
+	// write failure as a normal segment.
+	Error string `json:"error,omitempty"`
+
 	// Audio track, when one was written.
 	AudioCodec  string `json:"audio_codec,omitempty"`
 	AudioRate   int    `json:"audio_rate,omitempty"`
@@ -108,6 +114,13 @@ type Options struct {
 	// even before the first audio packet arrives: an empty audio track is
 	// valid, and deciding at open time keeps the header simple.
 	Audio bool
+
+	// RootCheck runs before a new segment directory is created. The runtime
+	// uses it to refuse writing when the recordings volume is no longer the
+	// filesystem it was: without it, an unmounted volume turns every segment
+	// into a file on the host's system disk, and the recording that was
+	// supposed to be protected is what fills it.
+	RootCheck func(root string) error
 }
 
 func (o *Options) apply() {
@@ -178,9 +191,21 @@ func (m *Manager) SetLensMode(lens, mode string) {
 // needs, while the segment keeps the stream as the camera sent it.
 func (m *Manager) OpenSegment(lens string) (path string, startMS int64, ok bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	r := m.recs[lens]
-	if r == nil || r.seg == nil || r.seg.path == "" {
+	m.mu.Unlock()
+	if r == nil {
+		return "", 0, false
+	}
+	// The segment pointer belongs to the recorder, so read it under its own
+	// lock: the pump may be rotating it right now.
+	return r.Segment()
+}
+
+// Segment reports the open segment of this lens.
+func (r *Recorder) Segment() (path string, startMS int64, ok bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.seg == nil || r.seg.path == "" {
 		return "", 0, false
 	}
 	return r.seg.path, r.seg.startMS, true
@@ -213,15 +238,19 @@ func (m *Manager) NoteMotion(lens string, at time.Time) {
 // SetLens enables or disables recording for a lens.
 func (m *Manager) SetLens(lens string, on bool) {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	if on {
 		delete(m.enabled, lens)
+		m.mu.Unlock()
 		return
 	}
 	m.enabled[lens] = true
-	if r := m.recs[lens]; r != nil {
+	r := m.recs[lens]
+	delete(m.recs, lens)
+	m.mu.Unlock()
+	// Close outside the manager lock: the recorder takes its own lock and the
+	// pump may be inside Write right now.
+	if r != nil {
 		r.Close("disabled")
-		delete(m.recs, lens)
 	}
 }
 
@@ -267,6 +296,22 @@ func (m *Manager) Reset() {
 	}
 }
 
+// ResetLens closes the open segment of one lens after its own upstream
+// reconnected.
+//
+// Reset() closes every lens in the manager, and the camera pump used to call it
+// on any camera's reconnect: one flaky camera cut the segments of every other
+// camera on the box, which shows up as a gap in recordings that had nothing
+// wrong with them. A reconnect is per camera, so the close has to be too.
+func (m *Manager) ResetLens(lens string) {
+	m.mu.Lock()
+	r := m.recs[lens]
+	m.mu.Unlock()
+	if r != nil {
+		r.Close("reset")
+	}
+}
+
 // Close finalises every open segment.
 func (m *Manager) Close() {
 	m.mu.Lock()
@@ -306,6 +351,8 @@ type RecorderStats struct {
 	Frames     int    `json:"frames"`
 	Bytes      int64  `json:"bytes"`
 	Segments   int64  `json:"segments"`
+	SegErrors  int64  `json:"segment_errors"`
+	LastEndMS  int64  `json:"last_end_ms"`
 	Dropped    int64  `json:"dropped"`
 	LastError  string `json:"last_error,omitempty"`
 	WaitingKey bool   `json:"waiting_keyframe"`
@@ -313,15 +360,23 @@ type RecorderStats struct {
 	Idle       int64  `json:"idle_frames"`
 }
 
-// Recorder writes the segments of a single lens. It is not safe for concurrent
-// use by multiple producers: the hub delivers frames of one lens serially.
+// Recorder writes the segments of a single lens.
+//
+// Frames arrive serially from one camera pump, but Reset, SetLens and
+// OpenSegment are called from HTTP handlers and from the backfill worker, so
+// the segment state is guarded. Without the lock a disabled lens could have
+// its file closed while a frame was being written into it, and a status
+// request could read a half-updated segment header.
 type Recorder struct {
+	mu       sync.Mutex
 	opt      Options
 	lens     string
 	cam      string
 	lensIdx  string
 	seg      *segment
 	segments int64
+	segErrs  int64
+	lastEndMS int64
 	frames   int64
 	dropped  int64
 	lastErr  error
@@ -351,12 +406,14 @@ func (r *Recorder) Lens() string { return r.lens }
 // Write appends a frame, opening or rotating the segment as needed. In motion
 // mode frames that arrive while nothing moves only feed the pre-roll buffer.
 func (r *Recorder) Write(f media.Frame) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if f.Audio {
 		return r.writeAudio(f)
 	}
 	if r.seg != nil {
 		if gap := f.PTS - r.lastPTS; gap > r.opt.GapLimit.Microseconds() {
-			r.Close("gap")
+			r.closeLocked("gap")
 		}
 	}
 	if r.seg == nil && r.mode == ModeMotion {
@@ -375,7 +432,7 @@ func (r *Recorder) Write(f media.Frame) error {
 		return err
 	}
 	if r.seg != nil && r.mode == ModeMotion && r.motionExpired(f.PTS) {
-		r.Close("idle")
+		r.closeLocked("idle")
 	}
 	return nil
 }
@@ -412,7 +469,7 @@ func (r *Recorder) writeFrame(f media.Frame) error {
 			return err
 		}
 	} else if f.Keyframe && r.seg.elapsed(f.PTS) >= r.opt.Target.Microseconds() {
-		r.Close("rotate")
+		r.closeLocked("rotate")
 		if err := r.open(f); err != nil {
 			r.lastErr = err
 			return err
@@ -431,6 +488,8 @@ func (r *Recorder) writeFrame(f media.Frame) error {
 // SetMode switches the recorder between continuous and motion recording. An
 // open segment is closed so the next one starts under the new rules.
 func (r *Recorder) SetMode(mode string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	mode = NormalizeMode(mode)
 	if r.mode == mode {
 		return
@@ -443,12 +502,14 @@ func (r *Recorder) SetMode(mode string) {
 	// motion-mode count into continuous mode reads as "still buffering".
 	r.idle = 0
 	if r.seg != nil {
-		r.Close("mode")
+		r.closeLocked("mode")
 	}
 }
 
 // NoteMotion records that something moved at the given instant.
 func (r *Recorder) NoteMotion(at time.Time) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	if us := at.UnixMicro(); us > r.motionUS {
 		r.motionUS = us
 	}
@@ -499,6 +560,11 @@ func (r *Recorder) open(f media.Frame) error {
 	}
 
 	dir := filepath.Join(r.opt.Root, r.cam, r.lensIdx, time.UnixMicro(f.PTS).Format("20060102"))
+	if r.opt.RootCheck != nil {
+		if err := r.opt.RootCheck(r.opt.Root); err != nil {
+			return fmt.Errorf("recorder: refusing to open a segment: %w", err)
+		}
+	}
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return fmt.Errorf("recorder: create %s: %w", dir, err)
 	}
@@ -545,8 +611,21 @@ func (r *Recorder) open(f media.Frame) error {
 	return nil
 }
 
-// Close finalises the open segment, if any.
+// Close finalises the open segment, if any. Safe to call from any goroutine:
+// the camera pump, a disable request and a reconnect all reach this.
 func (r *Recorder) Close(reason string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.closeLocked(reason)
+}
+
+// closeLocked finalises the segment. The caller holds r.mu.
+//
+// OnSegment runs under the lock. It writes one row to SQLite, so the pump
+// waits a few milliseconds while the file is being closed anyway; keeping it
+// here is what makes "file closed" and "row written" the same step for every
+// caller instead of only for the pump.
+func (r *Recorder) closeLocked(reason string) {
 	if r.seg == nil {
 		return
 	}
@@ -554,6 +633,16 @@ func (r *Recorder) Close(reason string) {
 	r.seg = nil
 	info := seg.finish(r.lens, reason)
 	r.segments++
+	if info.EndMS > 0 {
+		r.lastEndMS = info.EndMS
+	}
+	if info.Error != "" {
+		r.segErrs++
+		// A failed flush means the tail of this file is missing. Say so at the
+		// moment it happens: the index row alone cannot tell anyone later.
+		r.opt.Logger.Warn("recorder segment closed with an error",
+			"lens", r.lens, "path", info.Path, "reason", reason, "err", info.Error)
+	}
 	if r.opt.OnSegment != nil {
 		r.opt.OnSegment(info)
 	}
@@ -561,9 +650,13 @@ func (r *Recorder) Close(reason string) {
 
 // Stats snapshots the recorder state.
 func (r *Recorder) Stats() RecorderStats {
+	r.mu.Lock()
+	defer r.mu.Unlock()
 	st := RecorderStats{
 		Lens:       r.lens,
 		Segments:   r.segments,
+		SegErrors:  r.segErrs,
+		LastEndMS:  r.lastEndMS,
 		Dropped:    r.dropped,
 		WaitingKey: r.seg == nil,
 		Mode:       NormalizeMode(r.mode),
@@ -734,11 +827,14 @@ func (s *segment) finish(lens, reason string) SegmentInfo {
 	}
 	info.EndMS = end / 1000
 
+	// Sync and Close are where a full disk or a dead volume finally surfaces.
+	// Reason stays the plain close reason so callers can keep matching on it;
+	// the failure travels in Error, where it cannot be mistaken for "rotated".
 	if err := s.file.Sync(); err != nil {
-		info.Reason = reason + ":sync:" + err.Error()
+		info.Error = "sync: " + err.Error()
 	}
-	if err := s.file.Close(); err != nil {
-		info.Reason = reason + ":close:" + err.Error()
+	if err := s.file.Close(); err != nil && info.Error == "" {
+		info.Error = "close: " + err.Error()
 	}
 	return info
 }

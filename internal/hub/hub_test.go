@@ -141,6 +141,12 @@ func TestGOPReplayStartsWithKeyframe(t *testing.T) {
 		t.Fatal(err)
 	}
 	src := h.sources["cam"]
+	// Subscribe only spawns the session goroutine; that goroutine resets the
+	// GOP ring as its first act. Dispatching before it runs means the frames go
+	// into a ring that is about to be replaced, and the subscriber then gets the
+	// reset event instead of the replay. Wait for the first reset so the ring we
+	// fill is the one the replay reads.
+	waitFor(t, "session start", func() bool { return src.resets.Load() > 0 }, 5*time.Second)
 	src.mu.Lock()
 	src.gen = 1
 	src.mu.Unlock()
@@ -163,11 +169,17 @@ func TestGOPReplayStartsWithKeyframe(t *testing.T) {
 	if len(ev.Frame.Data) != 1 || ev.Frame.Data[0] != 1 {
 		t.Fatalf("replay did not start at the GOP head: %v", ev.Frame.Data)
 	}
-	// The filter must exclude the other lens.
-	for i := 0; i < 3; i++ {
-		ev = <-second.Events()
-		if ev.Frame.Lens == "cam#1" {
-			t.Fatal("lens filter not applied to replay")
+	// The replay carries the two remaining frames of cam#0. Read exactly those:
+	// anything more would depend on a later session event, which only arrives
+	// when the stall watchdog fires ten seconds from now.
+	for i := 0; i < 2; i++ {
+		select {
+		case ev = <-second.Events():
+			if ev.Frame.Lens == "cam#1" {
+				t.Fatal("lens filter not applied to replay")
+			}
+		case <-time.After(2 * time.Second):
+			t.Fatalf("replay delivered %d frames, want 3", i+1)
 		}
 	}
 	first.Close()

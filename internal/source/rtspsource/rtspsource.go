@@ -66,6 +66,34 @@ func New(cfg Config) *Source {
 	return &Source{cfg: cfg}
 }
 
+// ffmpegArgs builds the command line that turns RTSP into an Annex-B
+// elementary stream on stdout.
+//
+// dump_extra is not optional. An RTSP camera sends SPS/PPS in the SDP, so the
+// demuxer keeps them in the codec extradata and no access unit carries them
+// in-band; the raw h264/hevc muxer does not write extradata either. Without
+// this filter every frame reaches the recorder with HasParams=false, open()
+// refuses every keyframe, and an RTSP camera records nothing at all — the
+// failure looks like "recorder: no parameter sets in keyframe" repeating every
+// GOP, with an empty recordings tree. freq=keyframe puts the parameter sets
+// back where a segment needs them: in front of every IDR, which is also what
+// makes each segment independently decodable.
+func (s *Source) ffmpegArgs(codec media.Codec) []string {
+	muxer := "h264"
+	if codec == media.CodecH265 {
+		muxer = "hevc"
+	}
+	return []string{
+		"-hide_banner", "-loglevel", "error", "-nostdin",
+		"-rtsp_transport", s.cfg.Transport,
+		"-fflags", "nobuffer", "-flags", "low_delay",
+		"-i", s.cfg.URL,
+		"-an", "-c:v", "copy",
+		"-bsf:v", "dump_extra=freq=keyframe",
+		"-f", muxer, "pipe:1",
+	}
+}
+
 // Run starts ffmpeg and emits frames until the process exits or ctx is done.
 func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
 	codec := s.cfg.Codec
@@ -82,17 +110,7 @@ func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
 		}
 	}
 
-	muxer := "h264"
-	if codec == media.CodecH265 {
-		muxer = "hevc"
-	}
-	args := []string{
-		"-hide_banner", "-loglevel", "error", "-nostdin",
-		"-rtsp_transport", s.cfg.Transport,
-		"-fflags", "nobuffer", "-flags", "low_delay",
-		"-i", s.cfg.URL,
-		"-an", "-c:v", "copy", "-f", muxer, "pipe:1",
-	}
+	args := s.ffmpegArgs(codec)
 
 	cmd := exec.CommandContext(ctx, s.cfg.FFmpeg, args...)
 	var stderr bytes.Buffer

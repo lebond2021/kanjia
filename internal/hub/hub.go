@@ -51,6 +51,11 @@ type Options struct {
 	// for good) is dialled every 30 seconds forever.
 	BackoffCap time.Duration
 	Logger     *slog.Logger
+	// Ctx is the lifetime of every upstream session. Without it the sessions
+	// hang off context.Background() and only stop when their last subscriber
+	// leaves; a subscriber that is never closed keeps the dial loop alive past
+	// the shutdown budget. Nil means Background, which is the old behaviour.
+	Ctx context.Context
 }
 
 // ErrTerminal marks an upstream error that cannot heal on its own: a camera
@@ -141,6 +146,10 @@ type source struct {
 	lastErr error
 
 	lastFrame atomic.Int64 // unix nanos of the last dispatched frame
+	lastKey   atomic.Int64 // unix nanos of the last keyframe dispatched
+	genStart  atomic.Int64 // unix nanos when the current upstream session opened
+	firstMS   atomic.Int64 // milliseconds from genStart to the first frame
+	codec     atomic.Value // string: the codec of the frames actually arriving
 	frames    atomic.Int64
 	drops     atomic.Int64
 	resets    atomic.Int64
@@ -246,6 +255,14 @@ type Stats struct {
 	Resets     int64    `json:"resets"`
 	Reconnects int64    `json:"reconnects"`
 	LastError  string   `json:"last_error,omitempty"`
+
+	// Timestamps are wall clock milliseconds; FirstFrameMS is a duration.
+	LastFrameMS  int64 `json:"last_frame_ms"`
+	LastKeyMS    int64 `json:"last_key_ms"`
+	GenStartMS   int64 `json:"gen_start_ms"`
+	FirstFrameMS int64 `json:"first_frame_ms"`
+	Stalled      bool  `json:"stalled"`
+	Codec        string `json:"codec,omitempty"`
 }
 
 // Stats reports every registered camera.
@@ -273,6 +290,18 @@ func (h *Hub) Stats() []Stats {
 		st.Drops = s.drops.Load()
 		st.Resets = s.resets.Load()
 		st.Reconnects = s.reconns.Load()
+		st.LastFrameMS = s.lastFrame.Load() / int64(time.Millisecond)
+		st.LastKeyMS = s.lastKey.Load() / int64(time.Millisecond)
+		st.GenStartMS = s.genStart.Load() / int64(time.Millisecond)
+		st.FirstFrameMS = s.firstMS.Load()
+		if c, ok := s.codec.Load().(string); ok {
+			st.Codec = c
+		}
+		// A session that is up but has not delivered a frame for ten seconds is
+		// the state the old status code could not express.
+		if st.Running && st.LastFrameMS > 0 {
+			st.Stalled = time.Since(time.UnixMilli(st.LastFrameMS)) > 10*time.Second
+		}
 		out = append(out, st)
 	}
 	return out
@@ -297,7 +326,11 @@ func (h *Hub) Close() {
 
 func (s *source) startLocked() {
 	s.running = true
-	ctx, cancel := context.WithCancel(context.Background())
+	base := s.hub.opt.Ctx
+	if base == nil {
+		base = context.Background()
+	}
+	ctx, cancel := context.WithCancel(base)
 	s.cancel = cancel
 	s.hub.wg.Add(1)
 	go s.run(ctx)
@@ -360,6 +393,8 @@ func (s *source) run(ctx context.Context) {
 			s.mu.Unlock()
 			s.resets.Add(1)
 			s.lastFrame.Store(time.Now().UnixNano())
+			s.genStart.Store(time.Now().UnixNano())
+			s.firstMS.Store(0)
 			s.broadcastReset(gen)
 
 			err = s.pump(ctx, up)
@@ -469,7 +504,19 @@ func (s *source) broadcastReset(gen uint64) {
 
 func (s *source) dispatch(f media.Frame) {
 	s.frames.Add(1)
-	s.lastFrame.Store(time.Now().UnixNano())
+	now := time.Now().UnixNano()
+	s.lastFrame.Store(now)
+	if f.Keyframe {
+		s.lastKey.Store(now)
+	}
+	if c := f.Codec.String(); c != "" {
+		s.codec.Store(c)
+	}
+	// How long this session took to produce its first frame. Recorded once per
+	// generation, which is what "first frame latency" means for an upstream.
+	if start := s.genStart.Load(); start > 0 && s.firstMS.Load() == 0 {
+		s.firstMS.CompareAndSwap(0, (now-start)/int64(time.Millisecond))
+	}
 
 	lensID := f.Lens
 	if lensID == "" {

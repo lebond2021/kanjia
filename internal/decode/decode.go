@@ -14,6 +14,8 @@ import (
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"kanjia/internal/media"
 )
 
 // Frame is one decoded RGB image in the extractor's output size.
@@ -260,13 +262,31 @@ func (e *Extractor) run(ctx context.Context) error {
 	e.skipping = true // a fresh ffmpeg needs a keyframe before anything decodes
 	e.mu.Unlock()
 	w, h := e.opt.Width, e.opt.Height
+
+	// The input format must match the stream. ffmpeg's hevc demuxer does not
+	// reject H.264 — it swallows the bytes and never emits a picture — so a
+	// hardcoded "-f hevc" left every H.264 camera decoding to nothing: no
+	// error, no frames, motion and AI silently dead while recording carried
+	// on. Sniff the first access unit instead of trusting a constant.
+	first, err := e.first(ctx)
+	if err != nil {
+		return err
+	}
+	demuxer := "hevc" // the format every Xiaomi camera has always delivered
+	switch media.Sniff(first) {
+	case media.CodecH264:
+		demuxer = "h264"
+	case media.CodecH265:
+		demuxer = "hevc"
+	}
+
 	args := []string{"-hide_banner", "-loglevel", "error", "-nostdin", "-fflags", "nobuffer",
 		"-err_detect", "explode"}
 	hw := e.opt.HWAccel
 	if hw {
 		args = append(args, "-hwaccel", "vaapi", "-hwaccel_device", e.opt.Device, "-hwaccel_output_format", "vaapi")
 	}
-	args = append(args, "-f", "hevc", "-i", "pipe:0")
+	args = append(args, "-f", demuxer, "-i", "pipe:0")
 	filter := fmt.Sprintf("fps=%d,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2",
 		e.opt.FPS, w, h, w, h)
 	if hw {
@@ -284,7 +304,8 @@ func (e *Extractor) run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	cmd.Stderr = &tailWriter{}
+	tw := &tailWriter{}
+	cmd.Stderr = tw
 	if err := cmd.Start(); err != nil {
 		return err
 	}
@@ -292,6 +313,11 @@ func (e *Extractor) run(ctx context.Context) error {
 	writeDone := make(chan struct{})
 	go func() {
 		defer close(writeDone)
+		// The access unit the codec was sniffed from is still part of the
+		// stream: feed it before the queue or the decoder starts mid-GOP.
+		if _, err := stdin.Write(first); err != nil {
+			return
+		}
 		for {
 			select {
 			case <-ctx.Done():
@@ -335,7 +361,30 @@ func (e *Extractor) run(ctx context.Context) error {
 	}
 	stdin.Close()
 	<-writeDone
-	return cmd.Wait()
+	if err := cmd.Wait(); err != nil {
+		// stderr used to be collected and never read, so every decode failure
+		// surfaced as "ffmpeg exited, restarting" with no reason. The tail is
+		// the difference between a guess and a diagnosis.
+		if tail := tw.Tail(); tail != "" {
+			return fmt.Errorf("ffmpeg: %w: %s", err, tail)
+		}
+		return err
+	}
+	return nil
+}
+
+// first waits for the first access unit of a session so run can tell H.264
+// from HEVC before it starts ffmpeg.
+func (e *Extractor) first(ctx context.Context) ([]byte, error) {
+	select {
+	case <-ctx.Done():
+		return nil, ctx.Err()
+	case buf, ok := <-e.in:
+		if !ok {
+			return nil, io.EOF
+		}
+		return buf, nil
+	}
 }
 
 // tailWriter keeps the last ffmpeg stderr line so failures are diagnosable
