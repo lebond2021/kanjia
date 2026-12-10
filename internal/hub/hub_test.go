@@ -25,9 +25,21 @@ type fakeUpstream struct {
 	failAfter int
 	block     bool
 	lens      string
+	// silentFor makes the session open successfully and then deliver nothing
+	// before failing. That is the shape of the production incident: the dial
+	// worked, so the connection looked healthy, but no media ever arrived.
+	silentFor time.Duration
 }
 
 func (f *fakeUpstream) Run(ctx context.Context, emit func(media.Frame)) error {
+	if f.silentFor > 0 {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-time.After(f.silentFor):
+			return errors.New("no media")
+		}
+	}
 	lens := f.lens
 	if lens == "" {
 		lens = "cam#0"

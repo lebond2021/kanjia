@@ -146,6 +146,15 @@ type Runtime struct {
 	// reads it to tell "offline" from "never connected".
 	camStatus map[string]int
 	alerts    alertWatch
+	// alertEnds remembers the newest segment end per lens so a stale read from
+	// one pooled SQLite connection cannot raise a gap alert (KJ-R07-009).
+	alertEndMu sync.Mutex
+	alertEnds  map[string]int64
+	// recStatsOverride lets a test drive the recorder side of the alert loop
+	// without an ffmpeg pipeline; production leaves it nil and reads the
+	// manager. The question it answers — "is a frame going into the open
+	// segment right now?" — cannot be answered by the index.
+	recStatsOverride func() []recorder.RecorderStats
 
 	// bus carries new events and alerts to the SSE endpoint.
 	bus *EventBus

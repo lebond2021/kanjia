@@ -11,6 +11,7 @@ import (
 	"sync"
 	"time"
 
+	"kanjia/internal/recorder"
 	"kanjia/internal/store"
 )
 
@@ -28,8 +29,13 @@ const (
 	alertOfflineGrace = 60 * time.Second
 	alertGapGrace     = 15 * time.Minute
 	alertDiskFreePct  = 5.0
-	alertPruneAge     = 30 * 24 * time.Hour
-	alertPushTimeout  = 10 * time.Second
+	// alertWriteGrace is how long an open segment may go without a frame before
+	// the recorder counts as not writing. It is well under a segment length, so
+	// a lens that stops right after a rotation is visible before the file
+	// closes, and long enough that one slow GOP does not look like a stall.
+	alertWriteGrace  = 90 * time.Second
+	alertPruneAge    = 30 * 24 * time.Hour
+	alertPushTimeout = 10 * time.Second
 )
 
 // alertWatch remembers since when a condition has been true. Without it a
@@ -121,6 +127,18 @@ func (r *Runtime) checkAlerts(ctx context.Context, now time.Time) error {
 		return err
 	}
 	statuses := r.CameraStatuses()
+	// One snapshot for the whole pass: the recorder state is the only evidence
+	// that separates "writing but the index has not caught up" from "silent".
+	recStats := map[string]recorder.RecorderStats{}
+	if r.recStatsOverride != nil {
+		for _, rs := range r.recStatsOverride() {
+			recStats[rs.Lens] = rs
+		}
+	} else if r.rec != nil {
+		for _, rs := range r.rec.Stats() {
+			recStats[rs.Lens] = rs
+		}
+	}
 
 	for _, c := range cams {
 		st, seen := statuses[c.ID]
@@ -161,15 +179,38 @@ func (r *Runtime) checkAlerts(ctx context.Context, now time.Time) error {
 			// bury the real cause.
 			end, err := r.st.LastSegmentEnd(ctx, l.ID)
 			if err != nil {
-				return err
+				// A failed read says nothing about the recorder. Keep whatever
+				// state the alert is in instead of claiming a recovery.
+				r.log.Warn("alerts: last segment end", "lens", l.ID, "err", err)
+				continue
 			}
-			bad := online && end > 0 && nowMS-end > alertGapGrace.Milliseconds()
-			if active, _ := r.alerts.hold(AlertRecordGap+"|"+l.ID, bad, 0, now); active {
+			end = r.settleSegmentEnd(l.ID, end, nowMS)
+			// The index only learns about a segment when it closes, and a segment
+			// lasts five minutes. Asking the index alone therefore cannot tell
+			// "nothing is being written" from "not closed yet"; the recorder's own
+			// last successful write can (KJ-R07-009).
+			rec, hasRec := recStats[l.ID]
+			writing := hasRec && rec.Open && rec.LastWriteMS > 0 &&
+				nowMS-rec.LastWriteMS <= alertWriteGrace.Milliseconds()
+			bad := online && !writing && end > 0 && nowMS-end > alertGapGrace.Milliseconds()
+			if bad {
+				// This condition is back: the recovery timer must not survive it.
+				r.alerts.hold(AlertRecordGap+"|"+l.ID+"|ok", false, 0, now)
 				detail := fmt.Sprintf("镜头 %s 已经 %s 没有录像（最后一段结束于 %s）",
 					l.Name, shortDur(time.Duration(nowMS-end)*time.Millisecond),
 					time.UnixMilli(end).Format("15:04:05"))
+				r.log.Info("alerts: record gap",
+					"lens", l.ID, "end_ms", end, "age_ms", nowMS-end,
+					"open", rec.Open, "last_write_age_ms", nowMS-rec.LastWriteMS,
+					"writing", writing)
 				r.raiseAlert(ctx, store.Alert{Kind: AlertRecordGap, Subject: l.ID, Detail: detail, LastMS: nowMS})
-			} else {
+				continue
+			}
+			// Recovery has to hold for two ticks before the alert closes. A camera
+			// that flaps between online and offline used to close and reopen this
+			// alert every minute, which is how one incident produced twenty rows
+			// with a timestamp from before it started (KJ-R07-009).
+			if ok, _ := r.alerts.hold(AlertRecordGap+"|"+l.ID+"|ok", true, 2*alertTick, now); ok {
 				r.resolveAlert(ctx, AlertRecordGap, l.ID, nowMS)
 			}
 		}
@@ -219,6 +260,32 @@ func (r *Runtime) checkAlerts(ctx context.Context, now time.Time) error {
 }
 
 // holdBool was folded into hold; nothing else to see here.
+
+// settleSegmentEnd keeps the newest segment end seen per lens and refuses a
+// read that comes back older than that.
+//
+// A SQLite reader on a connection that is still inside a read transaction keeps
+// its first snapshot, so one pooled connection can answer with a value from
+// twenty minutes ago while every other connection is current. Trusting such a
+// read is how a single incident produced twenty alerts quoting a timestamp from
+// before it started (KJ-R07-009). The stale read is logged so the mechanism
+// stops being a hypothesis, and the last good value is used instead.
+func (r *Runtime) settleSegmentEnd(lens string, end, nowMS int64) int64 {
+	r.alertEndMu.Lock()
+	defer r.alertEndMu.Unlock()
+	if r.alertEnds == nil {
+		r.alertEnds = map[string]int64{}
+	}
+	prev := r.alertEnds[lens]
+	if end < prev && nowMS-end > alertGapGrace.Milliseconds() {
+		r.log.Warn("alerts: segment end went backwards, ignoring the read",
+			"lens", lens, "read_end_ms", end, "seen_end_ms", prev,
+			"read_age_ms", nowMS-end, "seen_age_ms", nowMS-prev)
+		return prev
+	}
+	r.alertEnds[lens] = end
+	return end
+}
 
 func (r *Runtime) raiseAlert(ctx context.Context, a store.Alert) {
 	saved, created, err := r.st.RaiseAlert(ctx, a)

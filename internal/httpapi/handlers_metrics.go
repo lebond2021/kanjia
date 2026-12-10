@@ -27,6 +27,7 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 	val := func(v float64) string {
 		return strconv.FormatFloat(v, 'g', -1, 64)
 	}
+	nowMS := time.Now().UnixMilli()
 
 	info := version.Get()
 	metric("kanjia_build_info", "Build identity of the running daemon.", "gauge")
@@ -135,6 +136,16 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			for _, r := range rows {
 				fmt.Fprintf(&b, "kanjia_recorder_segment_errors_total{lens=\"%s\"} %d\n", labelEsc(r.Lens), r.SegErrors)
 			}
+			// The index only learns about a segment when it closes, so "last end"
+			// cannot answer "is it recording now". This can.
+			metric("kanjia_recorder_last_write_age_seconds", "Seconds since a frame last reached the open segment (-1 = no segment open).", "gauge")
+			for _, r := range rows {
+				age := int64(-1)
+				if r.Open && r.LastWriteMS > 0 {
+					age = (nowMS - r.LastWriteMS) / 1000
+				}
+				fmt.Fprintf(&b, "kanjia_recorder_last_write_age_seconds{lens=\"%s\"} %d\n", labelEsc(r.Lens), age)
+			}
 			// A viewer that never goes away means a transcode is running for nobody.
 			if v := live.WebRTCViewers(); len(v) > 0 {
 				metric("kanjia_webrtc_viewers", "WebRTC viewers attached, by lens.", "gauge")
@@ -172,6 +183,10 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			metric("kanjia_hub_down_ms", "Measured outage before the current session, in milliseconds (-1 = not measured).", "gauge")
 			for _, c := range rep.Cameras {
 				fmt.Fprintf(&b, "kanjia_hub_down_ms{camera=\"%s\"} %d\n", labelEsc(c.ID), c.DownMS)
+			}
+			metric("kanjia_hub_outage_ms", "Whole outage chain that ended when this session produced its first frame, in milliseconds (-1 = not measured).", "gauge")
+			for _, c := range rep.Cameras {
+				fmt.Fprintf(&b, "kanjia_hub_outage_ms{camera=\"%s\"} %d\n", labelEsc(c.ID), c.OutageMS)
 			}
 		}
 	}

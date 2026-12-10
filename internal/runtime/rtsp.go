@@ -23,7 +23,7 @@ func (r *Runtime) OpenLens(lens string) (*rtspserver.Stream, error) {
 	if r.hub == nil {
 		return nil, errors.New("runtime: not started")
 	}
-	sub, err := r.hub.SubscribeViewer(cam, lens)
+	sub, err := r.hub.SubscribeViewerNoReseed(cam, lens)
 	if err != nil {
 		return nil, err
 	}

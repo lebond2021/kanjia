@@ -353,20 +353,26 @@ func (m *Manager) Stats() []RecorderStats {
 
 // RecorderStats is a snapshot of one lens recorder.
 type RecorderStats struct {
-	Lens       string `json:"lens"`
-	Path       string `json:"path,omitempty"`
-	Open       bool   `json:"open"`
-	StartMS    int64  `json:"start_ms"`
-	Frames     int    `json:"frames"`
-	Bytes      int64  `json:"bytes"`
-	Segments   int64  `json:"segments"`
-	SegErrors  int64  `json:"segment_errors"`
-	LastEndMS  int64  `json:"last_end_ms"`
-	Dropped    int64  `json:"dropped"`
-	LastError  string `json:"last_error,omitempty"`
-	WaitingKey bool   `json:"waiting_keyframe"`
-	Mode       string `json:"mode"`
-	Idle       int64  `json:"idle_frames"`
+	Lens      string `json:"lens"`
+	Path      string `json:"path,omitempty"`
+	Open      bool   `json:"open"`
+	StartMS   int64  `json:"start_ms"`
+	Frames    int    `json:"frames"`
+	Bytes     int64  `json:"bytes"`
+	Segments  int64  `json:"segments"`
+	SegErrors int64  `json:"segment_errors"`
+	LastEndMS int64  `json:"last_end_ms"`
+	// LastWriteMS is the wall clock of the last frame that reached the open
+	// segment. The index only learns about a segment when it closes, so without
+	// this field a lens that is writing perfectly looks silent for the whole
+	// segment length, and a lens that stopped writing looks fine until the
+	// segment closes (KJ-R07-009).
+	LastWriteMS int64  `json:"last_write_ms"`
+	Dropped     int64  `json:"dropped"`
+	LastError   string `json:"last_error,omitempty"`
+	WaitingKey  bool   `json:"waiting_keyframe"`
+	Mode        string `json:"mode"`
+	Idle        int64  `json:"idle_frames"`
 }
 
 // Recorder writes the segments of a single lens.
@@ -377,19 +383,20 @@ type RecorderStats struct {
 // its file closed while a frame was being written into it, and a status
 // request could read a half-updated segment header.
 type Recorder struct {
-	mu        sync.Mutex
-	opt       Options
-	lens      string
-	cam       string
-	lensIdx   string
-	seg       *segment
-	segments  int64
-	segErrs   int64
-	lastEndMS int64
-	frames    int64
-	dropped   int64
-	lastErr   error
-	lastPTS   int64
+	mu          sync.Mutex
+	opt         Options
+	lens        string
+	cam         string
+	lensIdx     string
+	seg         *segment
+	segments    int64
+	segErrs     int64
+	lastEndMS   int64
+	lastWriteMS int64
+	frames      int64
+	dropped     int64
+	lastErr     error
+	lastPTS     int64
 
 	// audio packets that arrived while no segment was open, or with sound
 	// switched off; reported so a silent recording is explainable
@@ -491,6 +498,10 @@ func (r *Recorder) writeFrame(f media.Frame) error {
 		r.lastErr = err
 		return err
 	}
+	// Recorded after the bytes are in the file: this is the only signal that
+	// distinguishes "the index has not caught up" from "nothing is being
+	// written", and the alert loop reads it (KJ-R07-009).
+	r.lastWriteMS = time.Now().UnixMilli()
 	if r.seg.offset >= r.opt.MaxSegmentBytes {
 		// Target is only checked at a keyframe. A camera that stops sending
 		// IDRs would otherwise keep one file open forever, so the byte ceiling
@@ -668,14 +679,15 @@ func (r *Recorder) Stats() RecorderStats {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	st := RecorderStats{
-		Lens:       r.lens,
-		Segments:   r.segments,
-		SegErrors:  r.segErrs,
-		LastEndMS:  r.lastEndMS,
-		Dropped:    r.dropped,
-		WaitingKey: r.seg == nil,
-		Mode:       NormalizeMode(r.mode),
-		Idle:       r.idle,
+		Lens:        r.lens,
+		Segments:    r.segments,
+		SegErrors:   r.segErrs,
+		LastEndMS:   r.lastEndMS,
+		LastWriteMS: r.lastWriteMS,
+		Dropped:     r.dropped,
+		WaitingKey:  r.seg == nil,
+		Mode:        NormalizeMode(r.mode),
+		Idle:        r.idle,
 	}
 	if r.seg != nil {
 		st.Open = true

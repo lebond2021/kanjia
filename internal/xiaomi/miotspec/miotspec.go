@@ -36,6 +36,12 @@ const (
 // ErrAuth reports that the passToken could not produce a usable session.
 var ErrAuth = errors.New("miotspec: authentication failed")
 
+// ErrDeviceCode reports that the cloud accepted the request and the device
+// answered with a non-zero business code. The device is reachable from the
+// cloud's point of view, so this is neither an auth failure nor a network one;
+// a caller that maps it to 500 tells the user nothing actionable.
+var ErrDeviceCode = errors.New("miotspec: device error code")
+
 // Session is a signed MIoT RPC client. It is safe for concurrent use.
 type Session struct {
 	client       *http.Client
@@ -232,7 +238,12 @@ func (s *Session) results(ctx context.Context, did, method string, params any) (
 		return nil, fmt.Errorf("miotspec: %v: %s", err, string(raw))
 	}
 	if out.Code != 0 {
-		return nil, fmt.Errorf("miotspec: code %d: %s", out.Code, string(raw))
+		// The cloud answered, and the answer was "no". That is not a transport
+		// failure: the device may be offline, the property may not exist, or the
+		// account may lack the permission. Callers need to tell it apart from a
+		// network error so the HTTP layer can answer with something better than
+		// 500 (KJ-R07-004).
+		return nil, fmt.Errorf("%w: code %d: %s", ErrDeviceCode, out.Code, string(raw))
 	}
 	return out.Result, nil
 }

@@ -89,21 +89,25 @@ def ensure_rtsp():
     time.sleep(2)
 
 
-def publish(image, idx, size, fps, open_gop=False):
+def publish(image, idx, size, fps, open_gop=False, gop=0):
     """Start one publisher. h264 and hevc alternate so a codec bug cannot hide."""
     name = "kj-pub%d" % idx
     rm(name)
     path = "cam%d" % idx
     hevc = idx % 2 == 0
+    # gop overrides the default two-second keyframe interval. A long GOP is how a
+    # viewer that joins mid-GOP is forced to wait for the replay cache instead of
+    # the next IDR, which is the path under test.
+    keyint = gop or fps * 2
     if hevc:
-        x265 = "keyint=%d:min-keyint=%d" % (fps * 2, fps * 2)
+        x265 = "keyint=%d:min-keyint=%d" % (keyint, keyint)
         if open_gop:
             # A CRA start is what a real HEVC camera produces: the leading
             # pictures after it reference frames a late joiner never saw.
             x265 += ":open-gop=1"
         enc = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", x265]
     else:
-        enc = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-g", str(fps * 2)]
+        enc = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-g", str(keyint)]
     docker("run", "-d", "--name", name, "--network", NET, "--entrypoint", "ffmpeg",
            *QUOTA["pub"], *LOGROTATE, image,
            "-hide_banner", "-loglevel", "warning", "-re", "-threads", "2",
@@ -178,7 +182,7 @@ def cmd_up(a):
     # inside runs/ is ever cleared.
     if not a.keep_data and os.path.commonpath([data, os.path.abspath("runs")]) == os.path.abspath("runs"):
         shutil.rmtree(data, ignore_errors=True)
-    pubs = [publish(a.image, i + 1, a.size, a.fps, a.open_gop) for i in range(a.streams)]
+    pubs = [publish(a.image, i + 1, a.size, a.fps, a.open_gop, a.gop) for i in range(a.streams)]
     rm(NVR)
     os.makedirs(data, exist_ok=True)
     password = "Lab-" + secrets.token_urlsafe(9)
@@ -416,6 +420,8 @@ def main():
     up.add_argument("--fps", type=int, default=25)
     up.add_argument("--state", default="runs/lab/state.json")
     up.add_argument("--keep-data", action="store_true", help="reuse the existing database instead of starting clean")
+    up.add_argument("--gop", type=int, default=0,
+                    help="keyframe interval in frames; 0 = two seconds")
     up.add_argument("--open-gop", action="store_true",
                     help="publish HEVC with open-gop=1 so keyframes are CRA, like a real camera")
     up.set_defaults(fn=cmd_up)

@@ -65,7 +65,7 @@ type lensFrames struct {
 
 func (l lensFrames) Frames(ctx context.Context) (<-chan media.Frame, func(), error) {
 	camID, _, _ := strings.Cut(l.lens, "#")
-	sub, err := l.r.hub.SubscribeViewer(camID, l.lens)
+	sub, err := l.r.hub.SubscribeViewerNoReseed(camID, l.lens)
 	if err != nil {
 		return nil, nil, err
 	}

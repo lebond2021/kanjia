@@ -41,7 +41,7 @@ func (r *Runtime) LiveMP4(ctx context.Context, lens string, w io.Writer, opt Liv
 	if !ok {
 		return errors.New("live: lens must look like <camera>#<channel>")
 	}
-	sub, err := r.hub.SubscribeViewer(camID, lens)
+	sub, err := r.hub.SubscribeViewerNoReseed(camID, lens)
 	if err != nil {
 		return err
 	}
@@ -251,13 +251,14 @@ wait:
 	// The buffered frames are the ones right after the join point, which is
 	// exactly where the leading pictures live, so they need the same filter as
 	// the live loop below.
-	raslPending := media.IsOpenGOPStart(first.Codec, first.Data)
+	rasl := raslFilter{pending: media.IsOpenGOPStart(first.Codec, first.Data)}
+	if rasl.pending {
+		r.log.Info("live: open GOP start, dropping leading pictures", "lens", lens,
+			"bytes", len(first.Data), "nals", len(media.SplitNAL(first.Data)))
+	}
 	for _, f := range pending {
-		if raslPending {
-			if media.IsRASL(f.Codec, f.Data) {
-				continue
-			}
-			raslPending = false
+		if rasl.drop(f) {
+			continue
 		}
 		if _, err := sink.write(f.Data); err != nil {
 			return err
@@ -267,9 +268,6 @@ wait:
 	// Feed frames until the viewer leaves.
 	skipping := false
 	skipped := 0
-	// raslPending carries over from the buffered frames above: if the join
-	// point was an open-GOP start, the leading pictures are still being
-	// dropped until the first one that only references this GOP.
 	defer func() {
 		if skipped > 0 {
 			r.log.Info("live: skipped frames to catch up", "lens", lens, "frames", skipped)
@@ -302,12 +300,9 @@ wait:
 			if len(ev.Frame.Data) == 0 {
 				continue
 			}
-			if raslPending {
-				if media.IsRASL(ev.Frame.Codec, ev.Frame.Data) {
-					skipped++
-					continue
-				}
-				raslPending = false
+			if rasl.drop(ev.Frame) {
+				skipped++
+				continue
 			}
 			if skipping {
 				// Dropping single frames would leave dangling references, so
@@ -316,7 +311,6 @@ wait:
 					continue
 				}
 				skipping = false
-				raslPending = media.IsOpenGOPStart(ev.Frame.Codec, ev.Frame.Data)
 			}
 			if sink.try(ev.Frame.Data) {
 				continue
@@ -337,6 +331,39 @@ wait:
 			return nil
 		}
 	}
+}
+
+// raslFilter drops the HEVC leading pictures that reference frames the decoder
+// joining here never saw. Dropping them is always safe - they are leading
+// pictures, nothing after them references them - and the alternative is what a
+// viewer saw in production: "[hevc] Could not find ref with POC -4" and a
+// smeared picture until the next IDR.
+//
+// The filter is armed by any open-GOP random access point, not only by the
+// first frame of the session. The hub replays its cached GOP into a viewer that
+// fell behind, and that replay begins on a keyframe in the middle of an
+// already-running session; the same leading pictures follow it, and a filter
+// that only looked at the first frame let them through (measured: 4 POC errors
+// on a 10 s open GOP, while the 2 s GOP lab never showed the problem).
+type raslFilter struct {
+	pending bool
+}
+
+// drop reports whether f must not be handed to the decoder. It arms on an
+// open-GOP keyframe, drops the leading pictures that follow, and disarms at the
+// first frame that only references this GOP.
+func (f *raslFilter) drop(fr media.Frame) bool {
+	if fr.Keyframe {
+		f.pending = media.IsOpenGOPStart(fr.Codec, fr.Data)
+		return false
+	}
+	if f.pending {
+		if media.IsRASL(fr.Codec, fr.Data) {
+			return true
+		}
+		f.pending = false
+	}
+	return false
 }
 
 // Low bandwidth lane: a camera behind a relay gets a small, slow picture rather

@@ -51,6 +51,10 @@ type MediaHealth struct {
 	// session's last frame to this one's first. -1 when never measured. It
 	// replaces guessing an interruption from a byte counter.
 	DownMS int64 `json:"down_ms"`
+	// OutageMS is the whole outage chain that ended when this session produced
+	// its first frame, so it can be compared with a recording gap. DownMS only
+	// covers the last hop of a chain that may have taken six attempts.
+	OutageMS int64 `json:"outage_ms"`
 
 	Lenses []LensHealth `json:"lenses"`
 }
@@ -58,17 +62,21 @@ type MediaHealth struct {
 // LensHealth is the recording side of one lens. A camera can be perfectly online
 // and still record nothing, which is what KJ-R04-001 looked like from outside.
 type LensHealth struct {
-	Lens       string `json:"lens"`
-	Recording  bool   `json:"recording"`
-	Open       bool   `json:"open"`
-	Bytes      int64  `json:"bytes"`
-	Segments   int64  `json:"segments"`
-	SegErrors  int64  `json:"segment_errors"`
-	Dropped    int64  `json:"dropped"`
-	LastEndMS  int64  `json:"last_end_ms"`
-	WaitingKey bool   `json:"waiting_keyframe"`
-	Mode       string `json:"mode"`
-	LastError  string `json:"last_error,omitempty"`
+	Lens      string `json:"lens"`
+	Recording bool   `json:"recording"`
+	Open      bool   `json:"open"`
+	Bytes     int64  `json:"bytes"`
+	Segments  int64  `json:"segments"`
+	SegErrors int64  `json:"segment_errors"`
+	Dropped   int64  `json:"dropped"`
+	LastEndMS int64  `json:"last_end_ms"`
+	// LastWriteMS is when a frame last reached the open segment. It is the only
+	// field that says "recording right now" while the index still points at the
+	// previous, closed segment.
+	LastWriteMS int64  `json:"last_write_ms"`
+	WaitingKey  bool   `json:"waiting_keyframe"`
+	Mode        string `json:"mode"`
+	LastError   string `json:"last_error,omitempty"`
 }
 
 // StorageHealth says whether the recordings volume is still the one the previous
@@ -111,7 +119,7 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 				firstKeyMS: st.FirstKeyMS,
 				recordSubs: st.RecordSubs, viewers: st.Viewers,
 				viewersStalled: st.ViewersStalled, viewerWaitMS: st.ViewerWaitMS,
-				downMS: st.DownMS,
+				downMS: st.DownMS, outageMS: st.OutageMS,
 			}
 		}
 	}
@@ -153,6 +161,7 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 				h.KeyframeAgeMS = rep.AtMS - hs.lastKeyMS
 			}
 			h.DownMS = hs.downMS
+			h.OutageMS = hs.outageMS
 		}
 
 		lenses, err := r.st.ListLenses(ctx, c.ID)
@@ -167,6 +176,7 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 					lh.SegErrors = st.SegErrors
 					lh.Dropped = st.Dropped
 					lh.LastEndMS = st.LastEndMS
+					lh.LastWriteMS = st.LastWriteMS
 					lh.WaitingKey = st.WaitingKey
 					lh.Mode = st.Mode
 					lh.LastError = st.LastError
@@ -197,6 +207,7 @@ type mediaHubStats struct {
 	recordSubs     int
 	viewers        int
 	viewersStalled int
+	outageMS       int64
 	viewerWaitMS   int64
 	downMS         int64
 }

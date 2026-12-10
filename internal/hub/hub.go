@@ -177,6 +177,14 @@ type source struct {
 	// deliver frames while nothing is decodable, and only a keyframe lets a
 	// consumer (or a segment) start.
 	firstKeyMS atomic.Int64
+	// lastReal is the last frame that was actually dispatched, never reset per
+	// generation, and outageFrom is when the current outage chain began. downMS
+	// only spans the last hop (from the previous generation), so an outage that
+	// took six failed reconnects used to look like one that took seventy
+	// seconds: every attempt reset the origin (KJ-R07-003).
+	lastReal   atomic.Int64
+	outageFrom atomic.Int64
+	outageMS   atomic.Int64
 	codec      atomic.Value // string: the codec of the frames actually arriving
 	frames     atomic.Int64
 	drops      atomic.Int64
@@ -255,17 +263,25 @@ const (
 // keyframe watchdog if a call site forgets to declare itself. Display consumers
 // call SubscribeViewer instead.
 func (h *Hub) Subscribe(id string, lenses ...string) (*Subscriber, error) {
-	return h.subscribe(KindRecord, id, lenses...)
+	return h.subscribe(KindRecord, false, id, lenses...)
 }
 
 // SubscribeViewer attaches a display consumer. The difference is behavioural,
 // not cosmetic: a viewer that falls behind may wait for a keyframe forever
 // without the hub restarting the upstream session on its behalf.
 func (h *Hub) SubscribeViewer(id string, lenses ...string) (*Subscriber, error) {
-	return h.subscribe(KindViewer, id, lenses...)
+	return h.subscribe(KindViewer, false, id, lenses...)
 }
 
-func (h *Hub) subscribe(kind Kind, id string, lenses ...string) (*Subscriber, error) {
+// SubscribeViewerNoReseed attaches a viewer that must not be rewound. Use it
+// for any consumer that hands frames to a decoder that keeps running: the hub's
+// cached GOP replay restarts the stream in the past, which a stateful decoder
+// cannot accept, so such a consumer waits for the next keyframe instead.
+func (h *Hub) SubscribeViewerNoReseed(id string, lenses ...string) (*Subscriber, error) {
+	return h.subscribe(KindViewer, true, id, lenses...)
+}
+
+func (h *Hub) subscribe(kind Kind, noReseed bool, id string, lenses ...string) (*Subscriber, error) {
 	h.mu.Lock()
 	s, ok := h.sources[id]
 	h.mu.Unlock()
@@ -274,11 +290,12 @@ func (h *Hub) subscribe(kind Kind, id string, lenses ...string) (*Subscriber, er
 	}
 
 	sub := &Subscriber{
-		src:   s,
-		ch:    make(chan Event, h.opt.QueueSize),
-		done:  make(chan struct{}),
-		kind:  kind,
-		allow: make(map[string]bool, len(lenses)),
+		src:      s,
+		ch:       make(chan Event, h.opt.QueueSize),
+		done:     make(chan struct{}),
+		kind:     kind,
+		noReseed: noReseed,
+		allow:    make(map[string]bool, len(lenses)),
 	}
 	for _, l := range lenses {
 		if l != "" {
@@ -344,9 +361,14 @@ type Stats struct {
 	// DownMS is the measured outage that preceded this generation: the gap
 	// between the previous session's last frame and this one's first. It is -1
 	// until measured, which is the case for the first generation after start.
-	DownMS  int64  `json:"down_ms"`
-	Stalled bool   `json:"stalled"`
-	Codec   string `json:"codec,omitempty"`
+	DownMS int64 `json:"down_ms"`
+	// OutageMS is the length of the whole outage chain that ended when this
+	// generation delivered its first frame. DownMS only covers the last hop, so
+	// an incident that took six reconnects showed as one seventy-second gap;
+	// this is the number to compare with a recording gap. -1 until measured.
+	OutageMS int64  `json:"outage_ms"`
+	Stalled  bool   `json:"stalled"`
+	Codec    string `json:"codec,omitempty"`
 }
 
 // Stats reports every registered camera.
@@ -394,6 +416,10 @@ func (h *Hub) Stats() []Stats {
 			st.FirstKeyMS = -1
 		}
 		st.DownMS = s.downMS.Load()
+		st.OutageMS = s.outageMS.Load()
+		if st.OutageMS == 0 {
+			st.OutageMS = -1
+		}
 		if c, ok := s.codec.Load().(string); ok {
 			st.Codec = c
 		}
@@ -498,6 +524,12 @@ func (s *source) run(ctx context.Context) {
 			// not inferred from a byte counter.
 			if last := s.lastFrame.Load(); last > 0 {
 				s.prevLast.Store(last)
+			}
+			// The outage chain starts at the last frame that actually reached a
+			// consumer. A failed attempt must not move that origin forward, so
+			// only the first generation of a chain records it.
+			if lastReal := s.lastReal.Load(); lastReal > 0 && s.outageFrom.Load() == 0 {
+				s.outageFrom.Store(lastReal)
 			}
 			s.downMS.Store(-1)
 			s.lastFrame.Store(time.Now().UnixNano())
@@ -696,6 +728,14 @@ func (s *source) reseedStalledViewers(after time.Duration) (int, int) {
 		if sub.kind != KindViewer {
 			continue
 		}
+		if sub.noReseed {
+			// This consumer feeds a decoder that has already seen part of the
+			// stream. Replaying the cached GOP would move it backwards in time,
+			// which ffmpeg answers with "Duplicate POC in a sequence" and
+			// "Could not find ref" - the replay cannot recover it, so it waits
+			// for the next keyframe and the player reconnects.
+			continue
+		}
 		at := sub.behindSince.Load()
 		if at == 0 || now.Sub(time.Unix(0, at)) < after {
 			continue
@@ -705,11 +745,15 @@ func (s *source) reseedStalledViewers(after time.Duration) (int, int) {
 		// keyframe while a consumer is behind, and the cache starts at one.
 		sub.behind.Store(false)
 		ok := true
+		keys := 0
 		for lens, st := range s.gops {
 			if !sub.wants(lens) {
 				continue
 			}
 			for _, f := range st.frames {
+				if f.Keyframe {
+					keys++
+				}
 				if !sub.offer(Event{Frame: f, Gen: s.gen}) {
 					ok = false
 					break
@@ -719,9 +763,19 @@ func (s *source) reseedStalledViewers(after time.Duration) (int, int) {
 				break
 			}
 		}
-		if ok {
+		// A cache that holds no keyframe is not a recovery: the ceiling can
+		// reject even the keyframe itself, and a codec switch empties it. Sending
+		// what is there would hand the decoder mid-GOP pictures it cannot use and
+		// then clear the flag, so the viewer would be marked healthy while the
+		// screen stays broken until the next IDR. Leave it waiting instead;
+		// viewers_stalled is where that state is visible.
+		if ok && keys > 0 {
 			sub.behindSince.Store(0)
 			reseeded++
+			continue
+		}
+		if ok {
+			sub.behind.Store(true)
 			continue
 		}
 		doomed = append(doomed, sub)
@@ -771,6 +825,15 @@ func (s *source) dispatch(f media.Frame) {
 	// generation, which is what "first frame latency" means for an upstream.
 	if start := s.genStart.Load(); start > 0 && s.firstMS.Load() == 0 {
 		if s.firstMS.CompareAndSwap(0, (now-start)/int64(time.Millisecond)) {
+			// The whole outage chain, not just this hop: six failed reconnects
+			// still belong to one incident, and the operator needs the length of
+			// the incident (KJ-R07-003).
+			if from := s.outageFrom.Load(); from > 0 {
+				outage := (now - from) / int64(time.Millisecond)
+				s.outageMS.Store(outage)
+				s.outageFrom.Store(0)
+			}
+			s.lastReal.Store(now)
 			// One line per reconnect, with the numbers that matter and nothing
 			// to infer: how long the stream was gone, how long the new session
 			// took to produce its first frame.
@@ -783,10 +846,13 @@ func (s *source) dispatch(f media.Frame) {
 				}
 				s.hub.opt.Logger.Info("media recovered",
 					"camera", s.id, "gen", s.gen,
-					"down_ms", down, "first_frame_ms", (now-start)/int64(time.Millisecond),
+					"down_ms", down, "outage_ms", s.outageMS.Load(),
+					"first_frame_ms", (now-start)/int64(time.Millisecond),
 					"first_key_ms", key)
 			}
 		}
+	} else {
+		s.lastReal.Store(now)
 	}
 
 	lensID := f.Lens
@@ -862,6 +928,14 @@ type Subscriber struct {
 	// behind is set when a frame was dropped mid-GOP: until the next keyframe
 	// the consumer can only be given garbage.
 	behind atomic.Bool
+	// noReseed opts this consumer out of the cached-GOP replay. It is set for
+	// consumers that feed a running decoder: ffmpeg cannot rewind, so a replay
+	// makes it report "Duplicate POC in a sequence" and "Could not find ref"
+	// instead of recovering (measured on a 10 s open GOP). Those consumers wait
+	// for the next keyframe instead, and the player reconnects. The zero value
+	// keeps the replay, which is what a browser that restarts its own decoder
+	// wants.
+	noReseed bool
 	// behindSince is when behind was set (unix nanos, 0 when not behind). It
 	// is what lets the pump notice a consumer that will never be given a
 	// keyframe again instead of waiting for one forever.
