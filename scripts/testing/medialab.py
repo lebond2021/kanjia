@@ -36,6 +36,19 @@ NVR = "kj-nvr"
 MEDIAMTX = "bluenviron/mediamtx:1.11.3"
 LAB_USER = "admin"
 
+# Hard quotas from AGENTS.md section 六: one lab at a time, at most 4 cores and
+# 6 GiB for the whole project. The sum of the containers below is 4.0 cores and
+# 4.25 GiB with two publishers, so a runaway encoder cannot take the host down
+# and a forgotten container cannot quietly eat a core. --log-opt caps the log
+# size too: a publisher that spams warnings must not fill the disk.
+QUOTA = {
+    "rtsp": ["--cpus", "0.5", "--memory", "256m", "--pids-limit", "128"],
+    "pub": ["--cpus", "0.75", "--memory", "512m", "--pids-limit", "128"],
+    "nvr": ["--cpus", "2", "--memory", "3g", "--pids-limit", "1024"],
+    "probe": ["--cpus", "1", "--memory", "512m", "--pids-limit", "128"],
+}
+LOGROTATE = ["--log-opt", "max-size=10m", "--log-opt", "max-file=3"]
+
 
 def run(args, timeout=120, check=True, input_text=None):
     p = subprocess.run(args, capture_output=True, text=True, timeout=timeout, input=input_text)
@@ -71,22 +84,29 @@ def ensure_rtsp():
             return
         rm(RTSP)
     docker("run", "-d", "--name", RTSP, "--network", NET, "--restart", "unless-stopped",
+           *QUOTA["rtsp"], *LOGROTATE,
            "-p", "18554:8554", MEDIAMTX)
     time.sleep(2)
 
 
-def publish(image, idx, size, fps):
+def publish(image, idx, size, fps, open_gop=False):
     """Start one publisher. h264 and hevc alternate so a codec bug cannot hide."""
     name = "kj-pub%d" % idx
     rm(name)
     path = "cam%d" % idx
     hevc = idx % 2 == 0
     if hevc:
-        enc = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", "keyint=%d:min-keyint=%d" % (fps * 2, fps * 2)]
+        x265 = "keyint=%d:min-keyint=%d" % (fps * 2, fps * 2)
+        if open_gop:
+            # A CRA start is what a real HEVC camera produces: the leading
+            # pictures after it reference frames a late joiner never saw.
+            x265 += ":open-gop=1"
+        enc = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", x265]
     else:
         enc = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-g", str(fps * 2)]
-    docker("run", "-d", "--name", name, "--network", NET, "--entrypoint", "ffmpeg", image,
-           "-hide_banner", "-loglevel", "warning", "-re",
+    docker("run", "-d", "--name", name, "--network", NET, "--entrypoint", "ffmpeg",
+           *QUOTA["pub"], *LOGROTATE, image,
+           "-hide_banner", "-loglevel", "warning", "-re", "-threads", "2",
            "-f", "lavfi", "-i", "testsrc2=size=%s:rate=%d" % (size, fps),
            *enc, "-pix_fmt", "yuv420p", "-f", "rtsp", "rtsp://%s:8554/%s" % (RTSP, path))
     return {"name": name, "path": path, "codec": "hevc" if hevc else "h264", "size": size, "fps": fps}
@@ -158,11 +178,12 @@ def cmd_up(a):
     # inside runs/ is ever cleared.
     if not a.keep_data and os.path.commonpath([data, os.path.abspath("runs")]) == os.path.abspath("runs"):
         shutil.rmtree(data, ignore_errors=True)
-    pubs = [publish(a.image, i + 1, a.size, a.fps) for i in range(a.streams)]
+    pubs = [publish(a.image, i + 1, a.size, a.fps, a.open_gop) for i in range(a.streams)]
     rm(NVR)
     os.makedirs(data, exist_ok=True)
     password = "Lab-" + secrets.token_urlsafe(9)
     docker("run", "-d", "--name", NVR, "--network", NET, "-p", "%d:8600" % a.port,
+           *QUOTA["nvr"], *LOGROTATE,
            "-v", "%s:/data" % data, "-e", "KANJIA_INITIAL_PASSWORD=" + password, a.image)
     if not wait_health(a.port):
         raise SystemExit("the NVR did not become healthy; check docker logs " + NVR)
@@ -254,7 +275,8 @@ def first_frame(image, cam, channel="1"):
     """Wall time for a real client to decode one frame through the NVR's RTSP output."""
     url = "rtsp://%s:8654/lens/%s/%s" % (NVR, cam, channel)
     t0 = time.time()
-    p = docker("run", "--rm", "--network", NET, "--entrypoint", "ffmpeg", image,
+    p = docker("run", "--rm", "--network", NET, "--entrypoint", "ffmpeg",
+               *QUOTA["probe"], image,
                "-hide_banner", "-loglevel", "error", "-rtsp_transport", "tcp",
                "-i", url, "-frames:v", "1", "-f", "null", "-", timeout=60, check=False)
     dt = (time.time() - t0) * 1000.0
@@ -295,6 +317,31 @@ def cmd_bench(a):
         print(json.dumps(row), flush=True)
         time.sleep(a.interval)
     write_csv(a.out, rows)
+    # Peaks, not means: a 60 s segment rotation shows up as a CPU spike that an
+    # average hides (Round 04: p50 33-40% vs p95 100%). Coverage is reported so
+    # a 2-sample run cannot be mistaken for a 30-minute observation.
+    peaks = {}
+    if rows:
+        for key in ("cpu_pct", "mem_mib", "pids", "ffmpeg", "dropped", "motion_frames"):
+            vals = [r[key] for r in rows if isinstance(r.get(key), (int, float))]
+            if vals:
+                peaks[key + "_max"] = round(max(vals), 2)
+                peaks[key + "_mean"] = round(sum(vals) / len(vals), 2)
+        ff = [r["first_frame_ms"] for r in rows if isinstance(r.get("first_frame_ms"), (int, float))]
+        if ff:
+            peaks["first_frame_ms_max"] = round(max(ff), 1)
+            peaks["first_frame_ms_mean"] = round(sum(ff) / len(ff), 1)
+    elapsed = max(0.0, a.seconds - (end - time.time()))
+    summary = {
+        "scenario": a.scenario, "streams": len(cams), "planned_s": a.seconds,
+        "elapsed_s": round(elapsed, 1), "samples": len(rows), "interval_s": a.interval,
+        "coverage": round(min(1.0, len(rows) * a.interval / a.seconds), 3) if a.seconds else 0,
+        "quota": {"cpus": "2", "memory": "3g", "pids": "1024"},
+        **peaks,
+    }
+    with open(a.out + ".summary.json", "w", encoding="utf-8") as fh:
+        json.dump(summary, fh, ensure_ascii=False, indent=2)
+    print(json.dumps({"summary": summary}, ensure_ascii=False), flush=True)
     print("wrote %s (%d samples)" % (a.out, len(rows)))
 
 
@@ -369,6 +416,8 @@ def main():
     up.add_argument("--fps", type=int, default=25)
     up.add_argument("--state", default="runs/lab/state.json")
     up.add_argument("--keep-data", action="store_true", help="reuse the existing database instead of starting clean")
+    up.add_argument("--open-gop", action="store_true",
+                    help="publish HEVC with open-gop=1 so keyframes are CRA, like a real camera")
     up.set_defaults(fn=cmd_up)
 
     down = sub.add_parser("down", help="remove the lab containers")

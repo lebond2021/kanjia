@@ -30,7 +30,11 @@ type MediaHealth struct {
 	LastFrameMS  int64  `json:"last_frame_ms"`
 	LastKeyMS    int64  `json:"last_key_ms"`
 	FirstFrameMS int64  `json:"first_frame_ms"`
-	LastError    string `json:"last_error,omitempty"`
+	// FirstKeyMS is how long the current session took to deliver its first
+	// keyframe. Frames arriving without one means the link is back but the
+	// picture is not: recording and viewers still wait. -1 when not yet seen.
+	FirstKeyMS int64  `json:"first_key_ms"`
+	LastError  string `json:"last_error,omitempty"`
 
 	// RecordSubs is 1 while the recording/AI consumer is attached; Viewers is
 	// the number of display consumers. They are reported apart because only a
@@ -104,6 +108,7 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 				frames: st.Frames, resets: st.Resets, reconnects: st.Reconnects, drops: st.Drops,
 				lastFrameMS: st.LastFrameMS, lastKeyMS: st.LastKeyMS,
 				firstFrameMS: st.FirstFrameMS, lastError: st.LastError,
+				firstKeyMS: st.FirstKeyMS,
 				recordSubs: st.RecordSubs, viewers: st.Viewers,
 				viewersStalled: st.ViewersStalled, viewerWaitMS: st.ViewerWaitMS,
 				downMS: st.DownMS,
@@ -138,6 +143,7 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 			h.LastFrameMS = hs.lastFrameMS
 			h.LastKeyMS = hs.lastKeyMS
 			h.FirstFrameMS = hs.firstFrameMS
+			h.FirstKeyMS = hs.firstKeyMS
 			h.LastError = hs.lastError
 			h.RecordSubs = hs.recordSubs
 			h.Viewers = hs.viewers
@@ -185,6 +191,7 @@ type mediaHubStats struct {
 	lastFrameMS  int64
 	lastKeyMS    int64
 	firstFrameMS int64
+	firstKeyMS   int64
 	lastError    string
 
 	recordSubs     int

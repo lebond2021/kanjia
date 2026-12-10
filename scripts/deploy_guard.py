@@ -56,6 +56,15 @@ try:
         out["storage_identity"] = {"root": row[0], "source": row[1], "fstype": row[2]} if row else None
     if "segments" in tables:
         out["last_segment_end_ms"] = c.execute("SELECT MAX(end_ms) FROM segments").fetchone()[0] or 0
+        # Per lens, not just the site maximum: one lens can stop while the newest
+        # row on the box still belongs to a healthy neighbour.
+        out["lens_last_end_ms"] = {
+            r[0]: r[1] for r in c.execute(
+                "SELECT lens_id, MAX(end_ms) FROM segments GROUP BY lens_id")}
+    if "lenses" in tables:
+        out["should_record"] = [
+            {"lens": r[0], "camera": r[1], "record": r[2], "enabled": r[3]}
+            for r in c.execute("SELECT id, camera_id, record, enabled FROM lenses")]
 except Exception as exc:  # a probe must never mask the real state
     out["error"] = "%s: %s" % (type(exc).__name__, exc)
 print(json.dumps(out))
@@ -125,6 +134,8 @@ def main() -> int:
     ap.add_argument("--config", default="/vol5/1000/kanjia/config.yaml")
     ap.add_argument("--container", default=CONTAINER)
     ap.add_argument("--expect-version", default="", help="post: the version string the binary must report")
+    ap.add_argument("--expect-binary-sha", default="",
+                    help="post: sha256 of the binary that must be running (the release asset)")
     ap.add_argument("--baseline", default="/tmp/kanjia-deploy-baseline.json")
     ap.add_argument("--backup", action="store_true", help="pre: take a VACUUM INTO backup")
     args = ap.parse_args()
@@ -148,6 +159,11 @@ def main() -> int:
         prev_tag = tag.strip() or "latest"
         code, img = g.docker("inspect -f '{{.Image}}' --type container %s 2>/dev/null" % args.container)
         g.check("previous image id", img.startswith("sha256:"), "%s (%s)" % (prev_tag, img[:19]))
+        if img.startswith("sha256:"):
+            # A rollback plan that names an image nobody can start is not a plan.
+            code, present = g.docker("image inspect -f '{{.Id}}' %s 2>/dev/null | head -1" % img)
+            g.check("rollback image present", present.strip().startswith("sha256:"),
+                    present.strip()[:19] or "missing")
 
         probe = g.json_probe(db)
         g.check("database exists", bool(probe.get("exists")), db)
@@ -180,9 +196,15 @@ def main() -> int:
             digest = out.split()[0] if out else ""
             g.check("backup", code == 0 and len(digest) == 64, "%s %s" % (digest[:16], path))
 
+        # The image id cannot serve as the identity of a deployment (a save/load
+        # round trip can produce a different config digest for identical layers),
+        # so record the binary that is actually running.
+        code, sha = g.docker("exec %s sha256sum /opt/kanjia/kanjiad" % args.container)
+        prev_sha = sha.split()[0] if sha.split() else ""
+
         baseline = {
             "at": int(time.time()), "data_dir": data_dir, "db": db,
-            "prev_tag": prev_tag, "prev_image": img,
+            "prev_tag": prev_tag, "prev_image": img, "prev_binary_sha": prev_sha,
             "counts": {k: probe.get(k) for k in
                        ("cameras", "lenses", "segments", "events", "persons", "faces", "labels")},
             "storage_identity": ident,
@@ -234,6 +256,25 @@ def main() -> int:
         last = probe.get("last_segment_end_ms") or 0
         age_min = (time.time() * 1000 - last) / 60000 if last else 999
         g.check("recording is advancing", age_min < 15, "last segment %.1f min ago" % age_min)
+
+        # The site-wide maximum hides a single silent lens; check every lens that
+        # is configured to record.
+        per_lens = probe.get("lens_last_end_ms") or {}
+        now_ms = time.time() * 1000
+        for lens in probe.get("should_record") or []:
+            if not lens.get("record") or not lens.get("enabled"):
+                continue
+            end = per_lens.get(lens["lens"]) or 0
+            gap_min = (now_ms - end) / 60000 if end else 999
+            g.check("lens %s is recording" % lens["lens"], gap_min < 15,
+                    "last segment %.1f min ago" % gap_min)
+
+        if args.expect_binary_sha:
+            code, sha = g.docker("exec %s sha256sum /opt/kanjia/kanjiad" % args.container)
+            got = sha.split()[0] if sha.split() else ""
+            g.check("running binary matches the release asset",
+                    got.lower() == args.expect_binary_sha.lower(),
+                    got[:16] or "(no output)")
 
         code, errs = g.docker("logs --since 10m %s 2>&1 | grep -c 'level=ERROR' || true" % args.container)
         g.check("no new ERROR lines", (errs.strip() or "0") == "0", "count=%s" % (errs.strip() or "0"),

@@ -7,6 +7,7 @@ import (
 	"os"
 	"os/exec"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"kanjia/internal/hub"
@@ -163,8 +164,14 @@ wait:
 		"pipe:1")
 
 	cmd := exec.CommandContext(ctx, r.cfg.FFmpegPath(), args...)
-	r.log.Debug("live: ffmpeg starting", "lens", lens, "audio", haveAudio,
-		"args", strings.Join(args, " "))
+	// One line per session, with the lens: without it a production with six
+	// ffmpeg processes cannot say which camera they belong to, and a duplicate
+	// viewer is indistinguishable from a leak.
+	started := time.Now()
+	var sent atomic.Int64
+	r.log.Info("live: session start", "lens", lens, "src", srcCodec,
+		"transcode", wantH264 && srcCodec != "h264", "audio", haveAudio,
+		"height", opt.Height, "low_band", lowBand)
 	var feed *audioFeed
 	if haveAudio {
 		feed, err = newAudioFeed(uint32(time.Now().UnixNano()), r.log, lens)
@@ -206,6 +213,11 @@ wait:
 		if msg != "" || werr != nil {
 			r.log.Warn("live: ffmpeg output", "lens", lens, "reason", endReason, "err", werr, "msg", msg)
 		}
+		// The end line is what makes "six processes" auditable: a session that
+		// ends after 40 minutes with 300 MB is a viewer, one that ends in a
+		// second with 0 bytes is a retry.
+		r.log.Info("live: session end", "lens", lens, "reason", endReason,
+			"dur_ms", time.Since(started).Milliseconds(), "bytes", sent.Load())
 	}()
 	if feed != nil {
 		_ = feed.r.Close() // ffmpeg holds the duplicate
@@ -218,7 +230,7 @@ wait:
 	copyDone := make(chan struct{})
 	go func() {
 		defer close(copyDone)
-		_, _ = io.Copy(w, stdout)
+		_, _ = io.Copy(&countWriter{w: w, n: &sent}, stdout)
 		cancel() // client gone or ffmpeg finished
 	}()
 
@@ -236,7 +248,17 @@ wait:
 	if _, err := sink.write(first.Data); err != nil {
 		return err
 	}
+	// The buffered frames are the ones right after the join point, which is
+	// exactly where the leading pictures live, so they need the same filter as
+	// the live loop below.
+	raslPending := media.IsOpenGOPStart(first.Codec, first.Data)
 	for _, f := range pending {
+		if raslPending {
+			if media.IsRASL(f.Codec, f.Data) {
+				continue
+			}
+			raslPending = false
+		}
 		if _, err := sink.write(f.Data); err != nil {
 			return err
 		}
@@ -245,6 +267,9 @@ wait:
 	// Feed frames until the viewer leaves.
 	skipping := false
 	skipped := 0
+	// raslPending carries over from the buffered frames above: if the join
+	// point was an open-GOP start, the leading pictures are still being
+	// dropped until the first one that only references this GOP.
 	defer func() {
 		if skipped > 0 {
 			r.log.Info("live: skipped frames to catch up", "lens", lens, "frames", skipped)
@@ -277,6 +302,13 @@ wait:
 			if len(ev.Frame.Data) == 0 {
 				continue
 			}
+			if raslPending {
+				if media.IsRASL(ev.Frame.Codec, ev.Frame.Data) {
+					skipped++
+					continue
+				}
+				raslPending = false
+			}
 			if skipping {
 				// Dropping single frames would leave dangling references, so
 				// wait for an IDR before joining again.
@@ -284,6 +316,7 @@ wait:
 					continue
 				}
 				skipping = false
+				raslPending = media.IsOpenGOPStart(ev.Frame.Codec, ev.Frame.Data)
 			}
 			if sink.try(ev.Frame.Data) {
 				continue
@@ -399,6 +432,21 @@ func (w *liveErrTail) Write(p []byte) (int, error) {
 
 // String returns what ffmpeg said so far, for the log line on exit.
 func (w *liveErrTail) String() string { return string(w.buf) }
+
+// countWriter counts the bytes handed to the viewer so the session-end line can
+// tell "watched for half an hour" from "connected and immediately retried".
+type countWriter struct {
+	w io.Writer
+	n *atomic.Int64
+}
+
+func (c *countWriter) Write(p []byte) (int, error) {
+	n, err := c.w.Write(p)
+	if n > 0 {
+		c.n.Add(int64(n))
+	}
+	return n, err
+}
 
 // LiveStats reports how many viewers each lens currently has.
 func (r *Runtime) LiveViewers() map[string]int {

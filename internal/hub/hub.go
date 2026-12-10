@@ -52,7 +52,13 @@ type Options struct {
 	// recorder waits forever: frames keep arriving, the stall watchdog sees a
 	// healthy stream, and no segment is written. Zero means 30 s.
 	KeyframeAfter time.Duration
-	Backoff       []time.Duration
+	// ViewerReseedAfter bounds how long a *viewer* that fell behind waits for a
+	// keyframe. A viewer must not restart the camera, but it must not stay black
+	// forever either: after this long the hub replays the cached GOP into that
+	// viewer's queue, which is exactly what a reconnecting player would get.
+	// Zero means 2 s; a negative value disables the reseed.
+	ViewerReseedAfter time.Duration
+	Backoff           []time.Duration
 	// BackoffCap bounds the wait once the table above is exhausted. Without
 	// it a camera that is simply unreachable (another network, powered off
 	// for good) is dialled every 30 seconds forever.
@@ -100,6 +106,9 @@ func (o *Options) apply() {
 	}
 	if o.KeyframeAfter <= 0 {
 		o.KeyframeAfter = 30 * time.Second
+	}
+	if o.ViewerReseedAfter == 0 {
+		o.ViewerReseedAfter = 2 * time.Second
 	}
 	if len(o.Backoff) == 0 {
 		o.Backoff = []time.Duration{
@@ -164,11 +173,15 @@ type source struct {
 	lastKey  atomic.Int64 // unix nanos of the last keyframe dispatched
 	genStart atomic.Int64 // unix nanos when the current upstream session opened
 	firstMS  atomic.Int64 // milliseconds from genStart to the first frame
-	codec    atomic.Value // string: the codec of the frames actually arriving
-	frames   atomic.Int64
-	drops    atomic.Int64
-	resets   atomic.Int64
-	reconns  atomic.Int64
+	// firstKeyMS is the same measurement for the first *keyframe*: a stream can
+	// deliver frames while nothing is decodable, and only a keyframe lets a
+	// consumer (or a segment) start.
+	firstKeyMS atomic.Int64
+	codec      atomic.Value // string: the codec of the frames actually arriving
+	frames     atomic.Int64
+	drops      atomic.Int64
+	resets     atomic.Int64
+	reconns    atomic.Int64
 }
 
 // Register makes a camera known. Registering the same id twice replaces the
@@ -324,6 +337,10 @@ type Stats struct {
 	LastKeyMS    int64 `json:"last_key_ms"`
 	GenStartMS   int64 `json:"gen_start_ms"`
 	FirstFrameMS int64 `json:"first_frame_ms"`
+	// FirstKeyMS is how long this generation took to produce a decodable
+	// keyframe; -1 means none yet. A stream can deliver frames and still be
+	// unusable, so this is the number that answers "is the picture back?".
+	FirstKeyMS int64 `json:"first_key_ms"`
 	// DownMS is the measured outage that preceded this generation: the gap
 	// between the previous session's last frame and this one's first. It is -1
 	// until measured, which is the case for the first generation after start.
@@ -372,6 +389,10 @@ func (h *Hub) Stats() []Stats {
 		st.LastKeyMS = s.lastKey.Load() / int64(time.Millisecond)
 		st.GenStartMS = s.genStart.Load() / int64(time.Millisecond)
 		st.FirstFrameMS = s.firstMS.Load()
+		st.FirstKeyMS = s.firstKeyMS.Load()
+		if st.FirstKeyMS == 0 {
+			st.FirstKeyMS = -1
+		}
 		st.DownMS = s.downMS.Load()
 		if c, ok := s.codec.Load().(string); ok {
 			st.Codec = c
@@ -482,6 +503,7 @@ func (s *source) run(ctx context.Context) {
 			s.lastFrame.Store(time.Now().UnixNano())
 			s.genStart.Store(time.Now().UnixNano())
 			s.firstMS.Store(0)
+			s.firstKeyMS.Store(0)
 			s.broadcastReset(gen)
 
 			err = s.pump(ctx, up)
@@ -583,6 +605,12 @@ func (s *source) pump(ctx context.Context, up Upstream) error {
 				<-done
 				return errors.New("hub: no keyframe after a drop")
 			}
+			// A viewer may not restart the camera, but it must not stay black
+			// either: replay the cached GOP into the ones that fell behind.
+			if n, dropped := s.reseedStalledViewers(s.hub.opt.ViewerReseedAfter); n > 0 || dropped > 0 {
+				s.hub.opt.Logger.Info("viewer recovered from the cached GOP",
+					"camera", s.id, "reseeded", n, "dropped", dropped)
+			}
 		}
 	}
 }
@@ -647,6 +675,66 @@ func (s *source) stalledViewers() (count int, worst time.Duration) {
 	return count, worst
 }
 
+// reseedStalledViewers hands a viewer that dropped a frame the cached GOP
+// instead of a keyframe the camera may not send for hours. It is the local
+// equivalent of what a reconnecting player gets, and it never touches the
+// camera session: a stalled preview must not cost a recording gap.
+//
+// Returns how many viewers were reseeded and how many had to be dropped
+// because the cached GOP does not fit their queue (a partial GOP is worse than
+// a reconnect, which seeds the subscriber from the same cache).
+func (s *source) reseedStalledViewers(after time.Duration) (int, int) {
+	if after <= 0 {
+		return 0, 0
+	}
+	now := time.Now()
+	var doomed []*Subscriber
+	reseeded := 0
+
+	s.mu.Lock()
+	for sub := range s.subs {
+		if sub.kind != KindViewer {
+			continue
+		}
+		at := sub.behindSince.Load()
+		if at == 0 || now.Sub(time.Unix(0, at)) < after {
+			continue
+		}
+		sub.drain()
+		// Clear the flag before replaying: offer() drops everything but a
+		// keyframe while a consumer is behind, and the cache starts at one.
+		sub.behind.Store(false)
+		ok := true
+		for lens, st := range s.gops {
+			if !sub.wants(lens) {
+				continue
+			}
+			for _, f := range st.frames {
+				if !sub.offer(Event{Frame: f, Gen: s.gen}) {
+					ok = false
+					break
+				}
+			}
+			if !ok {
+				break
+			}
+		}
+		if ok {
+			sub.behindSince.Store(0)
+			reseeded++
+			continue
+		}
+		doomed = append(doomed, sub)
+	}
+	s.mu.Unlock()
+
+	// Close outside the lock: closeWith takes it again to unlink the subscriber.
+	for _, sub := range doomed {
+		sub.Close()
+	}
+	return reseeded, len(doomed)
+}
+
 func (s *source) broadcastReset(gen uint64) {
 	s.mu.Lock()
 	subs := make([]*Subscriber, 0, len(s.subs))
@@ -665,6 +753,16 @@ func (s *source) dispatch(f media.Frame) {
 	s.lastFrame.Store(now)
 	if f.Keyframe {
 		s.lastKey.Store(now)
+		if start := s.genStart.Load(); start > 0 {
+			ms := (now - start) / int64(time.Millisecond)
+			if s.firstKeyMS.CompareAndSwap(0, ms) && s.firstMS.Load() > 0 {
+				// Frames were arriving but nothing was decodable until now: that
+				// gap is the difference between "the link is back" and "the
+				// picture is back", so it gets its own line.
+				s.hub.opt.Logger.Info("media keyframe",
+					"camera", s.id, "gen", s.gen, "first_key_ms", ms)
+			}
+		}
 	}
 	if c := f.Codec.String(); c != "" {
 		s.codec.Store(c)
@@ -679,9 +777,14 @@ func (s *source) dispatch(f media.Frame) {
 			if prev := s.prevLast.Load(); prev > 0 {
 				down := (start - prev) / int64(time.Millisecond)
 				s.downMS.Store(down)
+				key := s.firstKeyMS.Load()
+				if key == 0 {
+					key = -1 // no keyframe yet; the "media keyframe" line follows
+				}
 				s.hub.opt.Logger.Info("media recovered",
 					"camera", s.id, "gen", s.gen,
-					"down_ms", down, "first_frame_ms", (now-start)/int64(time.Millisecond))
+					"down_ms", down, "first_frame_ms", (now-start)/int64(time.Millisecond),
+					"first_key_ms", key)
 			}
 		}
 	}

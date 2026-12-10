@@ -19,6 +19,8 @@ const (
 	h265BLAWLP  = 16
 	h265BLAWRad = 17
 	h265BLANLp  = 18
+	h265RASL    = 8
+	h265RADL    = 9
 )
 
 // IterateNAL walks every Annex-B NAL unit in data. The slice handed to fn
@@ -116,6 +118,52 @@ func Sniff(data []byte) Codec {
 		return CodecH264
 	}
 	return CodecUnknown
+}
+
+// IsOpenGOPStart reports whether the access unit is a HEVC random access point
+// that is not an IDR (CRA or BLA). A decoder may start here, but the leading
+// pictures that follow reference frames before this point, so whoever joins the
+// stream at such a frame has to drop those pictures or the decoder reports
+// "Could not find ref with POC" and paints garbage until the next IDR.
+func IsOpenGOPStart(codec Codec, data []byte) bool {
+	if codec != CodecH265 {
+		return false
+	}
+	open := false
+	IterateNAL(data, func(nal []byte) bool {
+		if len(nal) == 0 {
+			return true
+		}
+		switch NALType(codec, nal[0]) {
+		case h265CRA, h265BLAWLP, h265BLAWRad, h265BLANLp:
+			open = true
+			return false
+		}
+		return true
+	})
+	return open
+}
+
+// IsRASL reports whether the access unit is a leading picture that references
+// frames decoded before the random access point it follows (HEVC NAL types 8
+// and 9). Such a picture is legal to drop when decoding starts at that point.
+func IsRASL(codec Codec, data []byte) bool {
+	if codec != CodecH265 {
+		return false
+	}
+	rasl := false
+	IterateNAL(data, func(nal []byte) bool {
+		if len(nal) == 0 {
+			return true
+		}
+		switch NALType(codec, nal[0]) {
+		case h265RASL, h265RADL:
+			rasl = true
+			return false
+		}
+		return true
+	})
+	return rasl
 }
 
 // Classify reports whether the access unit contains a keyframe and whether it
