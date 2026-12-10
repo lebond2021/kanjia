@@ -195,8 +195,9 @@ PASS no new ERROR lines     count=0
 | 单次媒体实验 | ≤30 分钟 | 单次最长 12 分钟 |
 | 临时 worktree | ≤1 | 0 |
 
-- 峰值采样：`medialab.py bench` 现在输出 `summary.json`（覆盖度、CPU/内存/进程/FFmpeg/丢帧/首帧延迟的 max 与 mean），本轮 A/B 用的是 10 分钟窗口、1 路。
-- 清理：删除 `kanjia:r06`、`kanjia:r07`、`kanjia:check-entrypoint` 测试镜像与未压缩 tar；实验室容器/网络 `kj-rtsp`、`kj-pub1/2`、`kj-nvr`、`kj-lab` 已全部删除；保留 `kanjia:v0.36.3`（回滚用）与 `kanjia:v0.36.4`（当前）。
+- 峰值采样：`medialab.py bench` 现在输出 `summary.json`（覆盖度、CPU/内存/进程/FFmpeg/丢帧/首帧延迟的 max 与 mean），本轮 A/B 用的是 10 分钟窗口、1 路。生产侧用 `runs/r07/res_sample.py` 30 秒 × 5 秒采样：CPU 均值 32.43% / 峰值 38.95%（单核口径），内存 387–393 MiB，进程 174。
+- 清理：删除 `kanjia:r06`、`kanjia:r07`、`kanjia:check-entrypoint`、`kanjia:v0.36.2` 测试镜像与未压缩 tar；实验室容器/网络 `kj-rtsp`、`kj-pub1/2`、`kj-nvr`、`kj-lab` 已全部删除；保留 `kanjia:v0.36.3`（回滚用）与 `kanjia:v0.36.4`（当前）。
+- `runs/` 收口：**6.81 GB → 1.36 GB（释放 5.45 GB）**。删的是历轮测试录像（`runs/lab/**/recordings` 1.48 GB、`runs/r04/**/recordings` 3.17 GB，合计 11 个目录 4.65 GB）与已发布版本的镜像 tar/tar.gz（v0.36.0/1/2/3 共 4 个 tar.gz 与 3 个未压缩 tar）。保留的是证据：CSV、JSON、日志、报告、`runs/r07/assets/` 下的当前发布资产（二进制 + v0.36.4 tar.gz）。测试录像本轮累计 0 字节留存，未超 5 GB 预算。
 - 其他项目的容器/镜像/卷一律未动（`fundana-*`、`mediadiscover`、`md-*`、`iso63-seed`）。
 
 ## 11. 遗留风险与下一轮建议
