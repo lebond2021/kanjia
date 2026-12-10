@@ -237,8 +237,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 	r.rec = recorder.NewManager(recorder.Options{
 		Root:   r.cfg.Storage.RecordingsDir,
 		Target: time.Duration(r.cfg.Storage.SegmentSec) * time.Second,
-		Logger: r.log,
-		Audio:  r.cfg.Storage.Audio,
+		// A hard ceiling on one file: the time target is only honoured at a
+		// keyframe, so a camera that never sends an IDR would otherwise write
+		// one file until the disk is full.
+		MaxSegmentBytes: int64(r.cfg.Storage.MaxSegmentMB) << 20,
+		Logger:          r.log,
+		Audio:           r.cfg.Storage.Audio,
 		// Refuse to create a segment on a different filesystem than the one the
 		// previous segments went to. Without this an unmounted volume silently
 		// redirects a day of video onto the host's system disk.
@@ -839,11 +843,17 @@ func (r *Runtime) enforceRetention() {
 	}
 }
 
+// removeSegment deletes the index row first and the file second. The other
+// order leaves a row pointing at a file that is gone whenever the process dies
+// in between - which is exactly the drift measured in a long-running install
+// (thousands of rows, no files) - and a playback that 404s is worse than an
+// invisible file the next reconcile can index again.
 func (r *Runtime) removeSegment(ctx context.Context, seg store.Segment) {
-	if err := os.Remove(seg.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
-		r.log.Warn("segment file removal failed", "path", seg.Path, "err", err)
-	}
 	if _, err := r.st.DeleteSegment(ctx, seg.ID); err != nil && !errors.Is(err, store.ErrNotFound) {
 		r.log.Warn("segment row removal failed", "id", seg.ID, "err", err)
+		return
+	}
+	if err := os.Remove(seg.Path); err != nil && !errors.Is(err, os.ErrNotExist) {
+		r.log.Warn("segment file removal failed", "path", seg.Path, "err", err)
 	}
 }

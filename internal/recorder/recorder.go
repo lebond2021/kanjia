@@ -115,6 +115,12 @@ type Options struct {
 	// valid, and deciding at open time keeps the header simple.
 	Audio bool
 
+	// MaxSegmentBytes is a hard ceiling on one file. Target is only checked at
+	// a keyframe, so a camera that stops emitting IDRs never rotates and one
+	// file grows until the disk is full; when the bytes pass this ceiling the
+	// segment is closed anyway and the next keyframe starts a new one.
+	MaxSegmentBytes int64
+
 	// RootCheck runs before a new segment directory is created. The runtime
 	// uses it to refuse writing when the recordings volume is no longer the
 	// filesystem it was: without it, an unmounted volume turns every segment
@@ -138,6 +144,9 @@ func (o *Options) apply() {
 	}
 	if o.PrerollMax <= 0 {
 		o.PrerollMax = 16 << 20
+	}
+	if o.MaxSegmentBytes <= 0 {
+		o.MaxSegmentBytes = 1 << 30
 	}
 	if o.Logger == nil {
 		o.Logger = slog.Default()
@@ -454,11 +463,11 @@ func (r *Recorder) writeAudio(f media.Frame) error {
 
 // writeFrame is the continuous path: open on a keyframe, rotate on the target.
 func (r *Recorder) writeFrame(f media.Frame) error {
-	if r.seg != nil {
-		if gap := f.PTS - r.lastPTS; gap > r.opt.GapLimit.Microseconds() {
-			r.Close("gap")
-		}
-	}
+	// No gap check here: Write closes a gap before calling writeFrame, and the
+	// held-frame path of motion mode only runs while no segment is open. The
+	// duplicate that used to live here called the public Close, which takes
+	// r.mu again, so if it ever did become reachable it would deadlock the
+	// camera's whole pipeline instead of closing the file.
 	if r.seg == nil {
 		if !f.Keyframe {
 			r.dropped++
@@ -481,6 +490,12 @@ func (r *Recorder) writeFrame(f media.Frame) error {
 	if err := r.seg.add(f); err != nil {
 		r.lastErr = err
 		return err
+	}
+	if r.seg.offset >= r.opt.MaxSegmentBytes {
+		// Target is only checked at a keyframe. A camera that stops sending
+		// IDRs would otherwise keep one file open forever, so the byte ceiling
+		// closes it here; the next keyframe opens the next segment.
+		r.closeLocked("cap")
 	}
 	return nil
 }

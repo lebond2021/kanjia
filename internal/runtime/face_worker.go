@@ -95,6 +95,10 @@ func (r *Runtime) startFaceWorker() {
 	if r.scanKick == nil {
 		r.scanKick = make(chan struct{}, 1)
 	}
+	// Say it once at startup. Without this line "the queue is not moving" and
+	// "nobody started the consumer" look identical in a log-only investigation,
+	// because the status endpoint needs a login.
+	r.log.Info("face scan: worker started", "batch", scanWorkerBatch, "idle_wake", scanIdleWake.String(), "worker", scanWorkerName())
 	r.wg.Add(1)
 	go r.faceWorkerLoop(r.ctx)
 }

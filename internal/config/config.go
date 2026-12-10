@@ -91,10 +91,21 @@ type Xiaomi struct {
 	UserID    int64  `yaml:"user_id"`
 }
 
+// defaultMaxSegmentMB bounds one segment file when the config says nothing.
+// 1 GiB is far above a normal 5-minute segment (a 4 Mbps stream writes ~150 MB)
+// and still small enough that a broken stream cannot eat a disk.
+const defaultMaxSegmentMB = 1024
+
 // Storage controls recording layout and retention.
 type Storage struct {
 	RecordingsDir   string `yaml:"recordings_dir"`
 	SegmentSec      int    `yaml:"segment_sec"`
+	// MaxSegmentMB is a hard ceiling on one segment file. The time target is
+	// cut at the next keyframe, so a stream that never sends an IDR would
+	// otherwise grow a single file until the disk fills. Hitting the ceiling
+	// closes the file and the recorder waits for the next keyframe, which is
+	// recorded as a normal rotation ("cap"). 0 or negative means the default.
+	MaxSegmentMB int `yaml:"max_segment_mb"`
 	// RecordMode is the default recording mode of every lens: "continuous"
 	// writes everything, "motion" keeps only the stretches around movement.
 	// A lens may override it.
@@ -289,6 +300,7 @@ func Default() Config {
 		},
 		Storage: Storage{
 			SegmentSec:      600,
+			MaxSegmentMB:    defaultMaxSegmentMB,
 			RecordMode:      "continuous",
 			RetainDays:      10,
 			EventRetainDays: 30,
@@ -421,6 +433,11 @@ func applyEnv(c *Config) {
 			c.Storage.SegmentSec = n
 		}
 	}
+	if v := os.Getenv("KANJIA_MAX_SEGMENT_MB"); v != "" {
+		if n, err := strconv.Atoi(v); err == nil {
+			c.Storage.MaxSegmentMB = n
+		}
+	}
 	if v := os.Getenv("KANJIA_RETAIN_DAYS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.Storage.RetainDays = n
@@ -503,6 +520,13 @@ func (c *Config) finalize() error {
 	}
 
 	c.Storage.SegmentSec = clampInt(c.Storage.SegmentSec, 60, 3600)
+	// A ceiling of 0 would mean "no ceiling" to the recorder, which is the one
+	// value that lets a stream without keyframes fill the disk. Treat it as
+	// "use the default" so a config written before this field existed is safe.
+	if c.Storage.MaxSegmentMB <= 0 {
+		c.Storage.MaxSegmentMB = defaultMaxSegmentMB
+	}
+	c.Storage.MaxSegmentMB = clampInt(c.Storage.MaxSegmentMB, 64, 16384)
 	if c.Storage.RecordMode == "" {
 		c.Storage.RecordMode = "continuous"
 	}
@@ -618,6 +642,11 @@ func (c Config) Validate() error {
 	}
 
 	checkInt("segment_sec", c.Storage.SegmentSec, 60, 3600)
+	// 0 means "not set": the loader fills in the default, and a hand-written
+	// Config must not be rejected for a field it never heard of.
+	if c.Storage.MaxSegmentMB != 0 {
+		checkInt("max_segment_mb", c.Storage.MaxSegmentMB, 64, 16384)
+	}
 	switch c.Storage.RecordMode {
 	case "continuous", "motion":
 	default:
