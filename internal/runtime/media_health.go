@@ -32,23 +32,39 @@ type MediaHealth struct {
 	FirstFrameMS int64  `json:"first_frame_ms"`
 	LastError    string `json:"last_error,omitempty"`
 
+	// RecordSubs is 1 while the recording/AI consumer is attached; Viewers is
+	// the number of display consumers. They are reported apart because only a
+	// starved record consumer can restart the camera.
+	RecordSubs     int   `json:"record_subs"`
+	Viewers        int   `json:"viewers"`
+	ViewersStalled int   `json:"viewers_stalled"`
+	ViewerWaitMS   int64 `json:"viewer_wait_ms"`
+	// KeyframeAgeMS answers "frames arrive, but is an IDR among them?". A
+	// camera that stops sending IDRs looks healthy on every frame counter and
+	// silently starves any consumer that missed one.
+	KeyframeAgeMS int64 `json:"keyframe_age_ms"`
+	// DownMS is the measured outage before the current session: previous
+	// session's last frame to this one's first. -1 when never measured. It
+	// replaces guessing an interruption from a byte counter.
+	DownMS int64 `json:"down_ms"`
+
 	Lenses []LensHealth `json:"lenses"`
 }
 
 // LensHealth is the recording side of one lens. A camera can be perfectly online
 // and still record nothing, which is what KJ-R04-001 looked like from outside.
 type LensHealth struct {
-	Lens      string `json:"lens"`
-	Recording bool   `json:"recording"`
-	Open      bool   `json:"open"`
-	Bytes     int64  `json:"bytes"`
-	Segments  int64  `json:"segments"`
-	SegErrors int64  `json:"segment_errors"`
-	Dropped   int64  `json:"dropped"`
-	LastEndMS int64  `json:"last_end_ms"`
-	WaitingKey bool  `json:"waiting_keyframe"`
-	Mode      string `json:"mode"`
-	LastError string `json:"last_error,omitempty"`
+	Lens       string `json:"lens"`
+	Recording  bool   `json:"recording"`
+	Open       bool   `json:"open"`
+	Bytes      int64  `json:"bytes"`
+	Segments   int64  `json:"segments"`
+	SegErrors  int64  `json:"segment_errors"`
+	Dropped    int64  `json:"dropped"`
+	LastEndMS  int64  `json:"last_end_ms"`
+	WaitingKey bool   `json:"waiting_keyframe"`
+	Mode       string `json:"mode"`
+	LastError  string `json:"last_error,omitempty"`
 }
 
 // StorageHealth says whether the recordings volume is still the one the previous
@@ -88,6 +104,9 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 				frames: st.Frames, resets: st.Resets, reconnects: st.Reconnects, drops: st.Drops,
 				lastFrameMS: st.LastFrameMS, lastKeyMS: st.LastKeyMS,
 				firstFrameMS: st.FirstFrameMS, lastError: st.LastError,
+				recordSubs: st.RecordSubs, viewers: st.Viewers,
+				viewersStalled: st.ViewersStalled, viewerWaitMS: st.ViewerWaitMS,
+				downMS: st.DownMS,
 			}
 		}
 	}
@@ -120,6 +139,14 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 			h.LastKeyMS = hs.lastKeyMS
 			h.FirstFrameMS = hs.firstFrameMS
 			h.LastError = hs.lastError
+			h.RecordSubs = hs.recordSubs
+			h.Viewers = hs.viewers
+			h.ViewersStalled = hs.viewersStalled
+			h.ViewerWaitMS = hs.viewerWaitMS
+			if hs.lastKeyMS > 0 {
+				h.KeyframeAgeMS = rep.AtMS - hs.lastKeyMS
+			}
+			h.DownMS = hs.downMS
 		}
 
 		lenses, err := r.st.ListLenses(ctx, c.ID)
@@ -159,4 +186,10 @@ type mediaHubStats struct {
 	lastKeyMS    int64
 	firstFrameMS int64
 	lastError    string
+
+	recordSubs     int
+	viewers        int
+	viewersStalled int
+	viewerWaitMS   int64
+	downMS         int64
 }

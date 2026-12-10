@@ -32,15 +32,20 @@
    curl -s http://127.0.0.1:8600/api/health
    df -h <recordings 所在卷>
    ```
-2. 一致性备份（**不要**直接 `cp` 正在写的库）：
+2. 一条命令跑完前置检查（读 `KANJIA_HOST` / `KANJIA_USER` / `KANJIA_SSH_PASS`，逐项打印 PASS/FAIL，失败退出码 1，可 `--backup` 顺带做 `VACUUM INTO`）：
+   ```bash
+   python3 scripts/deploy_guard.py pre --baseline /tmp/kanjia-deploy-baseline.json --backup
+   ```
+   它检查：配置里的 `data_dir`、数据库存在与 `quick_check`、业务表、摄像头/分段数量、`storage_identity` 与当前挂载是否一致、磁盘余量、上一可用镜像 ID。任何一项 FAIL 就不要继续升级。
+3. 一致性备份（**不要**直接 `cp` 正在写的库）：
    ```bash
    python3 -c 'import sqlite3;c=sqlite3.connect("<data_dir>/data/kanjia.db");c.execute("VACUUM INTO ?",("<data_dir>/backups/kanjia-<date>.db",));c.close()'
    sha256sum <data_dir>/backups/kanjia-<date>.db
    cp -a <data_dir>/config.yaml <data_dir>/backups/config-<date>.yaml
    ```
-3. 校验备份并记录业务基线计数（`PRAGMA integrity_check`、`cameras/lenses/events/segments/persons/faces/face_labels`）。升级后要逐项对比，**数量减少必须能解释**（例如保留策略刚好跑过一轮）。
-4. 确认发布镜像已在主机上：`docker images | grep kanjia`；没有就传 tar.gz 后 `docker load -i`。
-5. 确认回滚镜像还在：旧 tag（通常是 `kanjia:latest`）不得删除。
+4. 校验备份并记录业务基线计数（`PRAGMA integrity_check`、`cameras/lenses/events/segments/persons/faces/face_labels`）。升级后要逐项对比，**数量减少必须能解释**（例如保留策略刚好跑过一轮）。
+5. 确认发布镜像已在主机上：`docker images | grep kanjia`；没有就传 tar.gz 后 `docker load -i`。
+6. 确认回滚镜像还在：旧 tag（通常是 `kanjia:latest`）不得删除。
 
 ## 三、升级
 
@@ -54,6 +59,14 @@ docker compose up -d --no-build
 一次计划内重启即可，不要反复重启。升级会中断录像约 10–30 秒（容器重建 + 摄像头重连），旧分段在重启时正常关闭。
 
 ## 四、升级后验收（10–15 分钟）
+
+先用脚本过一遍自动项，再人工看一遍录像：
+
+```bash
+python3 scripts/deploy_guard.py post --expect-version vX.Y.Z --baseline /tmp/kanjia-deploy-baseline.json
+```
+
+它逐项打印：运行版本与 commit、容器状态与重启数、是否出现 `first administrator created`（空库初始化信号）、`data_dir`、模型加载、`quick_check`、业务计数与升级前对比、最新分段距今多少分钟、近 10 分钟 ERROR 行数。**任一 FAIL 视为验收未通过**，按第五节回滚。
 
 只检查 `running` 与 `/api/health` 不算验收。
 

@@ -129,7 +129,7 @@ func (r *Runtime) ensureHLS(lens string, p HLSProfile) (*hlsSession, error) {
 		_ = os.Remove(m)
 	}
 
-	sub, err := r.hub.Subscribe(cam, lens)
+	sub, err := r.hub.SubscribeViewer(cam, lens)
 	if err != nil {
 		return nil, err
 	}

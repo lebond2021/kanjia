@@ -89,6 +89,7 @@ Kanjia 是一个自托管的 NVR：Go + SQLite + FFmpeg + ONNX，前端是无构
 | `scripts/check_secrets.py` | 工作树 / 暂存区 / 历史 / 忽略文件 / 资产 / 镜像 / 敏感文件名 的凭据扫描 |
 | `scripts/soak_summary.py` | 长跑 CSV 汇总，按计划时长判定 COMPLETE / INCOMPLETE |
 | `scripts/source_snapshot.py` | 源码快照清单（逐文件 SHA256），用于证明“测的是哪份代码” |
+| `scripts/deploy_guard.py` | 部署前置检查（数据目录、库完整性、存储身份、磁盘、上一镜像、可选备份）与部署后验收（版本、空库初始化、业务计数、录像是否在推进、ERROR 数），`pre` / `post` 两个子命令 |
 
 ## 九、已知的、不要重复踩的坑
 

@@ -40,7 +40,7 @@ func (r *Runtime) LiveMP4(ctx context.Context, lens string, w io.Writer, opt Liv
 	if !ok {
 		return errors.New("live: lens must look like <camera>#<channel>")
 	}
-	sub, err := r.hub.Subscribe(camID, lens)
+	sub, err := r.hub.SubscribeViewer(camID, lens)
 	if err != nil {
 		return err
 	}

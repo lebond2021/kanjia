@@ -120,12 +120,58 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 					fmt.Fprintf(&b, "kanjia_recorder_open{lens=\"%s\"} 0\n", labelEsc(r.Lens))
 				}
 			}
+			// Waiting for a keyframe is not the same as recording: the file is
+			// open and nothing is being written into it. It is the state that
+			// stayed invisible for 38 minutes.
+			metric("kanjia_recorder_waiting_keyframe", "The recorder is holding frames until a keyframe arrives.", "gauge")
+			for _, r := range rows {
+				if r.WaitingKey {
+					fmt.Fprintf(&b, "kanjia_recorder_waiting_keyframe{lens=\"%s\"} 1\n", labelEsc(r.Lens))
+				} else {
+					fmt.Fprintf(&b, "kanjia_recorder_waiting_keyframe{lens=\"%s\"} 0\n", labelEsc(r.Lens))
+				}
+			}
+			metric("kanjia_recorder_segment_errors_total", "Segments whose flush or close failed.", "counter")
+			for _, r := range rows {
+				fmt.Fprintf(&b, "kanjia_recorder_segment_errors_total{lens=\"%s\"} %d\n", labelEsc(r.Lens), r.SegErrors)
+			}
 			// A viewer that never goes away means a transcode is running for nobody.
 			if v := live.WebRTCViewers(); len(v) > 0 {
 				metric("kanjia_webrtc_viewers", "WebRTC viewers attached, by lens.", "gauge")
 				for _, lens := range sortedKeys(v) {
 					fmt.Fprintf(&b, "kanjia_webrtc_viewers{lens=\"%s\"} %d\n", labelEsc(lens), v[lens])
 				}
+			}
+		}
+
+		// "Online" is a status code from the camera SDK; it says nothing about
+		// whether frames are arriving, whether an IDR is among them, or whether
+		// anyone is consuming them. These metrics answer those questions so a
+		// silent stall is visible without a login.
+		if rep := live.MediaHealth(ctx); len(rep.Cameras) > 0 {
+			metric("kanjia_hub_keyframe_age_seconds", "Seconds since the last keyframe of a camera session.", "gauge")
+			for _, c := range rep.Cameras {
+				if c.LastKeyMS == 0 {
+					continue
+				}
+				fmt.Fprintf(&b, "kanjia_hub_keyframe_age_seconds{camera=\"%s\"} %s\n",
+					labelEsc(c.ID), val(float64(c.KeyframeAgeMS)/1000))
+			}
+			metric("kanjia_hub_record_consumers", "Recording/AI consumers attached to a camera (1 = attended).", "gauge")
+			for _, c := range rep.Cameras {
+				fmt.Fprintf(&b, "kanjia_hub_record_consumers{camera=\"%s\"} %d\n", labelEsc(c.ID), c.RecordSubs)
+			}
+			metric("kanjia_hub_viewers", "Display consumers attached to a camera.", "gauge")
+			for _, c := range rep.Cameras {
+				fmt.Fprintf(&b, "kanjia_hub_viewers{camera=\"%s\"} %d\n", labelEsc(c.ID), c.Viewers)
+			}
+			metric("kanjia_hub_viewers_stalled", "Viewers waiting for a keyframe. They never restart the camera.", "gauge")
+			for _, c := range rep.Cameras {
+				fmt.Fprintf(&b, "kanjia_hub_viewers_stalled{camera=\"%s\"} %d\n", labelEsc(c.ID), c.ViewersStalled)
+			}
+			metric("kanjia_hub_down_ms", "Measured outage before the current session, in milliseconds (-1 = not measured).", "gauge")
+			for _, c := range rep.Cameras {
+				fmt.Fprintf(&b, "kanjia_hub_down_ms{camera=\"%s\"} %d\n", labelEsc(c.ID), c.DownMS)
 			}
 		}
 	}

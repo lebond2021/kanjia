@@ -410,6 +410,7 @@ def main() -> int:
 
     allow = load_allow()
     findings: list[str] = []
+    skipped: list[str] = []
     scanned = 0
     scope: list[str] = []
     try:
@@ -438,9 +439,13 @@ def main() -> int:
             scope.append("sensitive names")
         if args.docker:
             f, n = scan_docker(allow, args.strict)
-            findings.extend(f)
+            # A missing docker CLI is a SKIP, not a finding: the gate rule is
+            # "a tool that is not there is never a PASS" — and it is not a FAIL
+            # either, because nothing was scanned and nothing was found.
+            skipped.extend(x for x in f if x.startswith("docker: unavailable"))
+            findings.extend(x for x in f if not x.startswith("docker: unavailable"))
             scanned += n
-            scope.append("docker images")
+            scope.append("docker images" if n else "docker images skipped")
         if args.hook:
             f, n = check_hook()
             findings.extend(f)
@@ -455,6 +460,8 @@ def main() -> int:
         return 2
 
     label = " + ".join(scope)
+    for s in skipped:
+        print(f"check_secrets: SKIP {s}")
     if findings:
         print(f"check_secrets: {len(findings)} finding(s) in {label}")
         for f in findings:

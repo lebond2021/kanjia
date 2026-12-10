@@ -156,14 +156,19 @@ type source struct {
 	lastErr error
 
 	lastFrame atomic.Int64 // unix nanos of the last dispatched frame
-	lastKey   atomic.Int64 // unix nanos of the last keyframe dispatched
-	genStart  atomic.Int64 // unix nanos when the current upstream session opened
-	firstMS   atomic.Int64 // milliseconds from genStart to the first frame
-	codec     atomic.Value // string: the codec of the frames actually arriving
-	frames    atomic.Int64
-	drops     atomic.Int64
-	resets    atomic.Int64
-	reconns   atomic.Int64
+	// prevLast is the last frame of the generation before the current one, and
+	// downMS is the measured gap between it and this generation's first frame.
+	// Reported once per generation; -1 means "not measured yet".
+	prevLast atomic.Int64
+	downMS   atomic.Int64
+	lastKey  atomic.Int64 // unix nanos of the last keyframe dispatched
+	genStart atomic.Int64 // unix nanos when the current upstream session opened
+	firstMS  atomic.Int64 // milliseconds from genStart to the first frame
+	codec    atomic.Value // string: the codec of the frames actually arriving
+	frames   atomic.Int64
+	drops    atomic.Int64
+	resets   atomic.Int64
+	reconns  atomic.Int64
 }
 
 // Register makes a camera known. Registering the same id twice replaces the
@@ -208,11 +213,46 @@ func (h *Hub) IDs() []string {
 	return out
 }
 
-// Subscribe attaches a consumer, starting the upstream if this is the first
-// one. Pass lens ids to receive only those lenses; nil receives every lens of
-// the camera. The cached GOP of each selected lens is replayed first, so the
-// consumer sees a keyframe immediately instead of waiting for the next IDR.
+// Kind says what a subscriber feeds, which decides who may restart the camera.
+//
+// A viewer is a display consumer: it is created per HTTP request, dies with it,
+// and can always be recreated. A stall there is that viewer's problem, not the
+// camera's. A record consumer is the recording and inference path: if it is
+// starved, the camera is effectively not recording, and only a new upstream
+// session can produce the keyframe it needs.
+type Kind string
+
+const (
+	// KindRecord is the recording/AI path. Its starvation may restart the
+	// upstream session.
+	KindRecord Kind = "record"
+	// KindViewer is live/HLS/RTSP/WHEP playback. Its starvation must never
+	// restart the upstream: a slow phone watching the yard would otherwise
+	// punch a hole in every recording of that camera.
+	KindViewer Kind = "viewer"
+)
+
+// Subscribe attaches a recorder-grade consumer, starting the upstream if this
+// is the first one. Pass lens ids to receive only those lenses; nil receives
+// every lens of the camera. The cached GOP of each selected lens is replayed
+// first, so the consumer sees a keyframe immediately instead of waiting for the
+// next IDR.
+//
+// This is the default because the recording path must not silently lose the
+// keyframe watchdog if a call site forgets to declare itself. Display consumers
+// call SubscribeViewer instead.
 func (h *Hub) Subscribe(id string, lenses ...string) (*Subscriber, error) {
+	return h.subscribe(KindRecord, id, lenses...)
+}
+
+// SubscribeViewer attaches a display consumer. The difference is behavioural,
+// not cosmetic: a viewer that falls behind may wait for a keyframe forever
+// without the hub restarting the upstream session on its behalf.
+func (h *Hub) SubscribeViewer(id string, lenses ...string) (*Subscriber, error) {
+	return h.subscribe(KindViewer, id, lenses...)
+}
+
+func (h *Hub) subscribe(kind Kind, id string, lenses ...string) (*Subscriber, error) {
 	h.mu.Lock()
 	s, ok := h.sources[id]
 	h.mu.Unlock()
@@ -224,6 +264,7 @@ func (h *Hub) Subscribe(id string, lenses ...string) (*Subscriber, error) {
 		src:   s,
 		ch:    make(chan Event, h.opt.QueueSize),
 		done:  make(chan struct{}),
+		kind:  kind,
 		allow: make(map[string]bool, len(lenses)),
 	}
 	for _, l := range lenses {
@@ -266,13 +307,29 @@ type Stats struct {
 	Reconnects int64    `json:"reconnects"`
 	LastError  string   `json:"last_error,omitempty"`
 
+	// RecordSubs + Viewers split Subs by what the consumer feeds. Only a
+	// record consumer may trigger an upstream reconnect, so the two numbers
+	// answer different questions: "is recording attended?" and "is someone
+	// watching right now?".
+	RecordSubs int `json:"record_subs"`
+	Viewers    int `json:"viewers"`
+	// ViewersStalled counts viewers waiting for a keyframe they never get, and
+	// ViewerWaitMS is how long the worst one has waited. Neither affects the
+	// session; they exist so a frozen preview is not diagnosed as a camera bug.
+	ViewersStalled int   `json:"viewers_stalled"`
+	ViewerWaitMS   int64 `json:"viewer_wait_ms"`
+
 	// Timestamps are wall clock milliseconds; FirstFrameMS is a duration.
-	LastFrameMS  int64  `json:"last_frame_ms"`
-	LastKeyMS    int64  `json:"last_key_ms"`
-	GenStartMS   int64  `json:"gen_start_ms"`
-	FirstFrameMS int64  `json:"first_frame_ms"`
-	Stalled      bool   `json:"stalled"`
-	Codec        string `json:"codec,omitempty"`
+	LastFrameMS  int64 `json:"last_frame_ms"`
+	LastKeyMS    int64 `json:"last_key_ms"`
+	GenStartMS   int64 `json:"gen_start_ms"`
+	FirstFrameMS int64 `json:"first_frame_ms"`
+	// DownMS is the measured outage that preceded this generation: the gap
+	// between the previous session's last frame and this one's first. It is -1
+	// until measured, which is the case for the first generation after start.
+	DownMS  int64  `json:"down_ms"`
+	Stalled bool   `json:"stalled"`
+	Codec   string `json:"codec,omitempty"`
 }
 
 // Stats reports every registered camera.
@@ -288,6 +345,14 @@ func (h *Hub) Stats() []Stats {
 	for _, s := range srcs {
 		s.mu.Lock()
 		st := Stats{ID: s.id, Running: s.running, Subs: len(s.subs), Generation: s.gen}
+		recordSubs := 0
+		for sub := range s.subs {
+			if sub.kind == KindRecord {
+				recordSubs++
+			}
+		}
+		st.RecordSubs = recordSubs
+		st.Viewers = len(s.subs) - recordSubs
 		for lens, g := range s.gops {
 			st.Lenses = append(st.Lenses, lens)
 			st.GOPBytes += g.bytes
@@ -296,6 +361,9 @@ func (h *Hub) Stats() []Stats {
 			st.LastError = s.lastErr.Error()
 		}
 		s.mu.Unlock()
+		var wait time.Duration
+		st.ViewersStalled, wait = s.stalledViewers()
+		st.ViewerWaitMS = int64(wait / time.Millisecond)
 		st.Frames = s.frames.Load()
 		st.Drops = s.drops.Load()
 		st.Resets = s.resets.Load()
@@ -304,6 +372,7 @@ func (h *Hub) Stats() []Stats {
 		st.LastKeyMS = s.lastKey.Load() / int64(time.Millisecond)
 		st.GenStartMS = s.genStart.Load() / int64(time.Millisecond)
 		st.FirstFrameMS = s.firstMS.Load()
+		st.DownMS = s.downMS.Load()
 		if c, ok := s.codec.Load().(string); ok {
 			st.Codec = c
 		}
@@ -402,6 +471,14 @@ func (s *source) run(ctx context.Context) {
 			s.gops = make(map[string]*gopState)
 			s.mu.Unlock()
 			s.resets.Add(1)
+			// Remember when the previous generation last delivered a frame
+			// before overwriting it: the difference to the next first frame is
+			// the real outage, measured on the monotonic side by Go's clock and
+			// not inferred from a byte counter.
+			if last := s.lastFrame.Load(); last > 0 {
+				s.prevLast.Store(last)
+			}
+			s.downMS.Store(-1)
 			s.lastFrame.Store(time.Now().UnixNano())
 			s.genStart.Store(time.Now().UnixNano())
 			s.firstMS.Store(0)
@@ -510,10 +587,14 @@ func (s *source) pump(ctx context.Context, up Upstream) error {
 	}
 }
 
-// starvedKeyframe returns how long the worst-off subscriber has been waiting
-// for a keyframe, and how many frames it has dropped. A consumer is only put
-// in that state by a drop in the middle of a GOP; the camera is not obliged to
-// send another IDR, so the wait has to be bounded from this side.
+// starvedKeyframe returns how long the worst-off recording consumer has been
+// waiting for a keyframe, and how many frames it has dropped. A consumer is
+// only put in that state by a drop in the middle of a GOP; the camera is not
+// obliged to send another IDR, so the wait has to be bounded from this side.
+//
+// Viewers are deliberately excluded. They are one HTTP request each and can be
+// recreated at will; letting one slow phone restart the camera would trade a
+// stalled preview for a gap in the recording, which is the wrong way round.
 func (s *source) starvedKeyframe() (wait time.Duration, drops int64) {
 	s.mu.Lock()
 	subs := make([]*Subscriber, 0, len(s.subs))
@@ -524,6 +605,9 @@ func (s *source) starvedKeyframe() (wait time.Duration, drops int64) {
 
 	now := time.Now()
 	for _, sub := range subs {
+		if sub.kind != KindRecord {
+			continue
+		}
 		at := sub.behindSince.Load()
 		if at == 0 {
 			continue
@@ -533,6 +617,34 @@ func (s *source) starvedKeyframe() (wait time.Duration, drops int64) {
 		}
 	}
 	return wait, drops
+}
+
+// stalledViewers reports how many viewers are currently waiting for a keyframe
+// and how long the worst one has waited. Nothing acts on this: it exists so a
+// stalled preview is visible without being mistaken for a camera fault.
+func (s *source) stalledViewers() (count int, worst time.Duration) {
+	s.mu.Lock()
+	subs := make([]*Subscriber, 0, len(s.subs))
+	for sub := range s.subs {
+		subs = append(subs, sub)
+	}
+	s.mu.Unlock()
+
+	now := time.Now()
+	for _, sub := range subs {
+		if sub.kind != KindViewer {
+			continue
+		}
+		at := sub.behindSince.Load()
+		if at == 0 {
+			continue
+		}
+		count++
+		if d := now.Sub(time.Unix(0, at)); d > worst {
+			worst = d
+		}
+	}
+	return count, worst
 }
 
 func (s *source) broadcastReset(gen uint64) {
@@ -560,7 +672,18 @@ func (s *source) dispatch(f media.Frame) {
 	// How long this session took to produce its first frame. Recorded once per
 	// generation, which is what "first frame latency" means for an upstream.
 	if start := s.genStart.Load(); start > 0 && s.firstMS.Load() == 0 {
-		s.firstMS.CompareAndSwap(0, (now-start)/int64(time.Millisecond))
+		if s.firstMS.CompareAndSwap(0, (now-start)/int64(time.Millisecond)) {
+			// One line per reconnect, with the numbers that matter and nothing
+			// to infer: how long the stream was gone, how long the new session
+			// took to produce its first frame.
+			if prev := s.prevLast.Load(); prev > 0 {
+				down := (start - prev) / int64(time.Millisecond)
+				s.downMS.Store(down)
+				s.hub.opt.Logger.Info("media recovered",
+					"camera", s.id, "gen", s.gen,
+					"down_ms", down, "first_frame_ms", (now-start)/int64(time.Millisecond))
+			}
+		}
 	}
 
 	lensID := f.Lens
@@ -630,6 +753,7 @@ type Subscriber struct {
 	src   *source
 	ch    chan Event
 	done  chan struct{}
+	kind  Kind
 	allow map[string]bool
 	drops atomic.Int64
 	// behind is set when a frame was dropped mid-GOP: until the next keyframe
@@ -655,6 +779,9 @@ func (s *Subscriber) Drops() int64 { return s.drops.Load() }
 
 // Camera returns the camera id.
 func (s *Subscriber) Camera() string { return s.src.id }
+
+// Kind reports whether this subscriber feeds the recording path or a viewer.
+func (s *Subscriber) Kind() Kind { return s.kind }
 
 // Err returns why the subscriber was closed, if the hub closed it.
 func (s *Subscriber) Err() error {
