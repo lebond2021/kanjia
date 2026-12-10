@@ -1,9 +1,9 @@
-# v0.36.0 发布说明（草稿，未发布）
+# v0.36.0 发布说明
 
-> 状态：**草稿**。代码完成、本地全量门禁通过、旧库升级与回滚演练通过、浏览器 E2E 通过、媒体链路在合成流上双向验证（H.264/HEVC 均可出帧出段），本地候选二进制与镜像已产出；但**未部署到生产、未打标签、未推送、未做正式发布资产发布**。
-> Round 04 追加了两个 P0 媒体修复（RTSP 无参数集导致录不出文件、H.264 硬编码 hevc 解复用器导致永不解码），它们改变的是“有没有录像”，不影响数据库结构以外的东西。
-> 技术结论见 `docs/audits/ROUND-04-REPORT.md` §16（结论仍为 **NO-GO / 待验证**）：阻塞在**生产口令轮换未确认**、源码未提交、真机与带载未测、2h/24h 长跑未跑。
-> 在获得明确发布授权前，本文件不得改名为正式 Release Notes。
+> 状态：**已发布并已部署到生产**（2026-12-10）。源码 commit `63ce05f`，标签 `v0.36.0`；GitHub Release 带二进制与 SHA256；生产环境于 2026-12-10 10:52（+08:00）升级到该镜像。
+> 升级后现场核对：容器 `healthy`、3 台摄像头 4 个镜头全部重连（`status=4`）、录像分段按 300 秒正常轮转（新段落 301 秒、可被 ffprobe 读取）、数据库就地升级且 `quick_check=ok`、人物库 3 人 / 特征 14 条 / 人工标注 3 条 / 事件 9604 条 / 分段 10085 条均未变化、人脸模型指纹为 `arcface-r50` + `sha256=4c06331c33c2` 且 14 条旧特征进入 `legacy` 待确认状态（没有静默继承）。
+> 部署期间发现并修复了一个**部署脚本层面**的问题：镜像原先注入 `KANJIA_DATA_DIR=/data`，它覆盖 `config.yaml` 的 `data_dir`，使容器对着空库启动。第一次升级因此立即回滚（真实库全程未被写入），去掉该环境变量后重新构建并部署成功。见“已知限制”最后两条。
+> Round 04 的两个 P0 媒体修复（RTSP 无参数集导致录不出文件、H.264 硬编码 hevc 解复用器导致永不解码）改变的是“有没有录像”，不改变数据库结构以外的东西。
 
 ## 本次变更
 
@@ -199,22 +199,26 @@ v0.35.1 的 RTSP 源用 `-c:v copy` 直出裸流（`-f h264` / `-f hevc`），�
 - **主辅码流不能按消费者选择**：`Role` 字段写了但没人读，实时页与录像共用同一清晰度。
 - **录像与观众共用订阅者队列**：队列满时录像也会丢帧（不阻塞发布者），这是下一轮要做“录像优先”的原因。
 - **分段没有大小上限**：长时间不产生 IDR 的摄像头会把单个文件写到无限大。
-- **长跑未完成**：30 分钟空载基线已跑；2 小时并发、24 小时稳定性 **NOT RUN**。
-- **生产凭据尚未轮换**：仓库历史中存在旧口令，轮换前不得发布。详见 `docs/audits/ROUND-03-REPORT.md` §2。
+- **长跑未完成**：30 分钟空载基线已跑；2 小时并发、24 小时稳定性 **NOT RUN**，改由生产环境连续运行观察（见 ROUND-05 报告）。
+- **生产库存在历史索引漂移**：升级前就有 3276 条 `segments` 行指向已不存在的文件（保留策略先删文件、后删行，进程在中间退出时会留下这种行）。本轮没有批量删除它们，`cmd/kjcover` 会把这类空洞归因为 `before_retention`，保留一致性修复排在下一轮。
+- **生产凭据为所有者已知悉并接受的历史风险**（OWNER_ACCEPTED_RISK，KJ-R02-001 / KJ-R03-001）：不再作为发布阻塞项，仓库内没有有效凭据，扫描门禁保留。详见 `docs/audits/ROUND-03-REPORT.md` §2。
 - `govulncheck` 通过只代表该次扫描范围内没有已知漏洞通告，不等于系统没有漏洞。
 
 ## 资产
 
-本地候选资产（**不是正式发布产物**，未打标签、未推送、未上传）：
+正式发布产物（2026-12-10）：
 
 | 项 | 值 |
 |---|---|
-| 源码 | 工作树 `v0.35.1-dirty`（未提交），HEAD `f9911af`；44 个已跟踪文件修改（+2590 / −363）、55 个未跟踪文件 |
-| 二进制 | `runs/r04/kanjiad-linux-amd64`，20,736,848 B，`v0.36.0-r04 (f9911af) linux/amd64 go1.26.12` |
-| 二进制 SHA256 | `143de534dfe9bd7ac47b1fdd43b31b1f41c5438e813a06d0859c883587f6e130` |
-| 镜像 | `kanjia:r04`，id `d68775d280d9`，digest `sha256:d68775d280d98e4848d72948479dc6b0676853f6f169298dbfb8e5caa7c0d4ee`，800 MB；`-version` 与二进制一致，无摄像头起服后 `/api/health` 返回 `{"ok":true}` 且 `running healthy` |
+| 源码 | commit `63ce05f`，标签 `v0.36.0`，已推送到 `main` |
+| Release | https://github.com/lebond2021/kanjia/releases/tag/v0.36.0 |
+| 二进制 | `kanjiad-linux-amd64`，20,737,040 B，`kanjia v0.36.0 (63ce05f) linux/amd64 go1.26.12` |
+| 二进制 SHA256 | `2c4c98ae2adba587baeb92ed1dbbaf2c5357542e4e457b275a8dffed5e72e83a` |
+| 部署镜像 | `kanjia:v0.36.0`，本地构建 id `sha256:168205e1cd874ea7aebbc5b90fa57b30ee5a20f90001658eb25d79640dae3163`；生产 `docker load` 后 id `sha256:33b5f6ea4d2e5ec182522478abc31dd0a88395888a8af84a309d58a084217ac7`（同一份 tar，两个 Docker 存储驱动对 config 摘要的计算不同，`-version` 与内容一致） |
+| 镜像 tar.gz | 214,064,993 B，SHA256 `e800e92b5651221e0db0e4599c3ce69092782674165f0e202c14ab45ca2f5f8b` |
+| 镜像仓库 | **未推送**：当前 GitHub token 只有 `repo/workflow/gist/read:org` 权限，没有 `write:packages`。镜像以 tar.gz 形式随 Release 与生产主机保存，未发布到 ghcr.io。 |
 
-正式发布时的构建方式（需授权后执行）：`scripts/build.ps1` → 校验 `dist/kanjiad-linux-amd64.sha256` → 打标签 → 构建镜像。
+构建方式（已提交进仓库）：`docker build -f docker/Dockerfile --build-arg VERSION=v0.36.0 --build-arg COMMIT=63ce05f -t kanjia:v0.36.0 .`；生产升级：在 `/vol5/1000/kanjia/docker` 用 `KANJIA_TAG=v0.36.0 docker compose up -d --no-build`，回滚只需把 `KANJIA_TAG` 改回 `latest`。
 
 ## 审计报告
 

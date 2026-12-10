@@ -336,4 +336,17 @@ v0.35.1 的「扫过即跳过」修好了一件事，也埋了一个更坏的问
 - 根因五（P1）：`DeleteEvent` 只删 `events` 和 `event_faces`，队列行留成孤儿，永远不会被认领。
 - 修法：新增 `internal/runtime/face_worker.go`——单实例、有界（每批 3 个）、可暂停/恢复的后台消费者，挂在 `Runtime.Start` 的生命周期上；队列认领带 `claim_token`，所有写回都校验 token；退避改成"4 次执行 / 3 段间隔"，挂载类故障单独走 30 分钟且永不终态；错误按 11 个原因码分类（`mount_missing`、`segment_pending`、`permission`、`io_timeout`、`corrupt`、`retention_deleted`、`cancelled` …）；`DeleteEvent` 级联删队列行；认领改成 `ORDER BY next_try_ms, event_id`，先到期的先做。
 - 附带：缩略图改成"临时文件 + 原子重命名"，崩溃不会留下被数据库引用的半张 jpg；队列索引从 `(state)` 换成 `(state, next_try_ms, event_id)`，十万条待办下认领从 14.6 ms/条降到 0.34 ms/条（44×），`next_due` 从 7.6 ms 降到 48 µs（158×）；`GET /api/faces/status` 多了 `queue` 和 `worker` 两段，另有 `POST /api/faces/scan/pause`、`/resume`。
-- 状态：498 个测试通过 / 0 失败 / 4 个跳过（缺 ffmpeg 时跳过，装了 ffmpeg 全过）；30 分钟空载长跑完成（RSS 从 63 MiB 回落到 20.6 MiB，无重启、无泄漏）；**未部署、未打标签**。真机对照、四场景负载、2h/24h 长跑、资源隔离都还没做。
+- 状态：498 个测试通过 / 0 失败 / 4 个跳过（缺 ffmpeg 时跳过，装了 ffmpeg 全过）；30 分钟空载长跑完成（RSS 从 63 MiB 回落到 20.6 MiB，无重启、无泄漏）；真机对照、四场景负载、2h/24h 长跑、资源隔离都还没做。
+- 后续：本条目描述的功能已随 v0.36.0 发布（见下一条），"未部署、未打标签"已被 v0.36.0 的发布动作取代。
+
+### v0.36.0 已发布：录像先修好，再谈优化（2026-12-10）
+
+Round 04 在本地媒体实验室（MediaMTX + ffmpeg 合成流）里确认了两个 P0，它们决定"有没有录像"，比任何优化都优先：
+
+- **RTSP 一路根本没录像**：拉流用 `-c:v copy` 输出裸 h264/hevc，而这个复用器不写 SPS/PPS（参数集在 SDP 的 extradata 里），录像器每个关键帧都拒绝开段。修法是 `-bsf:v dump_extra=freq=keyframe`。40 秒对照：修复前 0 个分段、18 次参数集错误；修复后 1 个分段、可被 ffprobe 读出 1280x720/hevc。
+- **H.264 一路永不解码**：解码器把 `-f hevc` 写死，hevc 解复用器会把 H.264 静默吞掉，既不报错也不出帧；而且 ffmpeg 的 stderr 写进了一个没人读的缓冲区。改成先嗅探首个访问单元再选解复用器，并把 stderr 尾部带进错误里。90 秒对照：修复前两路都是 0 帧；修复后 H.264 158 帧 / HEVC 160 帧，各自出段。
+- **一个镜头重连会切断全场录像**：`Recorder.Reset()` 关闭的是所有镜头的当前分段，而每路摄像头的泵在任何一路重连时都会调用它。新增 `ResetLens`，只关自己那一路。
+- 顺带补上录像器并发锁（它自己在注释里写着"不支持并发生产者"，却已经有四个调用方）、把刷盘失败记进 `segments.error` 而不是混进关闭原因、把 hub 会话挂到 runtime 的 context 上（之前如果漏一个订阅者，关机会卡在超时）。
+- 新增 `GET /api/cameras/health`（每路最后帧时间、是否卡住、首帧耗时、订阅数、丢帧，每镜头分段数与写错误）与 `cmd/kjcover`（只读算覆盖，把空洞归因为"有事件没录像/写失败/已过保留期/无法解释"）。
+- 发布与部署：commit `63ce05f`，tag `v0.36.0`，生产 2026-12-10 10:52 升级完成；升级后 3 台摄像头 4 个镜头全部重连，录像按 300 秒正常轮转，数据库就地升级且 `quick_check=ok`，人物库/特征/标注/事件/分段计数与升级前一致。部署镜像的 recipe 已补进仓库（`docker/Dockerfile`、`docker/entrypoint.sh`）。
+- 未做：真机带载配对（P95 目标未测）、主辅码流按消费者选择、分段大小上限、"录像优先"队列（录像当前与观众共用同一条订阅者队列）。
