@@ -365,3 +365,13 @@ Round 04 在本地媒体实验室（MediaMTX + ffmpeg 合成流）里确认了�
 - **修复**：新增 `KeyframeAfter`（默认 30 秒）——任何订阅者落后超过 30 秒仍等不到关键帧，就主动重启上游会话，因为**只有重开会话才能让摄像头重新发 IDR**。关键帧到达即清零；继续丢帧不会推迟截止时间，避免持续慢消费者把看门狗饿死。
 - **代价与验证**：一次误触发 = 一次会话重启 ≈ 1–3 秒录像缺口，因此门限取 30 秒（实测丢弃后 1 秒内即可恢复）。生产部署后 0 次 `no keyframe since`、0 次 `forcing reconnect`、0 条 `record_gap`，三路录像连续。
 - 对照测试：把门限改回 24 小时，`TestStarvedConsumerForcesAReconnect` 在 5 秒处失败；恢复后通过。
+
+### v0.36.3 已发布：看画面的人不再能把整台摄像头拽下去（2026-12-10）
+
+- **风险**：v0.36.2 的关键帧看门狗不区分消费者。一个网络慢的手机打开直播、落在 GOP 中间、迟迟等不到关键帧，30 秒后就会重启整台摄像头的上游会话——那台摄像头的所有镜头一起断录，而触发者只是个看画面的人。v0.36.2 那次 38 分钟停录的触发点是解码器掉队，换成一个观看者掉队，代价一样、收益为零。
+- **修法**：hub.Kind 区分录像（KindRecord，默认，仍受看门狗保护）与观看（KindViewer，HLS / RTSP 转发 / WHEP / 浏览器直播）。观看路径改用 SubscribeViewer，落后不再重启上游，由订阅者自身或客户端重连恢复。去掉类型过滤后 TestViewerStarvationNeverRestartsTheCamera 立即失败（upstream opened 2 times, want 1）。
+- **重连计时换口径**：旧口径看"录像字节是否停止增长"，而字节只在分段闭合时变化，于是 20 次重连报出 0.02 秒。新口径按会话代次记 down_ms（上一代最后一帧 → 本代会话建立）与 irst_frame_ms（会话建立 → 本代第一帧），20 次实测 566–620 ms + 5.7 s ≈ **6.3 秒真实断流**，并打出 media recovered 一行。
+- **可观测**：新增 kanjia_hub_keyframe_age_seconds、ecord_consumers、iewers、iewers_stalled、down_ms、kanjia_recorder_waiting_keyframe、kanjia_recorder_segment_errors_total；/api/cameras/health 同步补齐，"在线但没在录"可以被看见。
+- **部署校验**：新增 scripts/deploy_guard.py（pre 11 项 / post 16 项），把"是否出现 first administrator created"这种空库信号变成硬检查。生产实跑 pre 11 PASS、post 16 PASS。
+- **索引对账结论**：Round-05 报告写的"3276 条指向缺失文件"是统计错误（多天索引行 vs 单天文件数）。只读对账：10028 行 / 10031 文件 / 缺失 0，多出来的 3 个是正在写的分段。没有执行任何删除或修改。
+- 未做：观看者隔离的生产复现样本、主辅码流分离、生产带载与 24 小时长跑。
