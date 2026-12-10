@@ -45,7 +45,14 @@ type Options struct {
 	QueueSize   int           // per-subscriber buffer, frames
 	GOPMaxBytes int           // replay cache ceiling per lens
 	StallAfter  time.Duration // no frame for this long → force a reconnect
-	Backoff     []time.Duration
+	// KeyframeAfter bounds how long a consumer that fell behind may wait for
+	// the next keyframe before the upstream is restarted. Cameras that only
+	// emit an IDR when a session opens (Mi cameras do) never send one to a
+	// consumer that dropped a frame mid-GOP, so without this bound the
+	// recorder waits forever: frames keep arriving, the stall watchdog sees a
+	// healthy stream, and no segment is written. Zero means 30 s.
+	KeyframeAfter time.Duration
+	Backoff       []time.Duration
 	// BackoffCap bounds the wait once the table above is exhausted. Without
 	// it a camera that is simply unreachable (another network, powered off
 	// for good) is dialled every 30 seconds forever.
@@ -90,6 +97,9 @@ func (o *Options) apply() {
 	}
 	if o.StallAfter <= 0 {
 		o.StallAfter = 10 * time.Second
+	}
+	if o.KeyframeAfter <= 0 {
+		o.KeyframeAfter = 30 * time.Second
 	}
 	if len(o.Backoff) == 0 {
 		o.Backoff = []time.Duration{
@@ -257,11 +267,11 @@ type Stats struct {
 	LastError  string   `json:"last_error,omitempty"`
 
 	// Timestamps are wall clock milliseconds; FirstFrameMS is a duration.
-	LastFrameMS  int64 `json:"last_frame_ms"`
-	LastKeyMS    int64 `json:"last_key_ms"`
-	GenStartMS   int64 `json:"gen_start_ms"`
-	FirstFrameMS int64 `json:"first_frame_ms"`
-	Stalled      bool  `json:"stalled"`
+	LastFrameMS  int64  `json:"last_frame_ms"`
+	LastKeyMS    int64  `json:"last_key_ms"`
+	GenStartMS   int64  `json:"gen_start_ms"`
+	FirstFrameMS int64  `json:"first_frame_ms"`
+	Stalled      bool   `json:"stalled"`
 	Codec        string `json:"codec,omitempty"`
 }
 
@@ -486,8 +496,43 @@ func (s *source) pump(ctx context.Context, up Upstream) error {
 				<-done
 				return errors.New("hub: upstream stalled")
 			}
+			// Frames are arriving, but a consumer that dropped one mid-GOP is
+			// waiting for a keyframe the camera may never send on its own.
+			// Restarting the session is the only way to get one.
+			if wait, drops := s.starvedKeyframe(); wait > s.hub.opt.KeyframeAfter {
+				s.hub.opt.Logger.Warn("no keyframe since a consumer fell behind, forcing reconnect",
+					"camera", s.id, "waited", wait.String(), "drops", drops)
+				cancel()
+				<-done
+				return errors.New("hub: no keyframe after a drop")
+			}
 		}
 	}
+}
+
+// starvedKeyframe returns how long the worst-off subscriber has been waiting
+// for a keyframe, and how many frames it has dropped. A consumer is only put
+// in that state by a drop in the middle of a GOP; the camera is not obliged to
+// send another IDR, so the wait has to be bounded from this side.
+func (s *source) starvedKeyframe() (wait time.Duration, drops int64) {
+	s.mu.Lock()
+	subs := make([]*Subscriber, 0, len(s.subs))
+	for sub := range s.subs {
+		subs = append(subs, sub)
+	}
+	s.mu.Unlock()
+
+	now := time.Now()
+	for _, sub := range subs {
+		at := sub.behindSince.Load()
+		if at == 0 {
+			continue
+		}
+		if d := now.Sub(time.Unix(0, at)); d > wait {
+			wait, drops = d, sub.Drops()
+		}
+	}
+	return wait, drops
 }
 
 func (s *source) broadcastReset(gen uint64) {
@@ -590,9 +635,13 @@ type Subscriber struct {
 	// behind is set when a frame was dropped mid-GOP: until the next keyframe
 	// the consumer can only be given garbage.
 	behind atomic.Bool
-	once  sync.Once
-	mu    sync.Mutex
-	err   error
+	// behindSince is when behind was set (unix nanos, 0 when not behind). It
+	// is what lets the pump notice a consumer that will never be given a
+	// keyframe again instead of waiting for one forever.
+	behindSince atomic.Int64
+	once        sync.Once
+	mu          sync.Mutex
+	err         error
 }
 
 // Events returns the delivery channel.
@@ -657,6 +706,7 @@ func (s *Subscriber) offer(ev Event) bool {
 		}
 		s.drain()
 		s.behind.Store(false)
+		s.behindSince.Store(0)
 	}
 	select {
 	case s.ch <- ev:
@@ -664,7 +714,11 @@ func (s *Subscriber) offer(ev Event) bool {
 	default:
 		s.drops.Add(1)
 		if !ev.Reset && !ev.Frame.Audio && !ev.Frame.Keyframe {
-			s.behind.Store(true)
+			// Only the transition starts the clock: re-stamping on every drop
+			// would keep pushing the deadline forward and hide the stall.
+			if s.behind.CompareAndSwap(false, true) {
+				s.behindSince.Store(time.Now().UnixNano())
+			}
 		}
 		return false
 	}

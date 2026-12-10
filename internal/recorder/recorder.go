@@ -377,19 +377,19 @@ type RecorderStats struct {
 // its file closed while a frame was being written into it, and a status
 // request could read a half-updated segment header.
 type Recorder struct {
-	mu       sync.Mutex
-	opt      Options
-	lens     string
-	cam      string
-	lensIdx  string
-	seg      *segment
-	segments int64
-	segErrs  int64
+	mu        sync.Mutex
+	opt       Options
+	lens      string
+	cam       string
+	lensIdx   string
+	seg       *segment
+	segments  int64
+	segErrs   int64
 	lastEndMS int64
-	frames   int64
-	dropped  int64
-	lastErr  error
-	lastPTS  int64
+	frames    int64
+	dropped   int64
+	lastErr   error
+	lastPTS   int64
 
 	// audio packets that arrived while no segment was open, or with sound
 	// switched off; reported so a silent recording is explainable
@@ -397,11 +397,11 @@ type Recorder struct {
 
 	// motion mode state
 	mode      string
-	armed     bool            // motion seen, waiting for the next frame to open
-	motionUS  int64           // last motion, microseconds
-	hold      []media.Frame   // pre-roll: frames since the last keyframe
-	holdBytes int64           //
-	idle      int64           // frames skipped while nothing moved
+	armed     bool          // motion seen, waiting for the next frame to open
+	motionUS  int64         // last motion, microseconds
+	hold      []media.Frame // pre-roll: frames since the last keyframe
+	holdBytes int64         //
+	idle      int64         // frames skipped while nothing moved
 }
 
 // NewRecorder creates a recorder for one lens.

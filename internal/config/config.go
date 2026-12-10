@@ -98,8 +98,8 @@ const defaultMaxSegmentMB = 1024
 
 // Storage controls recording layout and retention.
 type Storage struct {
-	RecordingsDir   string `yaml:"recordings_dir"`
-	SegmentSec      int    `yaml:"segment_sec"`
+	RecordingsDir string `yaml:"recordings_dir"`
+	SegmentSec    int    `yaml:"segment_sec"`
 	// MaxSegmentMB is a hard ceiling on one segment file. The time target is
 	// cut at the next keyframe, so a stream that never sends an IDR would
 	// otherwise grow a single file until the disk fills. Hitting the ceiling
@@ -115,10 +115,10 @@ type Storage struct {
 	// EventRetainByType overrides EventRetainDays per event type (person,
 	// vehicle, pet, motion, object). 0 or missing means "use the global days".
 	EventRetainByType map[string]int `yaml:"event_retain_by_type"`
-	WaterPercent    int    `yaml:"water_percent"`
-	CacheDir        string `yaml:"cache_dir"`
-	CacheLimitGB    int    `yaml:"cache_limit_gb"`
-	MinFreeGB       int    `yaml:"min_free_gb"`
+	WaterPercent      int            `yaml:"water_percent"`
+	CacheDir          string         `yaml:"cache_dir"`
+	CacheLimitGB      int            `yaml:"cache_limit_gb"`
+	MinFreeGB         int            `yaml:"min_free_gb"`
 	// ArchiveDir is a second location (another disk, an NFS/SMB mount) that
 	// closed segments are copied to once they are ArchiveAfterDays old.
 	// Empty disables archiving.
@@ -171,10 +171,10 @@ type AI struct {
 
 // Face controls the local face library (YuNet detection + SFace embeddings).
 type Face struct {
-	Enabled     bool    `yaml:"enabled"`
-	ModelPath   string  `yaml:"model_path"`     // yunet.onnx
-	RecModelPath string `yaml:"rec_model_path"` // sface.onnx
-	MinScore    float64 `yaml:"min_score"`      // detector threshold
+	Enabled      bool    `yaml:"enabled"`
+	ModelPath    string  `yaml:"model_path"`     // yunet.onnx
+	RecModelPath string  `yaml:"rec_model_path"` // sface.onnx
+	MinScore     float64 `yaml:"min_score"`      // detector threshold
 	// MatchThreshold is the cosine similarity needed to name a face, and
 	// MatchMargin the lead the winner must have over the runner-up. Requiring
 	// both avoids confidently naming one of two look-alikes.
@@ -255,12 +255,12 @@ type Notify struct {
 	SMTPPass      string   `yaml:"smtp_pass"`
 	SMTPFrom      string   `yaml:"smtp_from"`
 	SMTPTo        string   `yaml:"smtp_to"`
-	SMTPTLS       bool     `yaml:"smtp_tls"`      // implicit TLS on port 465
-	Types         []string `yaml:"types"`         // empty = every event type
-	MinScore      float64  `yaml:"min_score"`     // 0 = no score filter
-	QuietStart    string   `yaml:"quiet_start"`   // "22:00"; empty = disabled
-	QuietEnd      string   `yaml:"quiet_end"`     // "07:00"; may wrap midnight
-	CooldownSec   int      `yaml:"cooldown_sec"`  // per-lens alert spacing
+	SMTPTLS       bool     `yaml:"smtp_tls"`     // implicit TLS on port 465
+	Types         []string `yaml:"types"`        // empty = every event type
+	MinScore      float64  `yaml:"min_score"`    // 0 = no score filter
+	QuietStart    string   `yaml:"quiet_start"`  // "22:00"; empty = disabled
+	QuietEnd      string   `yaml:"quiet_end"`    // "07:00"; may wrap midnight
+	CooldownSec   int      `yaml:"cooldown_sec"` // per-lens alert spacing
 	// Persons is an allowlist of face names: when non-empty, an event only
 	// alerts if one of these people was recognised.
 	Persons []string `yaml:"persons"`
@@ -299,16 +299,16 @@ func Default() Config {
 			ClientID: "2882303761520431603",
 		},
 		Storage: Storage{
-			SegmentSec:      600,
-			MaxSegmentMB:    defaultMaxSegmentMB,
-			RecordMode:      "continuous",
-			RetainDays:      10,
-			EventRetainDays: 30,
-			WaterPercent:    85,
-			CacheLimitGB:    20,
-			MinFreeGB:       20,
+			SegmentSec:       600,
+			MaxSegmentMB:     defaultMaxSegmentMB,
+			RecordMode:       "continuous",
+			RetainDays:       10,
+			EventRetainDays:  30,
+			WaterPercent:     85,
+			CacheLimitGB:     20,
+			MinFreeGB:        20,
 			ArchiveAfterDays: 0,
-			Audio:           true,
+			Audio:            true,
 		},
 		Motion: Motion{
 			Enabled: true,
