@@ -1,9 +1,9 @@
-# 媒体管线技术基线（Round 04 起，滚动修订至 v0.36.7）
+# 媒体管线技术基线（Round 04 起，滚动修订至 v0.36.8）
 
 本文是跑通之后的“现状说明书”：一条 RTSP/米家视频从摄像头上行到落成可播放文件，中间经过哪些组件、每个组件归谁所有、出问题时哪一层能被观测到。它不提出改造方案，只记录**读源码 + 本地媒体实验室实测**得到的事实，供后续录像可靠性阶段作为对照基线。
 
-- 修订：Round 04 建立（对应 v0.36.0-rc1），Round 06/07/08/09 各追加一次；**每段都标了它属于哪个版本**，不要把 Round 04 的旧事实当成今天的实现。当前代码基线 v0.36.7（commit `7ee1d0e`，2026-12-10）。
-- 证据来源：源码（本文件引用到 `path:line`）、`docs/audits/round-04/media-callchain.md`（逐模块调用链，606 行）、`runs/r04/*.csv`（实验室基准）、`runs/r04/decode-ab-*.json`（编解码 A/B）、`runs/r09/*.json`（观看者成本与起播样本）。
+- 修订：Round 04 建立（对应 v0.36.0-rc1），Round 06/07/08/09/10 各追加一次；**每段都标了它属于哪个版本**，不要把 Round 04 的旧事实当成今天的实现。当前代码基线 v0.36.8（commit `cdb9b52`，2026-12-11）。
+- 证据来源：源码（本文件引用到 `path:line`）、`docs/audits/round-04/media-callchain.md`（逐模块调用链，606 行）、`runs/r04/*.csv`（实验室基准）、`runs/r04/decode-ab-*.json`（编解码 A/B）、`runs/r09/*.json`（观看者成本与起播样本）、`runs/r10/*`（起播 A/B、AI 冻结、告警延迟、可播放性抽样）。
 - 实验室拓扑：`ffmpeg lavfi → MediaMTX 1.11.3 → Kanjia`，1/4/8 路，H.264 与 HEVC 交替，容器内网 `kj-lab`，不接触任何真实摄像头。
 
 ## 1. 一条流的完整路径
@@ -66,7 +66,12 @@ Round 04 之前，这就是运维看到的全部：一个“在线”的摄像�
 - **"此刻是否在录"的唯一可信字段（v0.36.6）**：`last_write_ms`（Recorder 每次成功写帧后更新，指标 `kanjia_recorder_last_write_age_seconds`）。索引里的"最后一段结束时间"天然滞后一个分段（300 s），拿它判断实时状态必然误报——生产上就出现过"告警说 23 分 57 秒没录像，其实 12 分钟前已在写"。
 - **"等下一个关键帧"必须有期限（v0.36.7）**：`noReseed` 观看者掉队后既不重播也不关闭，而米家摄像头一个会话通常只发一次 IDR，于是它可能永远等下去——服务端保持一个零字节的响应，浏览器靠自己的看门狗（`player.js`：有字节时 12 秒、无字节时 45 秒）重连所以看起来正常，ffmpeg / RTSP 转发 / 第三方播放器就是真黑屏。新增 `Options.ViewerKeyframeWait`（默认 15 秒，负数关闭）：到期以 `ErrViewerStarved` 关闭该订阅者，客户端拿到 EOF 后重连并从同一份缓存 GOP 播种；会话结束原因多一个 `starved`，指标 `kanjia_hub_viewers_expired`。只作用于 `KindViewer`，录制消费者不受影响。
 - **视频帧才是录像的证据（v0.36.7）**：`last_video_ms` 只在非音频帧写入后更新。摄像头丢画面但音频仍在时，`last_write_ms` 会持续前进，用它判断"正在录"会把事故吞掉。连续录像镜头 45 秒没有视频帧即告警（`alertVideoGrace`），motion 镜头不受这条实时约束；设计上限约 105 秒（45 秒门限 + 1 分钟评估周期），是算术上限不是实测值。
-- **开 GOP 起播的前导图像不一定是 RASL（v0.36.7 实测）**：实验室 10 秒开 GOP 的合成流，CRA 之后的前导图像是 **TRAIL_N（HEVC NAL type 0）**，按 NAL 类型过滤看不到它们，20/20 次会话每次固定 4 条 `Could not find ref with POC`。正确做法是解析 SPS 的 `log2_max_pic_order_cnt_lsb_minus4` 与 slice header 的 POC，丢弃 POC 小于 CRA 的图像（登记 KJ-R09-001）。同时修掉一个真 bug：起播缓冲区里"关键帧之前"的帧会解除过滤器武装（`joinFrames`）。
+- **开 GOP 起播的前导图像不一定是 RASL（v0.36.7 实测）**：实验室 10 秒开 GOP 的合成流，CRA 之后的前导图像是 **TRAIL_N（HEVC NAL type 0）**，按 NAL 类型过滤看不到它们，20/20 次会话每次固定 4 条 `Could not find ref with POC`。正确做法是解析 SPS 的 `log2_max_pic_order_cnt_lsb_minus4` 与 slice header 的 POC，丢弃 POC 小于 CRA 的图像（**该修法在 v0.36.8 被证伪，见下**）。同时修掉一个真 bug：起播缓冲区里"关键帧之前"的帧会解除过滤器武装（`joinFrames`）。
+- **那 4 条错误的真正来源（v0.36.8 实测，取代上一段的"解析 SPS POC"修法）**：①`-fflags nobuffer` 关掉探测缓冲，从文件读 20 帧实测 **0 字节**输出，且该 flag 单独就产生 4 条；②丢弃接入点之前的前导帧（RASL 过滤器）同样断掉一条 4 帧的引用链，错误数不变还多丢能用的画面。现在的实现：ffmpeg 不带 `nobuffer`，不过滤任何前导帧，只在 `keepFrame` 里丢空帧，起播点打 `live: session starts at a keyframe`（`bytes/nals/open_gop/pre_join_frames`）。首字节 2.5–3.3 秒 → 1.7–2.0 秒。诚实边界：H.264 与 IDR 起播 0 条，**无 IDR 的开 GOP 流每个会话仍 4 条**（画面可用）。
+- **共享编码（v0.36.8，默认关闭）**：`internal/livetx` 一个编码器带多个观看者。共享键 = 镜头 + 源编码 + 目标高度 + 码率 + 帧率 + 低带宽档 + 音频参数，任一不同不共享；迟到者拿初始化段（ftyp+moov）+ 最近一个完整分片（moof+mdat），不必等下一个关键帧；每个观看者有界队列（默认 64），满了丢到最新分片，**不阻塞生产者**；最后一个观看者离开 5 秒后回收编码器；生产者异常退出让所有客户端拿到 `ErrProducerClosed`。开关 `stream.shared_transcode` / `KANJIA_LIVE_SHARED_TRANSCODE`，生产未启用。配对实测：2 观看者 −31%、3 观看者 −52%；单观看者那一跑是冷启动，未做冷热分离，不下结论。
+- **MISS 的"稳定"判据（v0.36.8）**：30 个视频帧且存活 ≥2 秒，音频帧不算；`incident_attempt` 与退避阶段分开计数，复位不清事故累计；`miss: connected` 记 `dial_ms`，断开记 `attempt/lived_ms/frames/retry_in/incident_attempt/video_frames/audio_frames`。
+- **录像时间戳不严格单调（v0.36.8 生产抽样，KJ-R10-003）**：6 段抽样里 4 段出现 `Application provided invalid, non monotonically increasing dts`，30 帧解码 rc=0。最可疑是上游 `-use_wallclock_as_timestamps 1` 与录制器重打时间戳叠加，未确认。
+
 
 ## 5. FFmpeg 进程清单
 

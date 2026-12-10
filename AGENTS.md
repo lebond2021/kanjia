@@ -110,8 +110,12 @@ Kanjia 是一个自托管的 NVR：Go + SQLite + FFmpeg + ONNX，前端是无构
 - Windows PowerShell 5.1 的 `Get-Content` / `Select-String` 会把 UTF-8 中文显示成乱码，`Set-Content -Encoding utf8` 会写 BOM 并按 ANSI 读。**判断编码问题只看 `read` 工具或 `py -3`**，不要据此改文件。
 - 不要用 PowerShell 文本管道改写 Go 源码；用编辑工具。
 - `py -3 -c "..."` 传不了带引号/换行的多行脚本；写成文件再执行。
-- ffmpeg 的 `-fflags nobuffer` 会关掉探测缓冲：喂一段就停会让它报 `Cannot determine format of input stream`，测试里要持续喂流。
+- ffmpeg 的 `-fflags nobuffer` 会关掉探测缓冲：喂一段就停会让它报 `Cannot determine format of input stream`，测试里要持续喂流。**生产代码里不要加这个 flag**，见下文 KJ-R10-002。
 - Docker 镜像里不要设 `KANJIA_DATA_DIR`：它会覆盖 `config.yaml` 的 `data_dir`，让容器对着空库启动。
 - **做完 before/after 证明要把补丁改回去，并且用全量测试确认。** Round 09 把 `if false && …` 忘在 `internal/runtime/alerts.go` 里，单跑目标测试全绿，全量测试才炸出两条失败；这种残留会让"已验证"变成假的。
-- `docker top` 的命令行会被截断（列宽限制），不要用它数进程或认参数；要数就用 `docker exec … ps -eo args` 或本地解析 `docker top` 的原始输出。Round 09 曾据此得出"1 个观看者有 0 个 x264"的错误结论。
 - 同一个事故的日志证据不要跨容器取：`docker logs` 只覆盖当前容器，旧版本的行随容器消失。跨版本的结论要靠当时导出的日志快照，或者明确写"证据边界"。
+- **不要用 `docker top` 数进程，用 `/proc`。** 镜像里没有 `ps` 时，逐个读 `/proc/[0-9]*/cmdline` 最可靠。Round 10 用它数出「10 个 ffmpeg、其中 7 个 libx264」，`docker top` 只会给出截断的命令行。
+- **ffmpeg 的 `-fflags nobuffer` 对起播有害，别加。** 实测：从文件读 20 帧得到 0 字节输出，且该 flag 单独就产生 4 条 `Could not find ref with POC`；去掉它首字节快 700–800 ms（KJ-R10-002）。
+- **HEVC 开 GOP 流的「4 条 POC 错误」不是 RASL 的错。** 连续解码 0 条，从 CRA 起播 0 条；只要把接入点之前的前导帧（或 RASL）丢掉，就会断掉一条 4 帧的引用链、稳定出现 4 条。过滤前导帧的代码已删除，`IsRASL` 注释写明「不要用它过滤实时流」。
+- **共享编码默认关闭。** `internal/livetx` 只在 `stream.shared_transcode: true`（或 `KANJIA_LIVE_SHARED_TRANSCODE=1`）时生效，生产未启用；要开先拿冷/热分离的配对数据。
+- **告警延迟不是门限值。** 45 秒门限 + 60 秒评估周期 = 45–105 秒窗口，实测摄像头侧 80.2 秒；文档只能写窗口，不能写「45 秒就报警」。

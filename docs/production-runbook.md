@@ -47,6 +47,12 @@
 5. 确认发布镜像已在主机上：`docker images | grep kanjia`；没有就传 tar.gz 后 `docker load -i`。
 6. 确认回滚镜像还在：旧 tag（通常是 `kanjia:latest`）不得删除。
 
+### 二.补充：v0.36.8 起需要知道的三件事
+
+- **共享转码默认关闭。** 生产 `config.yaml` 的 `stream.shared_transcode` 为 false（或未写）；不要在部署后顺手打开，开启前先要有同镜头 1/2/3 观看者的冷/热配对数据。
+- **录像停录告警是窗口不是秒表。** 45 秒门限 + 60 秒评估周期 = 45–105 秒；摄像头侧实测 80.2 秒才起 `camera_offline`。看到"刚停 1 分钟没报警"不是故障。
+- **数 ffmpeg 用 `/proc`，不用 `docker top`。** `docker exec kanjia sh -c 'for p in /proc/[0-9]*; do c=$(tr "\0" " " < $p/cmdline 2>/dev/null); case "$c" in *ffmpeg*) echo "$p $c";; esac; done'`；`docker top` 的命令行被截断，会数错编码器个数。
+
 ## 三、升级
 
 ```bash
