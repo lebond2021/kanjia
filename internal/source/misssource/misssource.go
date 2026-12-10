@@ -18,6 +18,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"math/rand"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -41,13 +42,13 @@ const (
 
 // Config describes one camera session.
 type Config struct {
-	Cloud   *proto.Cloud // account session used to fetch the per-session keys
-	Region  string       // cn, de, sg, us, ...
-	DID     string
-	Model   string
-	IP      string // LAN address the cloud reported
+	Cloud    *proto.Cloud // account session used to fetch the per-session keys
+	Region   string       // cn, de, sg, us, ...
+	DID      string
+	Model    string
+	IP       string // LAN address the cloud reported
 	Channels int
-	Quality string // hd | sd | auto
+	Quality  string // hd | sd | auto
 	// Transport pins the path to the camera: "" / "auto" lets the client try the
 	// LAN and fall back to the cloud, "lan" and "wan" forbid the other one.
 	Transport string
@@ -175,31 +176,78 @@ func (s *Source) logf(level slog.Level, msg string, args ...any) {
 }
 
 // runLens keeps one (did, channel) client alive.
+//
+// Every attempt is measured and reported. The recording outage is decided by
+// three separate things - the dial, the time until the first frame, and how long
+// the session actually lived - and without those numbers "it took four minutes"
+// cannot be attributed to the SDK, the backoff or the camera.
 func (s *Source) runLens(ctx context.Context, ch int) {
 	backoff := time.Second
+	attempt := 0
 	for {
 		if ctx.Err() != nil || s.stopped() {
 			return
 		}
-		err := s.lensOnce(ctx, ch)
+		attempt++
+		started := time.Now()
+		frames, err := s.lensOnce(ctx, ch)
+		lived := time.Since(started)
 		if ctx.Err() != nil || s.stopped() {
 			return
 		}
+		// A session that delivered media, or one that stayed up for a while,
+		// proves the path works. Without this reset the backoff stayed at 30 s
+		// for the rest of the process's life after one long outage, so every
+		// later hiccup cost half a minute of recording.
+		if stableSession(frames, lived) {
+			backoff = time.Second
+			attempt = 0
+		}
+		lens := fmt.Sprintf("%s#%d", s.lensPrefix(), ch+1)
 		if err != nil {
 			s.logf(slog.LevelWarn, "miss: lens disconnected",
-				"lens", fmt.Sprintf("%s#%d", s.lensPrefix(), ch+1), "err", err, "retry_in", backoff)
+				"lens", lens, "err", err, "attempt", attempt,
+				"lived_ms", lived.Milliseconds(), "frames", frames, "retry_in", backoff)
 		}
+		wait := jitterWait(backoff)
 		select {
 		case <-ctx.Done():
 			return
 		case <-s.stop:
 			return
-		case <-time.After(backoff):
+		case <-time.After(wait):
 		}
 		if backoff < 30*time.Second {
 			backoff *= 2
 		}
 	}
+}
+
+// missStableAfter is how long a session must last to count as a working path
+// even if it carried no frame (a camera that is powered on but not encoding).
+const missStableAfter = 10 * time.Second
+
+// stableSession reports whether an attempt proves the path works: either it
+// delivered media or it stayed up long enough that the connection itself is not
+// the problem. Only a stable session may reset the backoff, otherwise the same
+// failing dial would retry at full speed forever.
+func stableSession(frames int64, lived time.Duration) bool {
+	return frames > 0 || lived >= missStableAfter
+}
+
+// jitterWait spreads retries by +-20%. Lenses of one camera reconnect together
+// (they share the cloud lookup), and a fixed table made them all come back at
+// the same instant, which is how six attempts in one second happened in
+// production instead of six attempts spread over a minute.
+func jitterWait(d time.Duration) time.Duration {
+	if d <= 0 {
+		return 0
+	}
+	span := int64(d) / 5
+	if span <= 0 {
+		return d
+	}
+	return d + time.Duration(rand.Int63n(2*span)-span)
 }
 
 func (s *Source) stopped() bool {
@@ -211,15 +259,18 @@ func (s *Source) stopped() bool {
 	}
 }
 
-// lensOnce dials, starts the stream, and reads until something breaks.
-func (s *Source) lensOnce(ctx context.Context, ch int) error {
+// lensOnce dials, starts the stream, and reads until something breaks. It
+// returns how many media frames the session carried, which is what tells a
+// working path from a session that connected and delivered nothing.
+func (s *Source) lensOnce(ctx context.Context, ch int) (int64, error) {
+	dialStart := time.Now()
 	raw, err := s.dialURL()
 	if err != nil {
-		return err
+		return 0, err
 	}
 	client, err := miss.NewClient(raw)
 	if err != nil {
-		return fmt.Errorf("dial: %w", err)
+		return 0, fmt.Errorf("dial: %w", err)
 	}
 	defer client.Close()
 
@@ -228,8 +279,9 @@ func (s *Source) lensOnce(ctx context.Context, ch int) error {
 		audio = "1"
 	}
 	if err = client.StartMedia(fmt.Sprint(ch), s.cfg.Quality, audio); err != nil {
-		return fmt.Errorf("start media: %w", err)
+		return 0, fmt.Errorf("start media: %w", err)
 	}
+	dialMS := time.Since(dialStart).Milliseconds()
 	// Channel 0 carries the motor command channel, so it is the one the PTZ
 	// handler talks to. Publishing it beats dialing a second session per
 	// keypress: the handshake costs a few hundred milliseconds.
@@ -242,7 +294,7 @@ func (s *Source) lensOnce(ctx context.Context, ch int) error {
 	// on: cs2+udp is the LAN, cs2+p2p/relay went out through the cloud.
 	s.logf(slog.LevelInfo, "miss: connected",
 		"lens", fmt.Sprintf("%s#%d", s.lensPrefix(), ch+1), "quality", s.cfg.Quality,
-		"via", client.Protocol(), "transport", s.cfg.Transport)
+		"via", client.Protocol(), "transport", s.cfg.Transport, "dial_ms", dialMS)
 	if s.cfg.OnStatus != nil {
 		s.cfg.OnStatus(StatusConnected)
 	}
@@ -266,19 +318,22 @@ func (s *Source) lensOnce(ctx context.Context, ch int) error {
 		client.Close()
 	}()
 
+	var read int64
 	for {
 		pkt, err := client.ReadPacket()
 		if err != nil {
-			return err
+			return read, err
 		}
-		s.dispatch(lens, pkt)
+		if s.dispatch(lens, pkt) {
+			read++
+		}
 	}
 }
 
-func (s *Source) dispatch(lens string, pkt *miss.Packet) {
+func (s *Source) dispatch(lens string, pkt *miss.Packet) bool {
 	f, ok := frameFromPacket(lens, pkt, time.Now().UnixMicro(), s.cfg.Audio)
 	if !ok {
-		return
+		return false
 	}
 	switch {
 	case f.Audio:
@@ -290,6 +345,7 @@ func (s *Source) dispatch(lens string, pkt *miss.Packet) {
 		}
 	}
 	s.push(f)
+	return true
 }
 
 // frameFromPacket turns one P2P packet into a frame, and says whether the
@@ -329,10 +385,10 @@ func frameFromPacket(lens string, pkt *miss.Packet, now int64, wantAudio bool) (
 			Rate:     48000,
 			Channels: 1,
 			PTS:      now,
-			SrcTS:     uint64(pkt.Timestamp),
-			Seq:       pkt.Sequence,
-			Lens:      lens,
-			Data:      pkt.Payload,
+			SrcTS:    uint64(pkt.Timestamp),
+			Seq:      pkt.Sequence,
+			Lens:     lens,
+			Data:     pkt.Payload,
 		}, true
 	}
 	return media.Frame{}, false

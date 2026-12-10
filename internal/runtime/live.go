@@ -6,6 +6,7 @@ import (
 	"io"
 	"os"
 	"os/exec"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -248,18 +249,16 @@ wait:
 	if _, err := sink.write(first.Data); err != nil {
 		return err
 	}
-	// The buffered frames are the ones right after the join point, which is
-	// exactly where the leading pictures live, so they need the same filter as
-	// the live loop below.
+	// The buffered frames were collected before the join point, so they precede
+	// this keyframe; joinFrames decides which of them a decoder starting here
+	// can actually use.
 	rasl := raslFilter{pending: media.IsOpenGOPStart(first.Codec, first.Data)}
 	if rasl.pending {
 		r.log.Info("live: open GOP start, dropping leading pictures", "lens", lens,
-			"bytes", len(first.Data), "nals", len(media.SplitNAL(first.Data)))
+			"bytes", len(first.Data), "nals", len(media.SplitNAL(first.Data)),
+			"pre_join_frames", len(pending))
 	}
-	for _, f := range pending {
-		if rasl.drop(f) {
-			continue
-		}
+	for _, f := range rasl.joinFrames(pending) {
 		if _, err := sink.write(f.Data); err != nil {
 			return err
 		}
@@ -273,6 +272,15 @@ wait:
 			r.log.Info("live: skipped frames to catch up", "lens", lens, "frames", skipped)
 		}
 	}()
+	// Diagnostic for the open-GOP start: `touch /tmp/live-trace` inside the
+	// container and the first frames of every session log their NAL types. Off
+	// unless that file exists, so production pays nothing for it.
+	traceOn := false
+	if _, err := os.Stat("/tmp/live-trace"); err == nil {
+		traceOn = true
+	}
+	traceN := 0
+
 	for {
 		select {
 		case <-ctx.Done():
@@ -281,6 +289,13 @@ wait:
 		case ev, ok := <-sub.Events():
 			if !ok {
 				endReason = "hub"
+				if err := sub.Err(); errors.Is(err, hub.ErrViewerStarved) {
+					// The hub closed this viewer because no keyframe arrived
+					// inside its bound. The response has to end so the client
+					// reconnects: an open request that never produces a byte is
+					// a black screen indistinguishable from a broken camera.
+					endReason = "starved"
+				}
 				return nil
 			}
 			if ev.Frame.Audio {
@@ -299,6 +314,26 @@ wait:
 			}
 			if len(ev.Frame.Data) == 0 {
 				continue
+			}
+			if traceOn && traceN < 400 {
+				types := make([]string, 0, 8)
+				lead := false
+				for _, nal := range media.SplitNAL(ev.Frame.Data) {
+					if len(nal) == 0 {
+						continue
+					}
+					t := media.NALType(ev.Frame.Codec, nal[0])
+					types = append(types, strconv.Itoa(int(t)))
+					if t == 8 || t == 9 || t == 21 || t == 16 || t == 17 || t == 18 || t == 19 {
+						lead = true
+					}
+				}
+				if lead || ev.Frame.Keyframe || traceN < 3 {
+					r.log.Info("live: trace frame", "lens", lens, "n", traceN+1,
+						"key", ev.Frame.Keyframe, "codec", ev.Frame.Codec.String(),
+						"bytes", len(ev.Frame.Data), "nals", strings.Join(types, ","))
+				}
+				traceN++
 			}
 			if rasl.drop(ev.Frame) {
 				skipped++
@@ -364,6 +399,29 @@ func (f *raslFilter) drop(fr media.Frame) bool {
 		f.pending = false
 	}
 	return false
+}
+
+// joinFrames returns the frames buffered before the join point that may be
+// written to the decoder.
+//
+// Nothing buffered before an open-GOP start qualifies: those frames precede the
+// CRA, so their references were never delivered, and writing them also disarmed
+// the filter - the first of them cleared pending, after which the leading
+// pictures that arrive after the CRA went straight through. Measured on a 10 s
+// open GOP: exactly four "Could not find ref with POC" per viewer session, with
+// the filter armed and logging that it had armed.
+func (f *raslFilter) joinFrames(pending []media.Frame) []media.Frame {
+	if f.pending {
+		return nil
+	}
+	out := pending[:0]
+	for _, fr := range pending {
+		if f.drop(fr) {
+			continue
+		}
+		out = append(out, fr)
+	}
+	return out
 }
 
 // Low bandwidth lane: a camera behind a relay gets a small, slow picture rather

@@ -67,7 +67,7 @@ func TestReseedWithoutAKeyframeKeepsTheViewerWaiting(t *testing.T) {
 	if src == nil {
 		t.Fatal("no source registered")
 	}
-	reseeded, _ := src.reseedStalledViewers(time.Nanosecond)
+	reseeded, _, _ := src.reseedStalledViewers(time.Nanosecond)
 	if reseeded != 0 {
 		t.Fatalf("reseeded = %d with an empty cache: a viewer cannot be recovered from frames it never got", reseeded)
 	}

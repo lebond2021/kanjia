@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"testing"
 	"time"
@@ -81,5 +82,21 @@ func TestPTZTimeoutIsReportedAsATimeout(t *testing.T) {
 func TestPTZCapabilitiesAreBounded(t *testing.T) {
 	if ptzCapsTimeout <= 0 || ptzCapsTimeout > 10*time.Second {
 		t.Fatalf("ptzCapsTimeout = %s, want a bound that a panel can wait for", ptzCapsTimeout)
+	}
+}
+
+// The bound reaches the SDK: miotspec builds every request with
+// http.NewRequestWithContext, so an expired context comes back wrapped in a
+// *url.Error. The handler has to recognise that shape, otherwise a cloud call
+// that timed out is reported as a broken camera.
+func TestPTZTimeoutIsRecognisedThroughAURLWrapping(t *testing.T) {
+	wrapped := &url.Error{Op: "Post", URL: "https://api.example.com/app/x", Err: context.DeadlineExceeded}
+	live := &ptzLive{err: wrapped}
+	h := newHarnessWith(t, live)
+	token := h.login(t)
+
+	resp, body := h.do(t, "GET", "/api/ptz/cam1%231", token, nil)
+	if resp.StatusCode != http.StatusGatewayTimeout || body["code"] != "ptz_timeout" {
+		t.Fatalf("want 504 ptz_timeout through url.Error, got %d %v", resp.StatusCode, body)
 	}
 }

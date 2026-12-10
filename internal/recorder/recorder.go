@@ -367,7 +367,10 @@ type RecorderStats struct {
 	// this field a lens that is writing perfectly looks silent for the whole
 	// segment length, and a lens that stopped writing looks fine until the
 	// segment closes (KJ-R07-009).
-	LastWriteMS int64  `json:"last_write_ms"`
+	LastWriteMS int64 `json:"last_write_ms"`
+	// LastVideoMS is the same stamp for video frames only: a camera that keeps
+	// sending audio while its picture is gone would otherwise look healthy.
+	LastVideoMS int64  `json:"last_video_ms"`
 	Dropped     int64  `json:"dropped"`
 	LastError   string `json:"last_error,omitempty"`
 	WaitingKey  bool   `json:"waiting_keyframe"`
@@ -393,6 +396,10 @@ type Recorder struct {
 	segErrs     int64
 	lastEndMS   int64
 	lastWriteMS int64
+	// lastVideoMS is the last frame that carried video. Audio keeps arriving
+	// when a camera loses its picture, and a segment full of sound is a frozen
+	// image with a healthy size.
+	lastVideoMS int64
 	frames      int64
 	dropped     int64
 	lastErr     error
@@ -502,6 +509,12 @@ func (r *Recorder) writeFrame(f media.Frame) error {
 	// distinguishes "the index has not caught up" from "nothing is being
 	// written", and the alert loop reads it (KJ-R07-009).
 	r.lastWriteMS = time.Now().UnixMilli()
+	if !f.Audio {
+		// Video separately: a segment that keeps receiving only sound is a
+		// frozen picture in a file that looks healthy, and "last write" alone
+		// would call that recording.
+		r.lastVideoMS = r.lastWriteMS
+	}
 	if r.seg.offset >= r.opt.MaxSegmentBytes {
 		// Target is only checked at a keyframe. A camera that stops sending
 		// IDRs would otherwise keep one file open forever, so the byte ceiling
@@ -684,6 +697,7 @@ func (r *Recorder) Stats() RecorderStats {
 		SegErrors:   r.segErrs,
 		LastEndMS:   r.lastEndMS,
 		LastWriteMS: r.lastWriteMS,
+		LastVideoMS: r.lastVideoMS,
 		Dropped:     r.dropped,
 		WaitingKey:  r.seg == nil,
 		Mode:        NormalizeMode(r.mode),

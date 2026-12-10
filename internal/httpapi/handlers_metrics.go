@@ -180,6 +180,10 @@ func (s *Server) handleMetrics(w http.ResponseWriter, r *http.Request) {
 			for _, c := range rep.Cameras {
 				fmt.Fprintf(&b, "kanjia_hub_viewers_stalled{camera=\"%s\"} %d\n", labelEsc(c.ID), c.ViewersStalled)
 			}
+			metric("kanjia_hub_viewers_expired", "Viewers the hub closed because no keyframe arrived in time (they reconnect).", "counter")
+			for _, c := range rep.Cameras {
+				fmt.Fprintf(&b, "kanjia_hub_viewers_expired{camera=\"%s\"} %d\n", labelEsc(c.ID), c.ViewersExpired)
+			}
 			metric("kanjia_hub_down_ms", "Measured outage before the current session, in milliseconds (-1 = not measured).", "gauge")
 			for _, c := range rep.Cameras {
 				fmt.Fprintf(&b, "kanjia_hub_down_ms{camera=\"%s\"} %d\n", labelEsc(c.ID), c.DownMS)

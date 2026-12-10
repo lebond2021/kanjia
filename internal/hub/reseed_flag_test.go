@@ -62,7 +62,7 @@ func TestNoReseedViewerIsNotRewound(t *testing.T) {
 	}
 
 	before := len(view.ch)
-	if reseeded, _ := src.reseedStalledViewers(time.Nanosecond); reseeded != 0 {
+	if reseeded, _, _ := src.reseedStalledViewers(time.Nanosecond); reseeded != 0 {
 		t.Fatalf("reseeded = %d, want 0: a decoder that is already running cannot be rewound", reseeded)
 	}
 	if after := len(view.ch); after > before {

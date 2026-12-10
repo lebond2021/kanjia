@@ -91,17 +91,24 @@ func TestRecordGapRecoveryNeedsTwoHealthyTicks(t *testing.T) {
 	}
 
 	// Writing again: one healthy tick is not enough to call it recovered.
+	// The stamps come from the same clock checkAlerts is given: mixing
+	// time.Now() with a fake now would make the write look older than it is.
+	first := now.Add(alertTick)
 	rt.recStatsOverride = func() []recorder.RecorderStats {
-		return []recorder.RecorderStats{{Lens: lens.ID, Open: true, LastWriteMS: time.Now().UnixMilli()}}
+		return []recorder.RecorderStats{{Lens: lens.ID, Open: true, LastWriteMS: first.UnixMilli(), LastVideoMS: first.UnixMilli()}}
 	}
-	if err := rt.checkAlerts(ctx, now.Add(alertTick)); err != nil {
+	if err := rt.checkAlerts(ctx, first); err != nil {
 		t.Fatalf("check: %v", err)
 	}
 	if open, _ := st.ListAlerts(ctx, store.AlertFilter{Open: true}); len(open) != 1 {
 		t.Fatalf("resolved after a single healthy tick: %+v", open)
 	}
 	// Two ticks of continuous health: now it may close.
-	if err := rt.checkAlerts(ctx, now.Add(3*alertTick)); err != nil {
+	second := now.Add(3 * alertTick)
+	rt.recStatsOverride = func() []recorder.RecorderStats {
+		return []recorder.RecorderStats{{Lens: lens.ID, Open: true, LastWriteMS: second.UnixMilli(), LastVideoMS: second.UnixMilli()}}
+	}
+	if err := rt.checkAlerts(ctx, second); err != nil {
 		t.Fatalf("check: %v", err)
 	}
 	if open, _ := st.ListAlerts(ctx, store.AlertFilter{Open: true}); len(open) != 0 {

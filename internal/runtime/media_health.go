@@ -43,6 +43,10 @@ type MediaHealth struct {
 	Viewers        int   `json:"viewers"`
 	ViewersStalled int   `json:"viewers_stalled"`
 	ViewerWaitMS   int64 `json:"viewer_wait_ms"`
+	// ViewersExpired counts viewers the hub closed because no keyframe arrived
+	// inside its bound. It is the honest answer to "did anyone watch and get
+	// nothing?" - a viewer that reconnects on its own leaves no other trace.
+	ViewersExpired int64 `json:"viewers_expired"`
 	// KeyframeAgeMS answers "frames arrive, but is an IDR among them?". A
 	// camera that stops sending IDRs looks healthy on every frame counter and
 	// silently starves any consumer that missed one.
@@ -119,7 +123,8 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 				firstKeyMS: st.FirstKeyMS,
 				recordSubs: st.RecordSubs, viewers: st.Viewers,
 				viewersStalled: st.ViewersStalled, viewerWaitMS: st.ViewerWaitMS,
-				downMS: st.DownMS, outageMS: st.OutageMS,
+				viewersExpired: st.ViewersExpired,
+				downMS:         st.DownMS, outageMS: st.OutageMS,
 			}
 		}
 	}
@@ -157,6 +162,7 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 			h.Viewers = hs.viewers
 			h.ViewersStalled = hs.viewersStalled
 			h.ViewerWaitMS = hs.viewerWaitMS
+			h.ViewersExpired = hs.viewersExpired
 			if hs.lastKeyMS > 0 {
 				h.KeyframeAgeMS = rep.AtMS - hs.lastKeyMS
 			}
@@ -207,6 +213,7 @@ type mediaHubStats struct {
 	recordSubs     int
 	viewers        int
 	viewersStalled int
+	viewersExpired int64
 	outageMS       int64
 	viewerWaitMS   int64
 	downMS         int64

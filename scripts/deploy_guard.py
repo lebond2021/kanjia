@@ -125,6 +125,40 @@ def config_data_dir(guard: Guard) -> str:
     return out.split(":", 1)[1].strip()
 
 
+def check_stray_instances(guard: Guard, managed: str) -> None:
+    """Report Kanjia containers nobody is managing.
+
+    A hand-started container outlives the reason it was started: one diagnostic
+    run that forgot `--entrypoint` kept a second daemon alive for three days on
+    its own network namespace. Names are not a reliable signal - that container
+    was called `distracted_nobel` and used the kanjia image - so the test is the
+    image name or a kanjiad command line, minus the compose-managed container.
+    """
+    code, out = guard.docker("ps -a --format '{{.Names}}|{{.Image}}|{{.Status}}|{{.Command}}'")
+    if code != 0:
+        guard.check("stray kanjia containers", True, "docker ps unavailable", warn=True)
+        return
+    running, stopped = [], []
+    for line in out.splitlines():
+        parts = line.split("|")
+        if len(parts) < 4:
+            continue
+        name, image, status, command = parts[0], parts[1], parts[2], parts[3]
+        if name == managed:
+            continue
+        if "kanjia" not in image.lower() and "kanjiad" not in command.lower():
+            continue
+        entry = "%s(%s)" % (name, image)
+        if status.startswith("Up"):
+            running.append(entry)
+        else:
+            stopped.append(entry)
+    guard.check("stray kanjia containers", not running,
+                "running=%s" % ",".join(running) if running else "none running")
+    if stopped:
+        guard.check("stopped kanjia containers", True, ",".join(stopped), warn=True)
+
+
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("mode", choices=["pre", "post"])
@@ -153,6 +187,7 @@ def main() -> int:
 
     print("== %s ==" % args.mode)
     g.check("config data_dir", data_dir.startswith("/"), data_dir)
+    check_stray_instances(g, args.container)
 
     if args.mode == "pre":
         code, tag = g.sh("grep -E '^KANJIA_TAG=' %s/docker/.env 2>/dev/null | cut -d= -f2" % data_dir)

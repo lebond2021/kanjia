@@ -28,7 +28,7 @@ func TestAStalledViewerIsReseededFromTheCachedGOP(t *testing.T) {
 	sub.behind.Store(true)
 	sub.behindSince.Store(time.Now().Add(-5 * time.Second).UnixNano())
 
-	reseeded, dropped := s.reseedStalledViewers(time.Second)
+	reseeded, dropped, _ := s.reseedStalledViewers(time.Second)
 	if reseeded != 1 || dropped != 0 {
 		t.Fatalf("reseeded=%d dropped=%d, want 1 and 0", reseeded, dropped)
 	}
@@ -63,7 +63,7 @@ func TestTheReseedWaitsForItsDelay(t *testing.T) {
 	sub.behind.Store(true)
 	sub.behindSince.Store(time.Now().UnixNano())
 
-	if reseeded, dropped := s.reseedStalledViewers(2 * time.Second); reseeded != 0 || dropped != 0 {
+	if reseeded, dropped, _ := s.reseedStalledViewers(2 * time.Second); reseeded != 0 || dropped != 0 {
 		t.Fatalf("reseeded=%d dropped=%d before the delay elapsed", reseeded, dropped)
 	}
 	if !sub.behind.Load() {
@@ -89,7 +89,7 @@ func TestTheReseedIgnoresRecordingConsumers(t *testing.T) {
 	sub.behind.Store(true)
 	sub.behindSince.Store(time.Now().Add(-time.Minute).UnixNano())
 
-	if reseeded, dropped := s.reseedStalledViewers(time.Second); reseeded != 0 || dropped != 0 {
+	if reseeded, dropped, _ := s.reseedStalledViewers(time.Second); reseeded != 0 || dropped != 0 {
 		t.Fatalf("reseeded=%d dropped=%d for a recording consumer", reseeded, dropped)
 	}
 	if !sub.behind.Load() {

@@ -33,7 +33,15 @@ const (
 	// the recorder counts as not writing. It is well under a segment length, so
 	// a lens that stops right after a rotation is visible before the file
 	// closes, and long enough that one slow GOP does not look like a stall.
-	alertWriteGrace  = 90 * time.Second
+	alertWriteGrace = 90 * time.Second
+	// alertVideoGrace is the bound for a lens that is supposed to be recording
+	// continuously and is not: the recorder is running, the camera is online,
+	// and no video has reached a file for this long. The index cannot answer
+	// that question sooner than one segment (300 s), which is why a stop used to
+	// need fifteen minutes of silence before it paged anyone. Thirty to sixty
+	// seconds is the range this is meant to sit in: long enough to ride out a
+	// keyframe wait, short enough that a real stop is a message, not a mystery.
+	alertVideoGrace  = 45 * time.Second
 	alertPruneAge    = 30 * 24 * time.Hour
 	alertPushTimeout = 10 * time.Second
 )
@@ -190,19 +198,52 @@ func (r *Runtime) checkAlerts(ctx context.Context, now time.Time) error {
 			// "nothing is being written" from "not closed yet"; the recorder's own
 			// last successful write can (KJ-R07-009).
 			rec, hasRec := recStats[l.ID]
-			writing := hasRec && rec.Open && rec.LastWriteMS > 0 &&
-				nowMS-rec.LastWriteMS <= alertWriteGrace.Milliseconds()
+			// Video, not "any write": a segment that keeps receiving only audio
+			// is a frozen picture in a healthy-looking file.
+			lastVideo := rec.LastVideoMS
+			if lastVideo == 0 {
+				lastVideo = rec.LastWriteMS
+			}
+			writing := hasRec && rec.Open && lastVideo > 0 &&
+				nowMS-lastVideo <= alertVideoGrace.Milliseconds()
 			bad := online && !writing && end > 0 && nowMS-end > alertGapGrace.Milliseconds()
+			// The index gate above answers "was a segment closed recently", so
+			// it necessarily lags by a whole segment and cannot see a stop
+			// shorter than alertGapGrace. When the recorder is running on a
+			// continuous lens and simply is not writing, its own state answers
+			// the question now, so the tight bound applies instead.
+			var stopRef int64
+			if online && !writing && hasRec && (rec.Mode == "" || rec.Mode == "continuous") {
+				ref := lastVideo
+				if ref == 0 {
+					ref = rec.LastEndMS
+				}
+				if ref == 0 {
+					ref = end
+				}
+				if ref > 0 && nowMS-ref > alertVideoGrace.Milliseconds() {
+					bad = true
+					stopRef = ref
+				}
+			}
 			if bad {
 				// This condition is back: the recovery timer must not survive it.
 				r.alerts.hold(AlertRecordGap+"|"+l.ID+"|ok", false, 0, now)
-				detail := fmt.Sprintf("镜头 %s 已经 %s 没有录像（最后一段结束于 %s）",
-					l.Name, shortDur(time.Duration(nowMS-end)*time.Millisecond),
-					time.UnixMilli(end).Format("15:04:05"))
+				var detail string
+				if stopRef > 0 {
+					detail = fmt.Sprintf("镜头 %s 已经 %s 没有写入画面（最后一次写入 %s）",
+						l.Name, shortDur(time.Duration(nowMS-stopRef)*time.Millisecond),
+						time.UnixMilli(stopRef).Format("15:04:05"))
+				} else {
+					detail = fmt.Sprintf("镜头 %s 已经 %s 没有录像（最后一段结束于 %s）",
+						l.Name, shortDur(time.Duration(nowMS-end)*time.Millisecond),
+						time.UnixMilli(end).Format("15:04:05"))
+				}
 				r.log.Info("alerts: record gap",
 					"lens", l.ID, "end_ms", end, "age_ms", nowMS-end,
 					"open", rec.Open, "last_write_age_ms", nowMS-rec.LastWriteMS,
-					"writing", writing)
+					"last_video_age_ms", nowMS-rec.LastVideoMS,
+					"mode", rec.Mode, "live_detect", stopRef > 0, "writing", writing)
 				r.raiseAlert(ctx, store.Alert{Kind: AlertRecordGap, Subject: l.ID, Detail: detail, LastMS: nowMS})
 				continue
 			}

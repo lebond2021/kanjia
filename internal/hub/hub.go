@@ -58,7 +58,16 @@ type Options struct {
 	// viewer's queue, which is exactly what a reconnecting player would get.
 	// Zero means 2 s; a negative value disables the reseed.
 	ViewerReseedAfter time.Duration
-	Backoff           []time.Duration
+	// ViewerKeyframeWait bounds how long a viewer may sit behind a drop waiting
+	// for the keyframe that would let it rejoin. Without a bound a camera that
+	// sends one IDR per session (MISS/CS2, measured in production) leaves the
+	// consumer waiting for the rest of the session: no frames, no error, and an
+	// HTTP response that stays open while the screen is black. Closing it turns
+	// that silence into EOF, which every client reacts to - the browser player
+	// by reconnecting, ffmpeg, HLS and RTSP forwarders by ending the stream.
+	// Zero means 15 s; a negative value disables the bound.
+	ViewerKeyframeWait time.Duration
+	Backoff            []time.Duration
 	// BackoffCap bounds the wait once the table above is exhausted. Without
 	// it a camera that is simply unreachable (another network, powered off
 	// for good) is dialled every 30 seconds forever.
@@ -75,6 +84,13 @@ type Options struct {
 // that lives on another network, a URL that will never parse. The hub still
 // retries, but at the cap and without repeating the same line in the log.
 var ErrTerminal = errors.New("upstream cannot recover without a config change")
+
+// ErrViewerStarved is why the hub closed a viewer: it fell behind a drop and no
+// keyframe arrived within ViewerKeyframeWait, so it could never be given a
+// frame again. The session treats it as a normal end - the client reconnects and
+// is seeded from the cached GOP - but the reason has to be distinguishable from
+// "the browser tab closed", because only one of them is a fault.
+var ErrViewerStarved = errors.New("hub: viewer waited for a keyframe and got none")
 
 // backoffFor returns how long to wait before the given attempt. The table is
 // used as written, then the last step is multiplied until BackoffCap: a
@@ -109,6 +125,9 @@ func (o *Options) apply() {
 	}
 	if o.ViewerReseedAfter == 0 {
 		o.ViewerReseedAfter = 2 * time.Second
+	}
+	if o.ViewerKeyframeWait == 0 {
+		o.ViewerKeyframeWait = 15 * time.Second
 	}
 	if len(o.Backoff) == 0 {
 		o.Backoff = []time.Duration{
@@ -190,6 +209,10 @@ type source struct {
 	drops      atomic.Int64
 	resets     atomic.Int64
 	reconns    atomic.Int64
+	// starved counts viewers the hub had to close because no keyframe came
+	// within ViewerKeyframeWait. It is the difference between "nobody watched"
+	// and "people watched and the camera sent them nothing".
+	starved atomic.Int64
 }
 
 // Register makes a camera known. Registering the same id twice replaces the
@@ -348,6 +371,10 @@ type Stats struct {
 	// session; they exist so a frozen preview is not diagnosed as a camera bug.
 	ViewersStalled int   `json:"viewers_stalled"`
 	ViewerWaitMS   int64 `json:"viewer_wait_ms"`
+	// ViewersExpired counts viewers closed by the hub because they waited for a
+	// keyframe past ViewerKeyframeWait. A non-zero value with a healthy camera
+	// means the stream stopped producing random access points.
+	ViewersExpired int64 `json:"viewers_expired"`
 
 	// Timestamps are wall clock milliseconds; FirstFrameMS is a duration.
 	LastFrameMS  int64 `json:"last_frame_ms"`
@@ -407,6 +434,7 @@ func (h *Hub) Stats() []Stats {
 		st.Drops = s.drops.Load()
 		st.Resets = s.resets.Load()
 		st.Reconnects = s.reconns.Load()
+		st.ViewersExpired = s.starved.Load()
 		st.LastFrameMS = s.lastFrame.Load() / int64(time.Millisecond)
 		st.LastKeyMS = s.lastKey.Load() / int64(time.Millisecond)
 		st.GenStartMS = s.genStart.Load() / int64(time.Millisecond)
@@ -639,9 +667,9 @@ func (s *source) pump(ctx context.Context, up Upstream) error {
 			}
 			// A viewer may not restart the camera, but it must not stay black
 			// either: replay the cached GOP into the ones that fell behind.
-			if n, dropped := s.reseedStalledViewers(s.hub.opt.ViewerReseedAfter); n > 0 || dropped > 0 {
+			if n, dropped, expired := s.reseedStalledViewers(s.hub.opt.ViewerReseedAfter); n > 0 || dropped > 0 {
 				s.hub.opt.Logger.Info("viewer recovered from the cached GOP",
-					"camera", s.id, "reseeded", n, "dropped", dropped)
+					"camera", s.id, "reseeded", n, "dropped", dropped, "expired", expired)
 			}
 		}
 	}
@@ -712,20 +740,38 @@ func (s *source) stalledViewers() (count int, worst time.Duration) {
 // equivalent of what a reconnecting player gets, and it never touches the
 // camera session: a stalled preview must not cost a recording gap.
 //
-// Returns how many viewers were reseeded and how many had to be dropped
-// because the cached GOP does not fit their queue (a partial GOP is worse than
-// a reconnect, which seeds the subscriber from the same cache).
-func (s *source) reseedStalledViewers(after time.Duration) (int, int) {
-	if after <= 0 {
-		return 0, 0
+// Returns how many viewers were reseeded, how many had to be dropped because
+// the cached GOP does not fit their queue (a partial GOP is worse than a
+// reconnect, which seeds the subscriber from the same cache), and how many were
+// closed because no keyframe arrived inside ViewerKeyframeWait.
+func (s *source) reseedStalledViewers(after time.Duration) (int, int, int) {
+	wait := s.hub.opt.ViewerKeyframeWait
+	if after <= 0 && wait <= 0 {
+		return 0, 0, 0
 	}
 	now := time.Now()
-	var doomed []*Subscriber
+	var doomed, starved []*Subscriber
 	reseeded := 0
 
 	s.mu.Lock()
 	for sub := range s.subs {
 		if sub.kind != KindViewer {
+			continue
+		}
+		at := sub.behindSince.Load()
+		if at == 0 {
+			continue
+		}
+		waited := now.Sub(time.Unix(0, at))
+		// No keyframe inside the bound means this consumer is not going to get
+		// anything it can decode: MISS/CS2 cameras send one IDR per session, so
+		// "wait for the next keyframe" can mean "wait until the session dies".
+		// Closing turns that silence into EOF, the only signal every client
+		// understands - the browser player reconnects, ffmpeg and the RTSP/HLS
+		// forwarders end the stream - and the reconnect is seeded from the
+		// cached GOP, so the next attempt starts on a keyframe.
+		if wait > 0 && waited >= wait {
+			starved = append(starved, sub)
 			continue
 		}
 		if sub.noReseed {
@@ -736,8 +782,7 @@ func (s *source) reseedStalledViewers(after time.Duration) (int, int) {
 			// for the next keyframe and the player reconnects.
 			continue
 		}
-		at := sub.behindSince.Load()
-		if at == 0 || now.Sub(time.Unix(0, at)) < after {
+		if waited < after {
 			continue
 		}
 		sub.drain()
@@ -786,7 +831,15 @@ func (s *source) reseedStalledViewers(after time.Duration) (int, int) {
 	for _, sub := range doomed {
 		sub.Close()
 	}
-	return reseeded, len(doomed)
+	if len(starved) > 0 {
+		s.starved.Add(int64(len(starved)))
+		s.hub.opt.Logger.Info("viewer closed, no keyframe within the bound",
+			"camera", s.id, "viewers", len(starved), "waited", wait.String())
+	}
+	for _, sub := range starved {
+		sub.closeWith(ErrViewerStarved)
+	}
+	return reseeded, len(doomed), len(starved)
 }
 
 func (s *source) broadcastReset(gen uint64) {
