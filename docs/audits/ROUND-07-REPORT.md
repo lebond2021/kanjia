@@ -124,7 +124,12 @@
 - `-race`：`internal/hub` 6.099 s、`internal/media` 1.020 s、`internal/runtime` 20.744 s，无竞争。
 - 编码 734 文件 0 问题；凭据扫描 6285 项 0 命中；前端 JS 20 文件 0 问题。
 - FFmpeg 真实媒体路径：本轮修改了实时路径，重新在实验室跑过（开 GOP HEVC → 实时转码 → 播放窗口），不是沿用旧证据。
-- 浏览器播放验证：**NOT RUN**。前端代码未改，但实时路径改了，按 §11 应做最小播放验证；本轮没有可用浏览器会话，如实记为未执行，并已用"字节送达量 + POC 错误数"作为替代证据。
+- 浏览器播放验证：**已执行（补做，2026-12-10 16:44–16:46，实验室 1 路 h264 1280x720，`kanjia:v0.36.4`）**。用真实 Google Chrome（Playwright `channel=chrome`）登录 → 进实时页 → 断言 `<video>` 真的在播：
+  - 首次播放：`readyState 4`、`videoWidth 1280`、`currentTime 1.61 → 5.35`（4 秒内推进 3.74 秒）→ 判定 `playing=true`。
+  - 离开实时页再回来：`readyState 4`、`videoWidth 1280`、`currentTime 14.20 → 18.21` → `reopen_playing=true`。设计上未离开时 `<video>` 元素不销毁（`live.js:4` 的注释），所以没有产生第二个会话，服务端日志也只有一个 `live: session start/end`（`dur_ms=22742`、`reason=client`），没有重复管道。
+  - 同时刻录像不受影响：`recorder_segments_total 3`、`recorder_open 1`、`bytes 20,043,310`、`segment_errors 0`、`dropped 0`、`waiting_keyframe false`；会话结束后 `hub_viewers 0`（订阅者已注销，无泄漏）、`record_consumers 1`、`keyframe_age 1.0 s`；12 分钟内 `no keyframe since` / `record_gap` / `forcing reconnect` / `recorder write failed` / `viewer recovered` 全为 0。
+  - 重要前提：Playwright 自带的 Chromium **不含 H.264**，同一用例在容器里跑出 `readyState 0`（首轮结论是假阴性）。换成真实 Chrome 才有效——这条已写进工具说明，避免下一轮重复踩。
+  - 脚本 `runs/r07/browser_playback.py`（`BASE PASSWORD OUT [CHANNEL] [reopen]`）与 `runs/r07/lab_metrics.py` 保留；尚未并入 `scripts/testing/`。
 
 ## 8. 发布、部署、镜像及二进制身份
 
@@ -205,5 +210,5 @@ PASS no new ERROR lines     count=0
 1. **KJ-R07-003（P1，OPEN）**：一台摄像头 3.7 分钟静默停录。已定位到"`no frames` 看门狗 → 重连 → 每次拨号约 10 s + 退避翻倍"，6 次尝试后才恢复。建议下一轮先量化"单次 MISS 拨号耗时分布"，再决定是否给首次重试一个快速通道（不缩短退避上限，避免打爆摄像头）。
 2. **KJ-R07-009（P2，可疑）**：`record_gap` 告警在 16:19–16:27 连续 6 次以"最后一段结束于 16:03:37"触发，而数据库中 16:07:18 起已有新分段。需要核对 `LastSegmentEnd`（`SELECT MAX(end_ms) …`）在告警协程里的读取时点，确认是读到了旧快照还是分段行写入延迟。
 3. **KJ-R07-005（P2，DEFERRED）**：每观看者一个 x264 转码。6 个并发时 CPU 峰值 38.95%（单核口径，16 逻辑核主机），尚未构成瓶颈；但这是"人数线性增长"的成本，建议在观看者常态 >3 时再做共享编码，届时需要容量测算而不是拍脑袋定并发上限。
-4. **浏览器级播放验收缺失**：本轮改了实时路径却没有真实播放器验证。建议下一轮补一个最小的 Playwright 用例（打开实时页 → 断言首帧时间 → 关闭 → 断言进程数回落），纳入 `scripts/testing/`。
+4. **浏览器级播放验收已补做，但还没进工具链**：本轮用真实 Chrome 验证了播放与"离开再回来"（§7），脚本是 `runs/r07/browser_playback.py`。建议下一轮把它并入 `scripts/testing/`，并固定用 `channel=chrome`——Playwright 自带 Chromium 没有 H.264，用它会得到假阴性。
 5. **24 小时连续运行证据仍然没有**：今天 5 次重启全部是计划内，但"计划内"不能替代"长时间稳定"。建议下一轮不再发版，让 v0.36.4 连续跑满 24 h 后再判定长期稳定性。

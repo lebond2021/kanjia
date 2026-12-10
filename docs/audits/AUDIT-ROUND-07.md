@@ -266,7 +266,7 @@
 
 ## 5. 未验证 / 未执行的检查
 
-1. **浏览器级播放验收**：NOT RUN。无管理员会话，未绕过认证；用"字节送达量 + POC 错误数"作替代证据。
+1. **浏览器级播放验收**：已补做（2026-12-10 16:44–16:46，实验室 `kanjia:v0.36.4` + 真实 Chrome）：`readyState 4`、`videoWidth 1280`、`currentTime` 4 秒内推进 3.74 秒，离开实时页再回来仍为 `readyState 4` 且连续推进；期间录像 3 段 / 0 错误，会话结束后 `hub_viewers 0`。注意 Playwright 自带 Chromium 无 H.264，用它跑同一用例会得到 `readyState 0` 的假阴性。脚本 `runs/r07/browser_playback.py`，尚未并入 `scripts/testing/`。
 2. **回放时间轴 / 导出 / 归档**：NOT RUN。同上。
 3. **24 h / 跨天连续运行**：INCOMPLETE / NOT RUN。今天 5 次重启全为计划内。
 4. **全量 ffprobe 可播放性**：按资源限制未做，只抽样 6 段。
@@ -279,7 +279,7 @@
 2. 主辅码流仍未实现：`role` 写入后无人读取，实际质量取 `min(lens.Quality)`；异地镜头已经在用 `sd`，说明需求真实存在。
 3. 录像删除墓碑（row-first 已做，但崩溃窗口内仍可能留下"文件在、行没了"），只有确认有一致性问题时再实施。
 4. `record_gap` / `camera_offline` 的告警去抖与恢复通知（KJ-R07-009 修完后自然改善）。
-5. 把"浏览器最小播放用例"纳入 `scripts/testing/`，补上本轮缺失的证据类型。
+5. 把"浏览器最小播放用例"并入 `scripts/testing/`（脚本已存在于 `runs/r07/browser_playback.py`，需固定 `channel=chrome`，因为 Playwright 自带 Chromium 无 H.264）。
 
 ## 7. 与上一轮报告的一致性纠正
 
