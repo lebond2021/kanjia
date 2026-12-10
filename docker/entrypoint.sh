@@ -10,12 +10,15 @@ CONFIG="${KANJIA_CONFIG:-/data/config.yaml}"
 NICE_LEVEL="${KANJIA_NICE:--5}"
 
 NICE_CMD=""
-if [ "$NICE_LEVEL" != "0" ] && nice -n "$NICE_LEVEL" true 2>/dev/null; then
+# coreutils' nice prints "cannot set niceness" but still exits 0 when the
+# capability is missing, so exit status alone cannot tell whether the priority
+# was applied. Judge by output instead: silence means it worked (KJ-R07-010).
+if [ "$NICE_LEVEL" != "0" ] && [ -z "$(nice -n "$NICE_LEVEL" true 2>&1)" ]; then
     NICE_CMD="nice -n $NICE_LEVEL"
 fi
 
 IO_CMD=""
-if ionice -c 2 -n 4 true 2>/dev/null; then
+if [ -z "$(ionice -c 2 -n 4 true 2>&1)" ]; then
     IO_CMD="ionice -c 2 -n 4"
 fi
 
