@@ -370,8 +370,20 @@ Round 04 在本地媒体实验室（MediaMTX + ffmpeg 合成流）里确认了�
 
 - **风险**：v0.36.2 的关键帧看门狗不区分消费者。一个网络慢的手机打开直播、落在 GOP 中间、迟迟等不到关键帧，30 秒后就会重启整台摄像头的上游会话——那台摄像头的所有镜头一起断录，而触发者只是个看画面的人。v0.36.2 那次 38 分钟停录的触发点是解码器掉队，换成一个观看者掉队，代价一样、收益为零。
 - **修法**：hub.Kind 区分录像（KindRecord，默认，仍受看门狗保护）与观看（KindViewer，HLS / RTSP 转发 / WHEP / 浏览器直播）。观看路径改用 SubscribeViewer，落后不再重启上游，由订阅者自身或客户端重连恢复。去掉类型过滤后 TestViewerStarvationNeverRestartsTheCamera 立即失败（upstream opened 2 times, want 1）。
-- **重连计时换口径**：旧口径看"录像字节是否停止增长"，而字节只在分段闭合时变化，于是 20 次重连报出 0.02 秒。新口径按会话代次记 down_ms（上一代最后一帧 → 本代会话建立）与 irst_frame_ms（会话建立 → 本代第一帧），20 次实测 566–620 ms + 5.7 s ≈ **6.3 秒真实断流**，并打出 media recovered 一行。
-- **可观测**：新增 kanjia_hub_keyframe_age_seconds、ecord_consumers、iewers、iewers_stalled、down_ms、kanjia_recorder_waiting_keyframe、kanjia_recorder_segment_errors_total；/api/cameras/health 同步补齐，"在线但没在录"可以被看见。
+- **重连计时换口径**：旧口径看"录像字节是否停止增长"，而字节只在分段闭合时变化，于是 20 次重连报出 0.02 秒。新口径按会话代次记 down_ms（上一代最后一帧 → 本代会话建立）与 first_frame_ms（会话建立 → 本代第一帧），20 次实测 566–620 ms + 5.7 s ≈ **6.3 秒真实断流**，并打出 media recovered 一行。
+- **可观测**：新增 kanjia_hub_keyframe_age_seconds、record_consumers、viewers、viewers_stalled、down_ms、kanjia_recorder_waiting_keyframe、kanjia_recorder_segment_errors_total；/api/cameras/health 同步补齐，"在线但没在录"可以被看见。
 - **部署校验**：新增 scripts/deploy_guard.py（pre 11 项 / post 16 项），把"是否出现 first administrator created"这种空库信号变成硬检查。生产实跑 pre 11 PASS、post 16 PASS。
 - **索引对账结论**：Round-05 报告写的"3276 条指向缺失文件"是统计错误（多天索引行 vs 单天文件数）。只读对账：10028 行 / 10031 文件 / 缺失 0，多出来的 3 个是正在写的分段。没有执行任何删除或修改。
 - 未做：观看者隔离的生产复现样本、主辅码流分离、生产带载与 24 小时长跑。
+
+### v0.36.4 已发布：掉队的观看者从缓存恢复，开 GOP 起播不再花屏（2026-12-10）
+
+Round 07 把"每轮主动巡检生产"写成了固定规则（AGENTS 第四节），然后照着它去看了一趟真实运行，两件事立刻暴露出来。
+
+- **观看者掉队 = 永久黑屏**：v0.36.3 为了不让观看者重启摄像头，把它从关键帧看门狗里摘掉了，但没给它任何本地恢复手段。米家摄像头只在会话建立时发一个 IDR，之后可能几小时不发，于是观看者卡住 → 播放器重连 → 又卡住。修法是 `ViewerReseedAfter`（默认 2 秒）：掉队超过这个时间，Hub 把缓存 GOP（每镜头 16 MiB）重放进该订阅者队列，等价于播放器重连后拿到的东西，**完全不碰摄像头会话**，所以不会造成录像缺口；GOP 装不进队列就断开这个订阅者，让播放器重连并从同一份缓存播种。
+- **点开实时预览先花一秒**：生产 6 小时里 24 次 `[hevc] Could not find ref with POC`。HEVC 开 GOP 的关键帧是 CRA，从 CRA 接入时紧随其后的 RASL 前导图像引用了接入点之前的帧，解码器拿不到，于是报错并输出错图直到下一个 IDR。修法是 `media.IsOpenGOPStart` + `media.IsRASL`，在起播点与掉帧后重对齐时丢弃 NAL 8/9——**包括缓冲区里已攒着的那批帧**。第一次只改了循环没改缓冲区，实验立刻显示还剩 4 次错误；两处都改后为 0。本地 A/B：POC 错误 4 → 0，10 秒送达字节 1.44 MB → 4.06 MB。
+- **FFmpeg 终于能对上号**：v0.36.3 生产上 9 个 ffmpeg 进程，日志里一个字都没有。补上 `live: session start/end`（codec/rate/height/preset/lane + 结束原因与时长）与 `FirstKeyMS`（本代从会话建立到**可解码关键帧**的耗时，区分"链路回来了"和"画面回来了"）。顺带确认那 6 个实时转码就是 6 个真实观看会话，不是泄漏。
+- **部署校验逐镜头化**：`deploy_guard.py` 的 `pre` 增加"回滚镜像是否还在本地"、`post` 增加逐镜头 `is recording` 与二进制 sha256 核对，避免"全站最新分段正常、某个镜头已停录"这种假通过。
+- **本地资源真的限住了**：`medialab.py` 给每个容器加 `--cpus/--memory/--pids-limit` 与日志轮转，`bench` 输出峰值摘要（此前只报均值）。
+- **巡检发现但本轮未修**：一台米家摄像头 16:03–16:07 静默停录 3.7 分钟（两路缺口 221.6 s / 232.1 s，6 次重连才恢复）；PTZ 接口 6.2 秒后 500；`record_gap` 告警在录像恢复后仍以旧时间戳连续触发。三条都进了 `docs/audits/AUDIT-ROUND-07.md`，没有为了报告好看而删。
+- 发布与部署：commit `7eb47cc`，tag `v0.36.4`，2026-12-10 16:31 一次计划内重启；`deploy_guard` pre 12 PASS / post 20 PASS。
