@@ -686,7 +686,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts\build_android.ps1
 
 - **`libmiot_camera_lite.so`**：小米摄像头取流库，版权属小米，适用 *Xiaomi Miloco License Agreement*，本仓库不分发。用 `./scripts/fetch_miloco_lib.sh <data_dir>/lib` 或自行放置；缺失时进程能起，但不会建立任何摄像头会话（不做静默降级）。
 - **ONNX Runtime**：`libonnxruntime.so`（1.32），同样自行放置。
-- **模型**：`yolo11n.onnx` 随仓库提供；人脸用的 `yunet.onnx` / `sface.onnx` 放在 `models/` 下，缺失时人脸分区会显示原因而不是崩掉。
+- **模型**：本仓库**不包含任何 `.onnx` 文件**（`models/*.onnx` 在 `.gitignore` 里）。检测模型（`yolo11n.onnx` / `yolov8n.onnx`）与人脸用的 `yunet.onnx` / `sface.onnx` 都要自己放进 `models/`，缺失时人脸分区会显示原因而不是崩掉。模型许可各自独立：Ultralytics 的 YOLO 默认 AGPL-3.0，OpenCV Zoo 的模型看各自目录声明，InsightFace 的 `buffalo_l` 权重仅限非商业研究——详见 `NOTICES.md`。
 - **ffmpeg / ffprobe**：转码、切片、对账都依赖，需在 PATH 里。
 
 小米账号凭据有三种入口（扫码、passToken+userId、refresh_token），token 72 小时有效、单链轮换，`96009` 时会用存过的 passToken 自动重铸。服务单元必须是 `Restart=always`（`deploy/kanjia.service` 已如此）。
@@ -822,7 +822,18 @@ GET /api/faces/clusters?min_size=3&threshold=0.5
 
 每组返回候选 ID、内聚度、时间跨度，以及最接近的已录入人物与相似度。阈值 0.5 时 19 张候选一组都没有；0.45 能凑出一组，但那两张是 51×68 的糊脸，相似度来自噪声。
 
-回扫给每个事件只留一次机会：`events.face_scan_ms` 记着这一遍已经看过它，非零就跳过。没有这个标记时，同一批最新事件会被反复重扫——它们的裁剪质量多在 0.4 上下，够不上「已处理」的门槛，于是每一轮都在做同样的事，看起来像卡住了。想知道老事件为什么没脸，去看它的 `face_status`，不要指望再扫一遍。
+回扫现在是**队列 + 后台消费者**，不是「一次请求跑一段循环」。每个待扫事件在 `face_scan_tasks` 里有一行，状态是 `pending / running / done / failed`：
+
+- **关掉页面也继续**：消费队列的是 `Runtime.Start` 起的后台 worker（`internal/runtime/face_worker.go`），不是 HTTP 请求。提交完就可以关浏览器，剩下的它自己做完。worker 每批 3 个事件、批间停 2 秒，只有一个实例。
+- **看过才算完**：只有真的取到帧、走完判定，才写 `events.face_scan_ms` 并把任务标 `done`。取不到帧（挂载点掉了、那段录像被保留策略删了）不再是「假装扫过」——任务留在队列里重试，原因写在 `last_error` 里。
+- **失败会分类，也会重来**：最多执行 4 次，间隔 2 分钟、15 分钟、1 小时。挂载点掉了（`mount_missing`）、权限暂时不对（`permission`）这类环境故障单独走 30 分钟一轮、**永不判死**，等存储回来自己接着跑；只有真的文件损坏（`corrupt`）、录像被保留策略删掉（`retention_deleted`）才立刻转 `failed`。
+- **不再够不着老事件**：入队是一条 `INSERT OR IGNORE … SELECT`，把整个时间窗一次性排上；消费按 `next_try_ms` 从先到期的开始。以前用事件列表分页（`limit*4`）去找待扫，最近一页都扫过时就再也走不到更老的事件。
+- **中断能接上，交卷要看认领**：`running` 带 10 分钟租约，进程被重启后超时的行会被收回重排；认领时生成 `claim_token`，过期执行者算完也写不回去（写回 0 行，结果丢弃）。
+- **一次只跑一个**：第二个并发的回扫请求直接返回 409，不会两个请求抢同一批事件、写同一批文件名。
+- **有人看就等等，等太久就不等了**：检测到有人在拉实时画面（订阅数 > 1）时 worker 让路，但最多让 10 分钟，不会饿死。要立刻腾出算力可以 `POST /api/faces/scan/pause`，之后 `POST /api/faces/scan/resume`。
+- **失败可以手动重来**：修好挂载点或补回录像之后，点「重试失败项」（`POST /api/faces/scan` 带 `retry_failed:true`），`failed` 的行重新排队；可以再带 `reasons` 只捞某一类原因，默认只捞可能恢复的那几类。
+
+返回值和界面也如实了：以前只报「存了 N 张」，现在报「看了几个事件 / 新存 / 合并 / 挡下 / 待重试 / 录像已不可读 / 被中断 / 队列还剩」。想知道某个老事件为什么没脸，先看它的 `face_status`，再看队列里它的 `last_error`；整体进度看 `GET /api/faces/status` 里的 `queue`（各状态计数、等待退避数、阻塞数、原因直方图）和 `worker`（跑没跑、暂停没、本轮做了几个、让路几次）。
 
 ### 认出来的人会写在事件上
 
@@ -882,7 +893,7 @@ GET /api/faces/clusters?min_size=3&threshold=0.5
 
 ### 回扫历史
 
-设置页「人脸识别 → 从录像回扫」调 `POST /api/faces/scan`，参数 `{"hours": 24, "limit": 40}`（默认 24 小时 / 40 个事件，上限 14 天 / 200）。它对最近含人的事件逐个抽帧、检测、过闸门，通过的存成候选脸。`limit` 是硬上限，因为每个事件都要 seek 一次录像。
+设置页「人脸识别 → 从录像回扫」调 `POST /api/faces/scan`，参数 `{"hours": 24, "limit": 40}`（默认 24 小时 / 40 个事件，上限 14 天 / 200）。它对最近含人的事件逐个抽帧、检测、过闸门，通过的存成候选脸。`limit` 是这一轮最多认领几个事件，不是队列上限——剩下的留在 `face_scan_tasks` 里，由后台 worker 继续做，不需要再点一次。
 
 返回体里是分步计数，用来判断瓶颈在哪：
 

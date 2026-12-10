@@ -1,0 +1,105 @@
+# 媒体管线技术基线（Round 04）
+
+本文是跑通之后的“现状说明书”：一条 RTSP/米家视频从摄像头上行到落成可播放文件，中间经过哪些组件、每个组件归谁所有、出问题时哪一层能被观测到。它不提出改造方案，只记录**读源码 + 本地媒体实验室实测**得到的事实，供后续录像可靠性阶段作为对照基线。
+
+- 证据来源：源码（本文件引用到 `path:line`）、`docs/audits/round-04/media-callchain.md`（逐模块调用链，606 行）、`runs/r04/*.csv`（实验室基准）、`runs/r04/decode-ab-*.json`（编解码 A/B）。
+- 实验室拓扑：`ffmpeg lavfi → MediaMTX 1.11.3 → Kanjia`，1/4/8 路，H.264 与 HEVC 交替，容器内网 `kj-lab`，不接触任何真实摄像头。
+
+## 1. 一条流的完整路径
+
+```
+摄像头/MISS/RTSP
+      │  (1) 上行会话
+      ▼
+internal/source/{misssource,miotsource,rtspsource}
+      │  media.Frame（Annex-B，ArrivalMS 为到达时间）
+      ▼
+internal/hub  ── 每摄像头 1 个 source，GOP 环 + 每订阅者队列
+      │
+      ├──► internal/runtime/live.go      → 实时页（MSE/HLS/WHEP/RTSP 各自再订阅一次）
+      ├──► internal/runtime/motion.go    → internal/decode → ONNX → 事件
+      ├──► internal/runtime/face*.go     → 人脸候选（事件抽帧或录像回扫）
+      └──► internal/runtime/runtime.go consume → internal/recorder → 分段文件 + segments 行
+```
+
+关键结论：
+
+1. **一个逻辑摄像头只有一条上行会话**，与是否有人在看、是否录像、是否开 AI 无关。`runtime.go:522` 无条件 `r.hub.Subscribe(id)`，hub 在第一个订阅者出现时拨号（`hub.go:325-346`）。
+2. **主/辅码流在建摄像头时就定了**，不能按消费者分别选择。`handlers_cameras.go:379-384` 写入 `Role`，但没有任何读取方；实际清晰度取 `min(lens.Quality)`（`runtime.go:428-429`）并广播给所有通道（`miotsource.go:147`、`misssource.go:230`）。`hd/sd` 只在 `runtime.go:479-488` 做降级。
+3. **MISS 是唯一的例外**：一个通道一条客户端连接（`misssource.go:143-149`），因此“多人看同一台米家摄像头”时上游连接数随通道数增长，与 RTSP 的共享模型不同。
+
+## 2. 会话状态模型（现状）
+
+系统里没有“会话对象”，也没有“已连接但无媒体”这个状态。
+
+- 只有 `r.camStatus map[string]int`（`runtime.go:555-565`），其中 `4` 表示在线（`alerts.go:127`）。
+- MISS/miotlib 在**会话建立时**就报 4（`misssource.go:247`、`miotsource.go:152-154`）；只有 RTSP 会等到第一个访问单元（`rtspsource.go:155-160`）。
+- 真正的“帧还在不在来”只存在于 `hub.Stats()`（`hub.go:252`），而 `handlers_metrics.go:45` 暴露的是那个整数。
+
+Round 04 之前，这就是运维看到的全部：一个“在线”的摄像头可以十分钟没有一帧，页面和指标都不会变。本轮补的 `GET /api/cameras/health` 直接给出 `last_frame_ms / last_key_ms / first_frame_ms / stalled`（见 §6），但**上游会话状态机本身没有重做**，仍以“重新拨号”作为唯一恢复手段。
+
+## 3. 重连
+
+三层各自重连，互不知情：
+
+| 层 | 位置 | 退避 | 抖动 |
+|---|---|---|---|
+| hub（RTSP 等） | `hub.go:369-406` | 表 `{200ms…30s}`，之后 `minInt(extra+1,8)` 倍增，封顶 2 分钟（`hub.go:64-77`） | 无 |
+| MISS 内层 | `misssource.go:178-203` | 1 s 起倍增，封顶 30 s | 无 |
+| miotlib/tutk | `tutk/conn.go:167-190` | 不在本项目代码内 | — |
+
+断流判据是 `StallAfter`（默认 10 s 无帧即强制重连），本轮在 `hub.Stats` 里把它显式化成 `Stalled` 字段，避免“看起来在线其实没帧”。
+
+## 4. 流共享与背压
+
+- GOP 环每镜头 16 MiB（`hub.go:83-84`），订阅者队列 256 帧（`hub.go:80-81`）。
+- 慢订阅者**不阻塞**发布者：队列满时丢弃，并跳到下一个关键帧（`hub.go:597-624`）。
+- **录像走的是同一条订阅者路径**（`runtime.go:609`）。录像不是特权消费者，它与页面、AI 一样排队；好处是实现简单，代价是队列策略同时决定了录像的完整性。这一点是后续“录像优先”工作的入口。
+
+## 5. FFmpeg 进程清单
+
+七个 spawn 点，全部 `exec.CommandContext`：
+
+| 用途 | 位置 | 说明 |
+|---|---|---|
+| RTSP 拉流 | `rtspsource.go:115` | `-c:v copy` + 本轮新增的 `-bsf:v dump_extra=freq=keyframe` |
+| 解码取帧 | `decode.go:278` | `-f rawvideo`，本轮改为按首包嗅探选择 `h264`/`hevc` 解复用器 |
+| 实时页转码 | `live.go:165` | 仅在需要转码时 |
+| HLS 切片 | `hls.go:184` | |
+| WHEP | `whep.go:286` | |
+| 转码工具 | `transcode.go:66` | |
+| 移动侦测降采样 | `motion.go:561` | |
+| ffprobe | `rtspsource.go:208`、`reconcile.go:294` | 建摄像头探测、录像对账 |
+
+实验室 8 路 640x360 稳态下是 16 个 ffmpeg（每路 1 个拉流 + 1 个解码），与“每路会话共享”一致。分段切换瞬间会短暂多出若干进程（`segments` 增长时 `pids` 从 17 跳到 23），来自分段索引与探测路径，属于已知的进程churn，本轮未改。
+
+## 6. 可观测性（本轮新增）
+
+`GET /api/cameras/health`（`requireAuth`，只读）返回：
+
+- 每摄像头：`online`（配置/会话层面）、`running`、`stalled`、`codec`、`subs`、`frames`、`resets`、`reconnects`、`drops`、`last_frame_ms`、`last_key_ms`、`first_frame_ms`、`last_error`。
+- 每镜头：`recording`、`open`、`bytes`、`segments`、`segment_errors`、`dropped`、`last_end_ms`、`waiting_key`、`mode`。
+- 存储：`root`、`volume`（挂载身份）、`ok`、`why`。
+
+指标保持低基数：没有 event id、镜头 id、错误原文进标签。`kanjia_recorder_segment_errors_total` 与 `segments.error` 列为同一事实的两个出口：一个是速率，一个是可查询的历史。
+
+## 7. 时间戳与分段
+
+- 帧的 PTS 一律取**到达时间**（`miotsource.go:199`、`misssource.go:301-339`、`rtspsource.go:165`）；设备时间只写入 `SrcTS` 供诊断。
+- 录像自己维护 `dts` 累加器（`recorder.go:663-677`），重连导致时间不连续时以 `Close("gap")` 结束当前分段（`recorder.go:364-368`），不会把两段拼成一个坏文件。
+- 分段文件用**最终文件名**直接创建（`recorder.go:527`），`Sync()` 后 `Close()`（`:749-754`），再写 `segments` 行。文件先于行存在，由 `reconcile.go:43-149` 的 90 秒冷却期覆盖这段窗口。
+- 本轮补的两点：`Sync/Close` 失败不再被当成正常分段（`SegmentInfo.Error` + `segments.error` 列 + `segment_errors` 计数）；单个摄像头重连只重置**自己**的镜头（`Manager.ResetLens`），不再切断全站录像。
+
+## 8. 本轮的三个确证缺陷（详见 ROUND-04-REPORT.md）
+
+1. **KJ-R04-001**：RTSP 源用 `-c:v copy -f h264` 输出，SPS/PPS 留在 extradata，裸流复用器不写 extradata，录制器在关键帧里找不到参数集，**RTSP 摄像头一条录像都写不出来**。修复：`-bsf:v dump_extra=freq=keyframe`。
+2. **KJ-R04-002**：解码器硬编码 `-f hevc`，H.264 流被 hevc 解复用器吞掉且不报错，**H.264 镜头永远 0 帧、0 移动事件**；异常被 `tailWriter` 吞掉，日志只有一句“ffmpeg exited, restarting”。修复：按首包嗅探选解复用器，并把 stderr 尾行带进错误。
+3. **KJ-R04-003**：任一摄像头 `reset` 会调用 `Manager.Reset()`，关闭**所有**摄像头的当前分段，一次闪断让全站录像碎成多段。修复：`ResetLens(lens)`。
+
+## 9. 尚未解决的部分
+
+- 分段没有大小上限：一直不产生 IDR 的摄像头会把一个文件写到无限大（`recorder.go:421-427` 只在关键帧检查时长）。
+- 保留策略删除与播放索引之间没有“已删但仍在播放列表里”的显式状态。
+- MISS 每通道一条连接，多客户端场景下上游连接数线性增长。
+- 模型内容指纹只做隔离，不做重算；本轮不重写特征库（见 ROUND-04-REPORT.md §7）。
+- 带载性能只测了本地合成流，真实米家设备与生产负载未测（生产授权未给）。

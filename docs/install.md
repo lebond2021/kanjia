@@ -68,7 +68,7 @@ msg="MIoT library loaded" version=v0.1.7 path=/vol5/1000/kanjia/lib/libmiot_came
    ```bash
    curl -s -X POST http://<host>:8600/api/cameras \
      -H "Authorization: Bearer <token>" -H 'Content-Type: application/json' \
-     -d '{"name":"indoor","did":"1036357973","model":"chuangmi.camera.039a01","host":"192.168.50.18","channels":1}'
+     -d '{"name":"indoor","did":"1036357973","model":"chuangmi.camera.039a01","host":"192.168.1.10","channels":1}'
    ```
 
    `channels: 2` 用于双摄机型（`isa.camera.hlmax`、`xiaomi.camera.082ac1`、`chuangmi.camera.068ac1/111ac1/72ac1`、`mxiang.camera.c500ch`、`isa.camera.cw501d`）。

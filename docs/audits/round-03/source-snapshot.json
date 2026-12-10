@@ -1,0 +1,453 @@
+{
+  "head": "f9911afc9cafde922de1ed95abf6ecde03f3b1d3",
+  "branch": "main",
+  "describe": "v0.35.1-dirty",
+  "dirty": true,
+  "tracked_changes": [
+    {
+      "path": ".github/workflows/ci.yml",
+      "sha256": "5ce00901c272fa55174c0f2838ec9dd8dd4db4710b1474d47a572bf1536b08c2",
+      "bytes": 3979
+    },
+    {
+      "path": "Dockerfile",
+      "sha256": "b4703b9ee26a952530a4b0e6aa9c96b6c712a49dbddd6591abe0827cbc71799a",
+      "bytes": 1252
+    },
+    {
+      "path": "NOTICES.md",
+      "sha256": "f0b8da8ac4831e1b55583415f98497d1fc025f0a8b11d2588e8394cbeda52a6d",
+      "bytes": 5034
+    },
+    {
+      "path": "README.md",
+      "sha256": "9ebb97919cbf935c8902bd1c1cb9732befa96393fb635eb0db01b549c33221e8",
+      "bytes": 89649
+    },
+    {
+      "path": "docs/design-notes.md",
+      "sha256": "7802c4b64d1f50f3e1ecd12768a17e79066d09f79496778437d9560187a00473",
+      "bytes": 178093
+    },
+    {
+      "path": "docs/roadmap.md",
+      "sha256": "133731cafc5870f0e7391e5fa293807613c278772cdd39d28a91efe7629f39ad",
+      "bytes": 28521
+    },
+    {
+      "path": "go.mod",
+      "sha256": "a2ed77b7d0086f40f9e66e5ac6a1e23011a51c44c7e1a03b009fc97b9e935101",
+      "bytes": 1829
+    },
+    {
+      "path": "go.sum",
+      "sha256": "3dce87806a3e120e1023b392d886c11b436b17b2a46ac7b26f7b453a4d298c32",
+      "bytes": 10397
+    },
+    {
+      "path": "internal/face/engine.go",
+      "sha256": "8aeb6ed575d50c7ffa40347ef00a3e42b7c60b481307247fc7252c2bce89d821",
+      "bytes": 10574
+    },
+    {
+      "path": "internal/httpapi/handlers_cameras.go",
+      "sha256": "75cfc9065923e13c419bf380d3efa1458bb86c05ebac2175360bf31b0dea62a7",
+      "bytes": 26775
+    },
+    {
+      "path": "internal/httpapi/handlers_face_scan.go",
+      "sha256": "5aea79df35835fed5c9a9a60faa8e7577d1d7d5a5ba1f05622176db6646e2be4",
+      "bytes": 5714
+    },
+    {
+      "path": "internal/httpapi/middleware.go",
+      "sha256": "6729a20c1f5d0ba54e957062bf1a93e436732dbc177ee7e1bc509900fd14cc05",
+      "bytes": 9703
+    },
+    {
+      "path": "internal/httpapi/router.go",
+      "sha256": "93219fab2cbb6383b7d8783b9b4266b7216ac5039b4760161f1cab153da1fce8",
+      "bytes": 13595
+    },
+    {
+      "path": "internal/hub/hub_test.go",
+      "sha256": "5de7f95e08cb30e126adcd75f84aadec310bbb67e66704c4e8000fca219dd3b5",
+      "bytes": 8746
+    },
+    {
+      "path": "internal/recorder/recorder.go",
+      "sha256": "e41c0bb46b80ec9ad8c378080c6f5e0b3f58ac080c8a067f5a17ad9385549022",
+      "bytes": 22664
+    },
+    {
+      "path": "internal/runtime/face.go",
+      "sha256": "37d011ff4fe4d849816aaa7afc1e480d83fda2ce575902cc07551fe9937ccce0",
+      "bytes": 46866
+    },
+    {
+      "path": "internal/runtime/face_native.go",
+      "sha256": "08810680c5fed2998acfcc118fdf52d49d3ab01ecacfd718bc8f72eaa1a35a15",
+      "bytes": 13981
+    },
+    {
+      "path": "internal/runtime/face_scan.go",
+      "sha256": "cf711b51f8fef60dcdbcbe694a6ea0f7a316be0da7442f24bfa2927bbee1b14c",
+      "bytes": 23039
+    },
+    {
+      "path": "internal/runtime/face_scan_test.go",
+      "sha256": "64976c9c7ca58fe369cb2b7903402baf3dab59ad4a0b71e555b88912a8ad833a",
+      "bytes": 16355
+    },
+    {
+      "path": "internal/runtime/face_store.go",
+      "sha256": "eb43e6b85a5f2a498054a3dd7438f00e773acf8be494e2b29c985268b943cea1",
+      "bytes": 6154
+    },
+    {
+      "path": "internal/runtime/runtime.go",
+      "sha256": "77d949cffd4aad6e02c5349cf6a4de865933830108a11c0b2c69f8476d051f18",
+      "bytes": 25840
+    },
+    {
+      "path": "internal/store/events.go",
+      "sha256": "f9ac03029a837e88937c36dca46eae0e4ff9dd45e1a088479043a48fe1c8b74f",
+      "bytes": 14668
+    },
+    {
+      "path": "internal/store/face_candidates.go",
+      "sha256": "2e670a5d6f95fc219b9dfabe9b010fef099db8426c12edd4f44f861da1c619b6",
+      "bytes": 13851
+    },
+    {
+      "path": "internal/store/face_candidates_backfill_test.go",
+      "sha256": "3d81031f8c17635f0ce5c42cbb39393dee075f31fcb4a7fd796eae5ad65fdaef",
+      "bytes": 3556
+    },
+    {
+      "path": "internal/store/face_candidates_test.go",
+      "sha256": "61ab144acb10ea3c85c68e34f5689933e379b8c5dec9e3c82a4e43d6f86c3c18",
+      "bytes": 4015
+    },
+    {
+      "path": "internal/store/persons.go",
+      "sha256": "2e9a2a046eb53a39ac1f053dcc2bd161180e2899f3e066a1e40d3698ecdddbf9",
+      "bytes": 13551
+    },
+    {
+      "path": "internal/store/schema.sql",
+      "sha256": "e4f883e11568a37066953bf423b34c91c56f5b8103a39728e9fa4a8243e41e80",
+      "bytes": 13048
+    },
+    {
+      "path": "internal/store/store.go",
+      "sha256": "8aee6fb4ef291734182e72cb66b3ce92a510def03e271822288ab287a986a483",
+      "bytes": 26188
+    },
+    {
+      "path": "internal/web/dist/assets/js/views/settings.js",
+      "sha256": "1941086d55852a920f0fc757ee3c09d3308f1aa4bdb7e67663d63e7d46c5f0e7",
+      "bytes": 160180
+    },
+    {
+      "path": "scripts/_sftp_speed.py",
+      "sha256": "8c20bca685e6525a5a47f191579f50747cd8e616ae15bd914aaed3baca0e40bc",
+      "bytes": 1056
+    },
+    {
+      "path": "scripts/check_m2.py",
+      "sha256": "318963e86732d979f053a9c5318ca3a4ceaa95140497222523eb1e432d095680",
+      "bytes": 2780
+    },
+    {
+      "path": "scripts/deploy.py",
+      "sha256": "43278082ab53ae8183eb2747c0236a4585f9b2ff22e985b1fccad4e474c4e9bc",
+      "bytes": 11172
+    },
+    {
+      "path": "scripts/nas.py",
+      "sha256": "facedeb49d4492e80eaee3246f75274dc2f98bd31f738ab40087658cfc9c354d",
+      "bytes": 1626
+    },
+    {
+      "path": "scripts/remote_py.py",
+      "sha256": "e18f95d2057d08f7f2bd6302328c64350ce7709b4c2efc15ef9c47e0e30c4b90",
+      "bytes": 1403
+    },
+    {
+      "path": "scripts/reset_admin.py",
+      "sha256": "c1eaf7b20cba4b540463d8d7a88807cd0e308b4c4620786e7626e7bc0092e47b",
+      "bytes": 2456
+    },
+    {
+      "path": "scripts/verify_m2.py",
+      "sha256": "7a4c96a97de945994651698ced67d40d29afabb5ee25b5d3e564fdcf93bdc3ba",
+      "bytes": 5764
+    }
+  ],
+  "untracked": [
+    {
+      "path": ".dockerignore",
+      "sha256": "64a3294b7d736d6542182bf0445735ac6532787f557a0d7c88b097101f93c3b3",
+      "bytes": 320
+    },
+    {
+      "path": ".githooks/pre-commit",
+      "sha256": "2768363518a207234207595ff9ee579a9161c3b4e5d91feca51161eefd7dae03",
+      "bytes": 880
+    },
+    {
+      "path": "SECURITY.md",
+      "sha256": "2011bf810610c4ab824ae081c4eb562386a4a7dd8af69afe4250f30efeccbac5",
+      "bytes": 4263
+    },
+    {
+      "path": "docs/audits/AUDIT-ROUND-02.md",
+      "sha256": "6bf8e3f5327f7c87dddc18f14f16ca1c94dd7882d592e0723c2db89eb8b8824a",
+      "bytes": 22668
+    },
+    {
+      "path": "docs/audits/AUDIT-ROUND-03.md",
+      "sha256": "945ec293b40e9c3f698f66583db7d7c610530613be4e77bac03d8a510f94706d",
+      "bytes": 11256
+    },
+    {
+      "path": "docs/audits/ROUND-01-REPORT.md",
+      "sha256": "8da542b731b84a9554250f9e3d72bfd454ea9363ca2b6ca8999fc8936f56b107",
+      "bytes": 49816
+    },
+    {
+      "path": "docs/audits/ROUND-02-REPORT.md",
+      "sha256": "6c7b312e0fb047947c30b84ec8827d2b30ab1a17952d55f1bcc51eafbc4358c0",
+      "bytes": 68348
+    },
+    {
+      "path": "docs/audits/ROUND-03-REPORT.md",
+      "sha256": "580317edf07c5c1c86d05a0598b20323cbec505448becbf65b3dcd98e70bd04f",
+      "bytes": 42299
+    },
+    {
+      "path": "docs/audits/round-03/benchmark.csv",
+      "sha256": "710604edf810bf6df6398e0fd1d48a91a19a72e06dcff6650231b01c01bceb86",
+      "bytes": 2113
+    },
+    {
+      "path": "docs/audits/round-03/compare.csv",
+      "sha256": "8c9eeb568488c8f9343f584bc87561cf4cd03a10ccc27f2a0b7a7356cf58b867",
+      "bytes": 993
+    },
+    {
+      "path": "docs/audits/round-03/issue-register.json",
+      "sha256": "0d556b85b0c71ea4c8d1e08da41c509a60ff55d31588d0843c032c7d926e47ae",
+      "bytes": 8821
+    },
+    {
+      "path": "docs/audits/round-03/release-gates.json",
+      "sha256": "4e98a4f50eb3451e461d8d6fdd255edeaae30e4fcc48c26b8c5edceb1637f8f0",
+      "bytes": 5618
+    },
+    {
+      "path": "docs/audits/round-03/soak-summary.csv",
+      "sha256": "d69efadde405817fc5c077e8ef075b58bb80b24d6de9e12bbfc49b48d6480e80",
+      "bytes": 468
+    },
+    {
+      "path": "docs/audits/round-03/source-snapshot.json",
+      "sha256": "9e0f0fc84979d19002b595aa250d19f71fac8e0e986599cb3e819a8df6ab09fb",
+      "bytes": 13074
+    },
+    {
+      "path": "docs/audits/round-03/test-results.json",
+      "sha256": "64c05144cfea11dfae62c8187eeb4644c4e922025a02761b3775cafcad8146bf",
+      "bytes": 5518
+    },
+    {
+      "path": "docs/plans/ROUND-03-IMPLEMENTATION.md",
+      "sha256": "dbca405ea724beed085245b549f7ff4b996abfd1176c873498bb8449660e51d8",
+      "bytes": 18233
+    },
+    {
+      "path": "docs/release-notes-v0.36.0.md",
+      "sha256": "b112a356a21391be482311a8c253b967886344de454f6d4692242211c0ebdefa",
+      "bytes": 17742
+    },
+    {
+      "path": "internal/face/identity.go",
+      "sha256": "11f11fa45350ca322e2ebed33c4974f2c1b9fe302c06a1ad4f6711f406ab5a02",
+      "bytes": 2268
+    },
+    {
+      "path": "internal/face/identity_test.go",
+      "sha256": "de6c2cdb95bddb4b662b1f5c7e3e10ac37deb8875eb30c2a551e4eab793d82bf",
+      "bytes": 3385
+    },
+    {
+      "path": "internal/httpapi/faces_scan_api_test.go",
+      "sha256": "6b0f6e3539767d77aa7852d5caa2dbce19e3335a2e92b7d6cf9cd4ec2f152cd8",
+      "bytes": 9440
+    },
+    {
+      "path": "internal/httpapi/security_headers_test.go",
+      "sha256": "4c02160ee3c5a1551a5652d8487387f60157a69347883fa358c1b3b6b3736f44",
+      "bytes": 1576
+    },
+    {
+      "path": "internal/recorder/rootcheck_test.go",
+      "sha256": "c2a66915f1dd69f3d6a8b5808aadaff22e15530ad6ab2069758a81e8a4123079",
+      "bytes": 2535
+    },
+    {
+      "path": "internal/runtime/face_native_media_test.go",
+      "sha256": "d4da646c53138fd77ef1bc964b0b1fae3e5df9e2cc1feb50b4b8571b7f8d29e1",
+      "bytes": 5692
+    },
+    {
+      "path": "internal/runtime/face_reconcile.go",
+      "sha256": "a54ef3e6ec082e5685d00c8836f65efc748cdc72833a3efacac102c07abe04ca",
+      "bytes": 5591
+    },
+    {
+      "path": "internal/runtime/face_reconcile_test.go",
+      "sha256": "013098a7b3909156dfe953708ea391b0c7177bed82ef0413bec62f6af043bfcd",
+      "bytes": 4454
+    },
+    {
+      "path": "internal/runtime/face_scan_classify.go",
+      "sha256": "548aa9917d7fad6f3f2838b22c9725f55d9c607290f1428c150a8900fbb27a3b",
+      "bytes": 6563
+    },
+    {
+      "path": "internal/runtime/face_scan_commit_test.go",
+      "sha256": "2a9798a1cb48ea616b2f373ac8ee3c0831d3e83c8f740172f785fd7f62d142b6",
+      "bytes": 3987
+    },
+    {
+      "path": "internal/runtime/face_worker.go",
+      "sha256": "33f5f6052cd61b0ea8ba5d9fe9d96103cf0673326d37f7978e3d43f00a627f84",
+      "bytes": 11309
+    },
+    {
+      "path": "internal/runtime/face_worker_fairness_test.go",
+      "sha256": "4d7f58036331629738bc64030d5f74ecc8b419f7771dbedd929a33e9f5abf680",
+      "bytes": 4199
+    },
+    {
+      "path": "internal/runtime/storage_dev_linux.go",
+      "sha256": "f79a848dbf0bff2013dec267803b356c67f82aa6d3f14cacce9d0919c2cb4e27",
+      "bytes": 446
+    },
+    {
+      "path": "internal/runtime/storage_dev_other.go",
+      "sha256": "6f9fd3935dca282813aaaba496d2272bac2f8a59e4fec483bbbcda44d1a57bde",
+      "bytes": 253
+    },
+    {
+      "path": "internal/runtime/storage_guard.go",
+      "sha256": "bbc7d5c66ae66a48f44d6d1280c30cbc6834d28524fb6dbfbfd4c15fdb2fb1cb",
+      "bytes": 3274
+    },
+    {
+      "path": "internal/runtime/storage_guard_linux_test.go",
+      "sha256": "f8ad61b3dcec1cc126942a02bd05220871bb6a757ddc36ae833e1919a288f037",
+      "bytes": 2495
+    },
+    {
+      "path": "internal/runtime/storage_guard_test.go",
+      "sha256": "9e83d72f93f5ddf592eecd08629d8590c1ed55b36ea9b833aaa13a886d0ba30b",
+      "bytes": 1693
+    },
+    {
+      "path": "internal/store/backup_restore_test.go",
+      "sha256": "96e0601a0081cd086a9eb9985fd8b1d87b6a1c513631046db6d15816406ce517",
+      "bytes": 2316
+    },
+    {
+      "path": "internal/store/face_file_refs.go",
+      "sha256": "4fe35f22a5bc54b8f4ea9f7da6596d5161792cf0790f96ce6a3cac46305d48a2",
+      "bytes": 1472
+    },
+    {
+      "path": "internal/store/face_model_state.go",
+      "sha256": "bee74d7200eb062e0f042e1aa9db101d6bc66d0bee2a6938a47b85cb56ead2f9",
+      "bytes": 4119
+    },
+    {
+      "path": "internal/store/face_model_state_test.go",
+      "sha256": "ed0edbdf76a3520b9799c38c5764ab38b913809f3d95b2e0b2a7c67b934bf460",
+      "bytes": 5509
+    },
+    {
+      "path": "internal/store/face_scan_commit.go",
+      "sha256": "b7fcec566b8d71a6537aa633b7f3a7bbff1eeb96fc604248b09af43e809f2549",
+      "bytes": 6112
+    },
+    {
+      "path": "internal/store/face_scan_commit_test.go",
+      "sha256": "9d41b9f4d36f279420051c07f658ed22f275abcb848498d736bb0198597729f8",
+      "bytes": 7811
+    },
+    {
+      "path": "internal/store/face_scan_queue_scale_test.go",
+      "sha256": "f0813081e620d9f35b0a50c97354dc6dac30d00c7238ebcae2be1db92494d9e2",
+      "bytes": 5012
+    },
+    {
+      "path": "internal/store/face_scan_tasks.go",
+      "sha256": "4cdb9b02ce1a353d2e5c73150007b97e4d3f4dcc0e51d8c62bc69d325194ade7",
+      "bytes": 22688
+    },
+    {
+      "path": "internal/store/face_scan_tasks_test.go",
+      "sha256": "afc53eb51483f3ba0e05be3082cc4a3d31330bf1c35e42b592471520262a7fb7",
+      "bytes": 32138
+    },
+    {
+      "path": "internal/store/migrate_v035_test.go",
+      "sha256": "c0a115004dbc6b3229c305e2364d9b341d61c7dc610dc3cf7bdd8f3478e5dac3",
+      "bytes": 10025
+    },
+    {
+      "path": "internal/store/testdata/schema-v0.35.1.sql",
+      "sha256": "91301eea36d5b65ba4a050f90a882c23afed115ef765afe3c7358120ebdfb029",
+      "bytes": 9719
+    },
+    {
+      "path": "scripts/_ssh.py",
+      "sha256": "cce1a5a0315ab878f1cb922270bc916d0023dacd0685ab21a9fe4c88c8692feb",
+      "bytes": 1996
+    },
+    {
+      "path": "scripts/check_js_syntax.py",
+      "sha256": "bec651b0c0a9493fde607f707ae19525695c70d445353afa88fc5421e7e86c90",
+      "bytes": 2349
+    },
+    {
+      "path": "scripts/check_secrets.py",
+      "sha256": "d6f81c2a16a360661f1805dfbbc561a83afc6abacb9d7c9dfc5b4141a26b7877",
+      "bytes": 10103
+    },
+    {
+      "path": "scripts/gate.sh",
+      "sha256": "271db927d7a1b01415be1ce91b62504cfd0e85091aec86e5cdc99c8628a2bebc",
+      "bytes": 2541
+    },
+    {
+      "path": "scripts/secrets-allow.txt",
+      "sha256": "f6cadec13d77cdbde8108d1868202131e30afe96b8bbf054e94f630666f26f68",
+      "bytes": 650
+    },
+    {
+      "path": "scripts/soak_summary.py",
+      "sha256": "01d7ce1d1cc079cef33dde9ea53388775cd5edc37455cb8712833cd49d90f412",
+      "bytes": 4882
+    },
+    {
+      "path": "scripts/source_snapshot.py",
+      "sha256": "665e8639d26f993a558766669e417c537838986bf934c2941a3c1c4820dc2916",
+      "bytes": 3656
+    }
+  ],
+  "diffstat_tail": " 36 files changed, 2068 insertions(+), 285 deletions(-)",
+  "status_lines": 77,
+  "note": "working tree snapshot; this is not a commit. A release asset must be built from a commit whose id is recorded here, not from this manifest."
+}

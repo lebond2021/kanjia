@@ -1,0 +1,159 @@
+{
+  "round": "03",
+  "generated": "2026-12-09",
+  "environment": {
+    "host": "Windows 10.0.26300, 16 CPUs, Docker Desktop 29.9.3 (WSL2)",
+    "go": "container golang:1.26-bookworm (go1.26.12)",
+    "node": "24.21.0 on the host (the golang image has no node)",
+    "ffmpeg": "5.1.9-0+deb12u1 inside the golang image after apt install",
+    "browser": "mcr.microsoft.com/playwright/python:v1.49.0-jammy (chromium 1148), playwright 1.49.0 installed via pip",
+    "note": "scripts/go.ps1 cannot run here: the PowerShell execution policy blocks .ps1 files. Every Go command was run through docker directly."
+  },
+  "results": [
+    {
+      "id": "T01",
+      "command": "python3 scripts/check_encoding.py",
+      "exit": 0,
+      "result": "693 files scanned, 0 with problems",
+      "kind": "local"
+    },
+    {
+      "id": "T02",
+      "command": "python3 scripts/check_secrets.py",
+      "exit": 0,
+      "result": "721 files scanned (working tree), no findings",
+      "kind": "local"
+    },
+    {
+      "id": "T03",
+      "command": "python3 scripts/check_secrets.py --history",
+      "exit": 1,
+      "result": "2 findings: commits 8bfe7bc and 911524e contain a literal credential assignment (the known leak). Expected to fail until history is rewritten; rotation is the fix, not the scan.",
+      "kind": "local"
+    },
+    {
+      "id": "T04",
+      "command": "python3 scripts/check_secrets.py --strict",
+      "exit": 1,
+      "result": "220 findings, all private-address or sudo-echo-variable advisories (no credential). Log: runs/r03/secrets-strict.txt",
+      "kind": "local"
+    },
+    {
+      "id": "T05",
+      "command": "CGO_ENABLED=1 go build ./...",
+      "exit": 0,
+      "result": "ok",
+      "kind": "container"
+    },
+    {
+      "id": "T06",
+      "command": "go vet ./...",
+      "exit": 0,
+      "result": "ok",
+      "kind": "container"
+    },
+    {
+      "id": "T07",
+      "command": "go test -count=1 ./...",
+      "exit": 0,
+      "result": "all packages ok (store 8.9s, httpapi 14.0s, runtime 8.9s, hub 1.0s)",
+      "kind": "container"
+    },
+    {
+      "id": "T08",
+      "command": "go test -count=1 -v ./... | grep -c '^--- PASS'",
+      "exit": 0,
+      "result": "529 PASS / 0 FAIL / 4 SKIP (the 4 SKIPs are the ffmpeg media tests; they pass in T11)",
+      "kind": "container"
+    },
+    {
+      "id": "T09",
+      "command": "go test -race -count=1 ./internal/store/ ./internal/runtime/ ./internal/httpapi/ ./internal/hub/",
+      "exit": 0,
+      "result": "ok: store 115.5s, runtime 21.6s, httpapi 49.9s, hub 2.0s; no DATA RACE",
+      "kind": "container"
+    },
+    {
+      "id": "T10",
+      "command": "go run golang.org/x/vuln/cmd/govulncheck@v1.10.0 ./...",
+      "exit": 0,
+      "result": "No vulnerabilities found.",
+      "kind": "container"
+    },
+    {
+      "id": "T11",
+      "command": "go test ./internal/runtime/ -run 'TestFrameAt' -count=1 -v (ffmpeg 5.1.9 installed)",
+      "exit": 0,
+      "result": "4/4 PASS: real recording, past-the-end, open-vs-broken segment, missing+empty file",
+      "kind": "container+ffmpeg"
+    },
+    {
+      "id": "T12",
+      "command": "python3 scripts/check_js_syntax.py (host, node 24)",
+      "exit": 0,
+      "result": "20 files checked, 0 with problems. Inside the golang image the same script exits 2 (node absent) by design.",
+      "kind": "local"
+    },
+    {
+      "id": "T13",
+      "command": "python3 runs/r03/e2e_faces.py (Playwright, chromium, real container)",
+      "exit": 0,
+      "result": "17/17 checks passed: login, face section, queue line, status API agreement, pause/resume + reload persistence, scan error text, CSP report-only clean, no page errors, reconcile dry-run + delete refusal",
+      "kind": "browser"
+    },
+    {
+      "id": "T14",
+      "command": "docker build --build-arg VERSION=v0.36.0-rc1 --build-arg COMMIT=f9911af -t kanjia:v0.36.0-rc1 . && docker run --rm kanjia:v0.36.0-rc1 -version",
+      "exit": 0,
+      "result": "kanjia v0.36.0-rc1 (f9911af) linux/amd64 go1.26.12; image sha256:650e1637d3cb…; smoke container running healthy; served settings.js contains fScanPause",
+      "kind": "docker"
+    },
+    {
+      "id": "T15",
+      "command": "go build -trimpath -ldflags '-s -w -X …Version=v0.36.0-rc1 -X …Commit=f9911af' -o runs/r03/kanjiad-linux-amd64 ./cmd/kanjiad",
+      "exit": 0,
+      "result": "20,667,344 bytes, sha256 f51c42cb0035ab9fd1001f0c2e409dd47cb88248c7ad2c1f40ac462c5ac7ef3b, `kanjia v0.36.0-rc1 (f9911af) linux/amd64 go1.26.12`",
+      "kind": "container"
+    },
+    {
+      "id": "T16",
+      "command": "bash scripts/gate.sh (golang image, WITH_NODE=0 WITH_FFMPEG=0 WITH_DOCKER=0)",
+      "exit": 0,
+      "result": "fail=0 skip=3 (node, ffmpeg, docker run separately); log runs/gate.log",
+      "kind": "container"
+    },
+    {
+      "id": "T17",
+      "command": "python3 scripts/soak_summary.py runs/r03/soak-idle.csv docs/audits/round-03/soak-summary.csv",
+      "exit": 0,
+      "result": "58 samples over 1784 s (planned 1800 s, COMPLETE); health 58/58 ok; worker.loop true 58/58; restarts 0; cpu avg 0.14% max 3.97%; rss avg 34.2 MiB max 146.7 last 22.4",
+      "kind": "soak"
+    }
+  ],
+  "not_run": [
+    {
+      "item": "线上 GitHub Actions",
+      "reason": "无法从本机触发；脚本等价执行，不能声称线上通过"
+    },
+    {
+      "item": "2 小时 / 24 小时长跑",
+      "reason": "本轮只完成 30 分钟空闲基线，见 ROUND-03-REPORT.md §11"
+    },
+    {
+      "item": "生产 A/B 真机对照（阶段 G）",
+      "reason": "凭据事故未闭环 + 未获生产授权，BLOCKED"
+    },
+    {
+      "item": "配对带载性能（阶段 H）",
+      "reason": "需要真实摄像头与生产规模负载，本机无设备，NOT RUN"
+    },
+    {
+      "item": "生产灰度与回滚演练（阶段 I2/I3）",
+      "reason": "未获授权，BLOCKED"
+    },
+    {
+      "item": "真实模型推理（人脸检测/识别）",
+      "reason": "环境中没有任何 .onnx 模型文件；模型身份与隔离逻辑由单元测试覆盖，端到端识别率未验证"
+    }
+  ]
+}

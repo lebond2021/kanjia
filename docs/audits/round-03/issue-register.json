@@ -1,0 +1,155 @@
+{
+  "round": "03",
+  "generated": "2026-12-09",
+  "baseline": {
+    "head": "f9911afc9cafde922de1ed95abf6ecde03f3b1d3",
+    "describe": "v0.35.1-dirty",
+    "note": "工作树快照，不是 commit。发布资产必须来自可唯一识别的 commit。"
+  },
+  "issues": [
+    {
+      "id": "KJ-R03-001",
+      "severity": "P0",
+      "title": "生产 SSH 口令曾进入公开仓库历史，轮换未确认",
+      "status": "BLOCKED",
+      "detail": "scripts/_sftp_speed.py 曾硬编码主机、用户名与口令，且存在于首个提交 8bfe7bc；仓库公开可匿名访问。HEAD 已改为读环境变量，历史未重写。轮换与历史处置需要所有者确认。",
+      "evidence": "scripts/check_secrets.py --history 命中 2 个提交（8bfe7bc、911524e，规则 assigned-secret）",
+      "files": ["scripts/_sftp_speed.py", "SECURITY.md"],
+      "tests": [],
+      "blocked_on": "所有者完成口令轮换并确认；历史重写需单独授权"
+    },
+    {
+      "id": "KJ-R03-002",
+      "severity": "P0",
+      "title": "过期执行者仍可写入候选、文件与事件状态",
+      "status": "FIXED",
+      "detail": "claim token 只保护队列行，scanEvent 在写候选/删旧候选/写 face_status 时没有任何令牌校验；租约过期的执行者可以留下一份看起来完全正常的结果。",
+      "evidence": "修复前 internal/runtime/face_scan.go:379-539 的写入顺序；修复后全部业务写入合并进 CommitFaceScan，事务内先校验 state 与 claim_token。",
+      "files": [
+        "internal/store/face_scan_commit.go",
+        "internal/runtime/face_scan.go",
+        "internal/runtime/face_store.go"
+      ],
+      "tests": [
+        "internal/store/face_scan_commit_test.go:TestStaleExecutorCannotCommitBusinessWrites",
+        "internal/runtime/face_scan_commit_test.go:TestStalePassLeavesNoFilesOrRows"
+      ]
+    },
+    {
+      "id": "KJ-R03-003",
+      "severity": "P0",
+      "title": "录像目录没有挂载身份校验，卸载后会把录像写进系统盘",
+      "status": "FIXED",
+      "detail": "recorder 只做 os.MkdirAll，从不检查目标路径还在不在原来的文件系统上；挂载点丢失时目录仍然存在，于是整天的录像落到宿主机系统盘。分类器同样只看目录存在性，把「卷没挂上」判成「录像被删」。",
+      "evidence": "internal/recorder/recorder.go open() 增加 RootCheck；storage_guard.go 用 st_dev 比较设备身份；scanEnv.Moved 映射为 mount_missing（blocked，不终态）。",
+      "files": [
+        "internal/runtime/storage_guard.go",
+        "internal/runtime/storage_dev_linux.go",
+        "internal/recorder/recorder.go",
+        "internal/runtime/face_scan_classify.go"
+      ],
+      "tests": [
+        "internal/runtime/storage_guard_test.go:TestMovedVolumeClassifiesAsMountMissing",
+        "internal/runtime/storage_guard_linux_test.go:TestStorageMoveIsDetectedByDevice",
+        "internal/recorder/rootcheck_test.go:TestRootCheckBlocksASegmentOnAnotherDisk"
+      ]
+    },
+    {
+      "id": "KJ-R03-004",
+      "severity": "P1",
+      "title": "重试更换 generation 文件名，使 (event_id, thumb_path) 唯一索引失去幂等作用",
+      "status": "FIXED",
+      "detail": "文件名唯一不等于业务幂等：崩溃后重试用新文件名，同一张脸会再插一行。新增 vec_hash（向量 SHA256 前 128 位）与部分唯一索引 (event_id, vec_hash)，重复写入被识别为孤儿文件而不是第二条候选。",
+      "evidence": "internal/store/face_scan_commit.go CommitFaceScan；schema.sql face_candidates.vec_hash；迁移里建 idx_face_candidates_event_vec。",
+      "files": [
+        "internal/store/face_scan_commit.go",
+        "internal/store/face_candidates.go",
+        "internal/store/schema.sql",
+        "internal/store/store.go"
+      ],
+      "tests": [
+        "internal/store/face_scan_commit_test.go:TestRetryWithANewGenerationIsIdempotent",
+        "internal/runtime/face_scan_commit_test.go:TestRetryRemovesTheRefusedCrop"
+      ]
+    },
+    {
+      "id": "KJ-R03-005",
+      "severity": "P1",
+      "title": "模型身份只有名称，同名文件被替换后旧特征静默参与匹配",
+      "status": "FIXED",
+      "detail": "ModelName() 只返回 arcface-r50 / sface-128，换一个同维度模型文件看不出来。改为加载时流式计算完整 SHA256，写入 faces.model_fp；指纹变化时旧向量隔离（保留不删），KnownFaces 只匹配当前指纹。",
+      "evidence": "internal/face/identity.go HashFile（1 MB 缓冲流式）；face_model_state.go FaceModelSplit；FaceStatus.model_fp / faces_quarantined。",
+      "files": [
+        "internal/face/identity.go",
+        "internal/face/engine.go",
+        "internal/store/face_model_state.go",
+        "internal/store/persons.go",
+        "internal/runtime/face.go"
+      ],
+      "tests": [
+        "internal/face/identity_test.go:TestIdentitySeparatesSameSizeDifferentTail",
+        "internal/store/face_model_state_test.go:TestChangedModelQuarantinesInsteadOfMixing",
+        "internal/store/face_model_state_test.go:TestLegacyVectorsAreAdoptedOnce"
+      ]
+    },
+    {
+      "id": "KJ-R03-006",
+      "severity": "P2",
+      "title": "状态接口无法区分「后台空闲」与「后台没起来」",
+      "status": "FIXED",
+      "detail": "worker.running 只在 tick 执行中为真，页面于是把空闲显示成「后台未运行」——正好是本轮要消除的那种不确定。新增 worker.loop 表示消费者存活，前端文案改为 后台在跑 / 后台空闲 / 后台未启动 / 已暂停。",
+      "evidence": "浏览器 E2E 第一次运行捕获：`队列：后台未运行 · 待处理 0`（而 loop 为 true）",
+      "files": ["internal/runtime/face_worker.go", "internal/web/dist/assets/js/views/settings.js"],
+      "tests": ["runs/r03/e2e_faces.py:queue line renders"]
+    },
+    {
+      "id": "KJ-R03-007",
+      "severity": "P2",
+      "title": "回扫失败时用户只看到英文错误码",
+      "status": "FIXED",
+      "detail": "响应体把 error 用作机器码（scan_failed），而 api.js 取 data.error 当提示文本，于是 toast 显示 scan_failed。按既有约定改为 error=人话、code=机器码。",
+      "evidence": "浏览器 E2E 第一次运行捕获 toast 文本 `scan_failed`；修复后为「人脸识别在设置里是关闭的」",
+      "files": ["internal/httpapi/handlers_face_scan.go"],
+      "tests": ["runs/r03/e2e_faces.py:scan button answers"]
+    },
+    {
+      "id": "KJ-R03-008",
+      "severity": "P2",
+      "title": "没有人脸文件对账能力，孤儿文件与缺失引用都不可见",
+      "status": "FIXED",
+      "detail": "新增只读对账：引用来源包括 faces.thumb_path 与 face_candidates.thumb_path，区分孤儿、缺失、临时文件、越界符号链接；不提供删除入口，管理员鉴权，2 分钟上限，可取消。",
+      "evidence": "internal/runtime/face_reconcile.go；POST /api/faces/files/reconcile（requireAuth+requireAdmin）",
+      "files": [
+        "internal/store/face_file_refs.go",
+        "internal/runtime/face_reconcile.go",
+        "internal/httpapi/handlers_face_scan.go"
+      ],
+      "tests": [
+        "internal/runtime/face_reconcile_test.go:TestFaceFilesReconcileSeparatesOrphansFromMissing",
+        "internal/httpapi/faces_scan_api_test.go:TestFaceFilesReconcileIsAdminOnlyAndReadOnly",
+        "runs/r03/e2e_faces.py:reconcile refuses deletion"
+      ]
+    },
+    {
+      "id": "KJ-R03-009",
+      "severity": "P2",
+      "title": "维护脚本用 echo 把口令喂给 sudo -S，主机上 ps 可见",
+      "status": "FIXED",
+      "detail": "5 个脚本把口令拼进远端命令行；同机任何用户 ps 就能读到。统一改走 SSH 通道 stdin（scripts/_ssh.py），脚本改为从环境变量或 getpass 取口令。",
+      "evidence": "scripts/check_secrets.py 规则 sudo-stdin-echo：修复前 5 处命中，修复后 0",
+      "files": ["scripts/_ssh.py", "scripts/nas.py", "scripts/remote_py.py", "scripts/reset_admin.py", "scripts/check_m2.py", "scripts/verify_m2.py"],
+      "tests": ["scripts/check_secrets.py（工作树 721 文件无命中）"]
+    },
+    {
+      "id": "KJ-R03-010",
+      "severity": "P3",
+      "title": "约 170 个一次性探针脚本硬编码内网地址",
+      "status": "OPEN",
+      "detail": "不是凭据，但把家庭网络拓扑写死在仓库里；本轮只分类未批量删除（可能仍有在用）。check_secrets.py --strict 报 221 处 private-address。",
+      "evidence": "runs/r03/secrets-strict.txt",
+      "files": ["scripts/_*.py", "scripts/_*.js"],
+      "tests": [],
+      "next": "Round 04 按引用关系分类后迁移到 scripts/legacy/ 或删除"
+    }
+  ]
+}

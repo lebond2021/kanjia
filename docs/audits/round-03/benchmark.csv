@@ -1,0 +1,29 @@
+scenario,phase,metric,value,unit,samples,status,note
+queue_1k,enqueue,wall_clock,4,ms,1,PASS,seed 1000 person events in one writeTx
+queue_1k,claim,per_row,0.28,ms,200,PASS,claim+finish 56 ms total
+queue_1k,stats,wall_clock,1.0,ms,1,PASS,FaceScanQueue aggregate
+queue_1k,next_due,wall_clock,42,us,1,PASS,MIN(next_try_ms) index seek
+queue_10k,enqueue,wall_clock,34,ms,1,PASS,
+queue_10k,claim,per_row,0.28,ms,200,PASS,claim+finish 56 ms total
+queue_10k,stats,wall_clock,8.2,ms,1,PASS,
+queue_10k,next_due,wall_clock,38,us,1,PASS,
+queue_100k,enqueue,wall_clock,130,ms,1,PASS,inserted 43200 of 100000 (30-day window excludes older)
+queue_100k,claim,per_row,0.34,ms,200,PASS,claim+finish 69 ms total
+queue_100k,stats,wall_clock,35.2,ms,1,PASS,covering index scan of the pending partition
+queue_100k,next_due,wall_clock,48,us,1,PASS,
+A0_recording_no_backfill,paired,cpu_pct,N/A,percent,0,NOT RUN,需要真实摄像头
+A1_recording_with_backfill,paired,cpu_pct,N/A,percent,0,NOT RUN,需要真实摄像头
+A0_A1,paired,first_frame_p50_p95_p99,N/A,ms,0,NOT RUN,需要真实播放链路
+B0_multiview_no_backfill,paired,cpu_pct,N/A,percent,0,NOT RUN,需要真实摄像头
+B1_multiview_with_backfill,paired,cpu_pct,N/A,percent,0,NOT RUN,需要真实摄像头
+B0_B1,paired,first_frame_p95_degradation,N/A,ratio,0,NOT RUN,验收目标 <=10% 未验证
+C0_cpu_load_no_backfill,paired,cpu_pct,N/A,percent,0,NOT RUN,隔离压测未执行
+C1_cpu_load_with_backfill,paired,cpu_pct,N/A,percent,0,NOT RUN,隔离压测未执行
+D0_storage_load_no_backfill,paired,disk_busy,N/A,percent,0,NOT RUN,隔离压测未执行
+D1_storage_load_with_backfill,paired,disk_busy,N/A,percent,0,NOT RUN,隔离压测未执行
+ai_realtime,p50_p95_p99,end_to_end_latency,N/A,ms,0,NOT RUN,需要模型与摄像头
+recording_coverage,window,union_coverage,N/A,ratio,0,NOT RUN,需要真实录像
+soak_idle_30min,stability,cpu_avg,N/A,percent,0,PENDING,见 soak-summary.csv
+soak_idle_30min,stability,rss_avg,N/A,MiB,0,PENDING,见 soak-summary.csv
+soak_2h,stability,all,N/A,-,0,NOT RUN,没有真实负载
+soak_24h,stability,all,N/A,-,0,NOT RUN,没有真实负载

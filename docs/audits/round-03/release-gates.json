@@ -1,0 +1,42 @@
+{
+  "round": "03",
+  "generated": "2026-12-09",
+  "verdict": "NO-GO",
+  "verdict_reason": "凭据事故未闭环（KJ-R03-001）、无可唯一识别的源码提交、真机对照与配对性能未执行；代码层的 P0 已修复并通过测试。",
+  "gates": [
+    {"id": 1, "name": "已确认 P0 缺陷全部修复", "status": "FAIL", "evidence": "Round 03 新确认两条 P0（KJ-R03-002 过期执行者可提交业务数据、KJ-R03-003 录像目录无挂载校验）已修复并有回归测试；但 KJ-R03-001 凭据事故仍未闭环，故本门禁整体 FAIL"},
+    {"id": 2, "name": "任务生命周期专项测试", "status": "PASS", "evidence": "internal/runtime/face_scan_test.go + face_worker_fairness_test.go：自动推进、暂停/继续、中断恢复、给实时让路且 10 分钟后不再让路"},
+    {"id": 3, "name": "候选数据一致性专项测试", "status": "PASS", "evidence": "face_scan_commit_test.go（store/runtime 各 2–3 例）：过期执行者零写入、generation 变化仍幂等、标注行不被清理"},
+    {"id": 4, "name": "全量测试通过", "status": "PASS", "evidence": "529 PASS / 0 FAIL / 4 SKIP；4 个 SKIP 在装 ffmpeg 后 4/4 PASS"},
+    {"id": 5, "name": "race 测试通过", "status": "PASS", "evidence": "store 115.5s / runtime 21.6s / httpapi 49.9s / hub 2.0s，无 DATA RACE"},
+    {"id": 6, "name": "编码门禁通过", "status": "PASS", "evidence": "693 files scanned, 0 with problems"},
+    {"id": 7, "name": "govulncheck 通过", "status": "PASS", "evidence": "No vulnerabilities found."},
+    {"id": 8, "name": "Docker 镜像从明确源码快照构建", "status": "PARTIAL", "evidence": "kanjia:v0.36.0-rc1 digest sha256:650e1637d3cb… 由当前工作树构建；工作树不是 commit，不满足「可唯一识别的干净源码提交」"},
+    {"id": 9, "name": "无摄像头最小启动", "status": "PASS", "evidence": "/api/health {\"ok\":true}，docker inspect healthy"},
+    {"id": 10, "name": "真实媒体端到端", "status": "PARTIAL", "evidence": "合成媒体 4/4（ffmpeg 5.1.9）；真实摄像头与真机回扫 NOT RUN"},
+    {"id": 11, "name": "升级演练", "status": "PASS", "evidence": "TestUpgradeFromV0351 在隔离环境用 v0.35.1 真实 schema 升级，含新列 claim_token/last_reason/vec_hash/model_fp"},
+    {"id": 12, "name": "回滚演练", "status": "PASS", "evidence": "TestOldQueriesStillWorkOnAnUpgradedDatabase：旧语句在升级后仍可执行，回滚不需要改 schema；生产未演练"},
+    {"id": 13, "name": "人工标注与历史数据无丢失", "status": "PASS", "evidence": "迁移后各表行数不变；清理语句带 person_id/label 保护；TestCommitKeepsNamedAndLabelledRows"},
+    {"id": 14, "name": "实时链路资源保护达标（P95 ≤10%）", "status": "BLOCKED", "evidence": "无摄像头、无带载数据，未测"},
+    {"id": 15, "name": "长跑（30 分钟 / 2 小时 / 24 小时）", "status": "PARTIAL", "evidence": "30 分钟空闲基线完成；2 小时与 24 小时 NOT RUN"},
+    {"id": 16, "name": "发布说明与实际行为一致", "status": "PASS", "evidence": "docs/release-notes-v0.36.0.md 已按本轮实际更新，限制如实列出"},
+    {"id": 17, "name": "正式发布资产构建与校验", "status": "PARTIAL", "evidence": "本地候选二进制 sha256 f51c42cb…（v0.36.0-rc1）+ 镜像 digest 已记录；未打标签、未推送、无公开 Release"},
+    {"id": 18, "name": "线上 CI 通过", "status": "NOT RUN", "evidence": "无法触发远端；scripts/gate.sh 本地等价执行通过"},
+    {"id": 19, "name": "仓库内无有效凭据", "status": "FAIL", "evidence": "工作树已清（721 文件 0 命中），但历史仍有 2 个提交含口令，且口令未确认轮换"},
+    {"id": 20, "name": "完整源码快照可唯一识别", "status": "FAIL", "evidence": "仍是 v0.35.1-dirty；只有 docs/audits/round-03/source-snapshot.json 清单，未获本地提交授权"},
+    {"id": 21, "name": "凭据事故闭环（轮换+主机检查）", "status": "BLOCKED", "evidence": "需要所有者执行轮换并确认；本轮未连接生产主机"},
+    {"id": 22, "name": "完整业务幂等性（非文件名级）", "status": "PASS", "evidence": "vec_hash + 部分唯一索引；TestRetryWithANewGenerationIsIdempotent"},
+    {"id": 23, "name": "模型身份与特征兼容", "status": "PARTIAL", "evidence": "完整流式 SHA256 + 隔离逻辑有单元测试；无真实模型文件，未验证实际替换场景"},
+    {"id": 24, "name": "浏览器端到端", "status": "PASS", "evidence": "runs/r03/e2e_faces.py 17/17，真实容器 + chromium"},
+    {"id": 25, "name": "客户端兼容性", "status": "PARTIAL", "evidence": "响应字段只增不改；旧字段语义未变；Android/TV 客户端未构建运行"},
+    {"id": 26, "name": "真机 A/B 对照", "status": "BLOCKED", "evidence": "未获生产授权，未取快照"},
+    {"id": 27, "name": "配对带载性能", "status": "NOT RUN", "evidence": "无摄像头与生产规模负载"},
+    {"id": 28, "name": "凭据扫描门禁（CI + pre-commit）", "status": "PASS", "evidence": ".github/workflows/ci.yml 增加 credential scan；.githooks/pre-commit 扫描暂存区"}
+  ],
+  "blockers": [
+    "生产 SSH 口令轮换（所有者执行）——在此之前不连接生产、不发布",
+    "本地提交授权——发布资产必须来自 commit，不能来自 dirty 工作树",
+    "生产灰度授权 + 维护窗口——真机 A/B 与配对性能的前提",
+    "真实模型文件与摄像头——人脸识别端到端与资源保护指标的实测前提"
+  ]
+}

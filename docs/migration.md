@@ -1,6 +1,6 @@
 # 迁移：从 micam + go2rtc + Frigate 切到 kanjia
 
-目标：同一台飞牛（192.168.50.20）上，把「micam 录像 + go2rtc 取流 + Frigate 检测」三件套换成单个 `kanjiad`。
+目标：同一台飞牛（192.168.1.20）上，把「micam 录像 + go2rtc 取流 + Frigate 检测」三件套换成单个 `kanjiad`。
 迁移期间两套可以并存（micam 走 MIoT 库、go2rtc 走 CS2，互不占同一会话槽位），所以可以**先并行验证，再拆旧**。
 
 ## 0. 迁移前留底
@@ -39,7 +39,7 @@ curl -s -X POST http://127.0.0.1:8600/api/system/xiaomi -H "Authorization: Beare
 ```bash
 curl -s -X POST http://127.0.0.1:8600/api/cameras -H "Authorization: Bearer $T" \
   -H 'Content-Type: application/json' \
-  -d '{"name":"indoor","did":"1036357973","model":"chuangmi.camera.039a01","host":"192.168.50.18","channels":1}'
+  -d '{"name":"indoor","did":"1036357973","model":"chuangmi.camera.039a01","host":"192.168.1.10","channels":1}'
 ```
 
 验收（3 分钟内）：
@@ -54,7 +54,7 @@ curl -s http://127.0.0.1:8600/api/system/info -H "Authorization: Bearer $T" | jq
 ```bash
 curl -s -X POST http://127.0.0.1:8600/api/cameras -H "Authorization: Bearer $T" \
   -H 'Content-Type: application/json' \
-  -d '{"name":"yard","did":"1066217603","model":"isa.camera.hlmax","host":"192.168.50.14","channels":2}'
+  -d '{"name":"yard","did":"1066217603","model":"isa.camera.hlmax","host":"192.168.1.14","channels":2}'
 ```
 
 此时 `/api/system/info` 的 `counts.lenses` 应为 3，`live` 里 yard 的 `lenses` 显示 `#1/#2`。

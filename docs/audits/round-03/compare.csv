@@ -1,0 +1,19 @@
+metric,window,old_version,new_version,unit,status,note
+events_eligible,N/A,N/A,N/A,count,NOT RUN,需要生产快照与授权（阶段 G）
+events_attempted,N/A,N/A,N/A,count,NOT RUN,同上
+events_done,N/A,N/A,N/A,count,NOT RUN,同上
+events_success_no_face,N/A,N/A,N/A,count,NOT RUN,同上
+events_partial,N/A,N/A,N/A,count,NOT RUN,同上
+events_skipped,N/A,N/A,N/A,count,NOT RUN,同上
+events_blocked,N/A,N/A,N/A,count,NOT RUN,同上
+events_retryable_failed,N/A,N/A,N/A,count,NOT RUN,同上
+events_permanent_failed,N/A,N/A,N/A,count,NOT RUN,同上
+candidates_new,N/A,N/A,N/A,count,NOT RUN,同上
+candidates_merged,N/A,N/A,N/A,count,NOT RUN,同上
+candidates_rejected,N/A,N/A,N/A,count,NOT RUN,同上
+old_missed_recovered,N/A,N/A,N/A,ratio,NOT RUN,同上
+manual_labels_intact,N/A,N/A,N/A,bool,NOT RUN,同上
+total_wall_clock,N/A,N/A,N/A,second,NOT RUN,同上
+per_stage_frame,N/A,N/A,N/A,ms,NOT RUN,同上
+per_stage_infer,N/A,N/A,N/A,ms,NOT RUN,同上
+per_stage_db,N/A,N/A,N/A,ms,NOT RUN,同上
