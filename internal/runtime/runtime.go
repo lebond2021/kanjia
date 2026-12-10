@@ -20,6 +20,7 @@ import (
 	"kanjia/internal/config"
 	"kanjia/internal/face"
 	"kanjia/internal/hub"
+	"kanjia/internal/livetx"
 	"kanjia/internal/miotlib"
 	"kanjia/internal/mqttbridge"
 	"kanjia/internal/recorder"
@@ -70,6 +71,11 @@ type Runtime struct {
 
 	hlsMu sync.Mutex
 	hls   map[string]*hlsSession
+
+	// tx shares one H.264 encoder between viewers that ask for the same
+	// picture. Nil unless stream.shared_transcode is on: the prototype has to be
+	// asked for by name.
+	tx *livetx.Hub
 
 	ptzMu sync.Mutex
 	ptz   *miotspec.Session
@@ -222,6 +228,12 @@ func (r *Runtime) Start(ctx context.Context) error {
 	// Ctx ties the upstream sessions to the runtime: shutdown cancels them
 	// instead of hoping every subscriber gets closed.
 	r.hub = hub.New(hub.Options{Logger: r.log, Ctx: r.ctx})
+	if r.cfg.Stream.SharedTranscode {
+		// The spawn function needs the hub, so the shared encoder hub is built
+		// after it. It is off by default; when off, nothing in this file runs.
+		r.tx = livetx.New(livetx.Options{Spawn: r.spawnSharedEncoder, Logger: r.log})
+		r.log.Info("live: shared transcode enabled (prototype, video only)")
+	}
 	if r.cfg.AI.Enabled {
 		opt := r.aiConfig()
 		if _, err := os.Stat(opt.ModelPath); err != nil {
@@ -348,6 +360,11 @@ func (r *Runtime) stop() {
 		for _, c := range runs {
 			// Closing the subscriber ends consume(), which closes c.done.
 			c.sub.Close()
+		}
+		if r.tx != nil {
+			// Before the hub: a shared encoder holds a viewer subscription, and
+			// stopping it first lets the hub see the subscriber go away.
+			r.tx.Close()
 		}
 		if r.rec != nil {
 			r.rec.Close()

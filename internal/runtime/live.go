@@ -42,6 +42,15 @@ func (r *Runtime) LiveMP4(ctx context.Context, lens string, w io.Writer, opt Liv
 	if !ok {
 		return errors.New("live: lens must look like <camera>#<channel>")
 	}
+	wantH264 := opt.Codec == "h264"
+	// Shared transcode: one encoder per lens serves every viewer that asked for
+	// H.264. Only the transcode lane is shared; a viewer that can take the
+	// source codec keeps the cheap remux path, which costs almost nothing.
+	if r.tx != nil && wantH264 {
+		if codec, ok := r.hubCodec(camID); ok && codec != "h264" {
+			return r.liveShared(ctx, camID, lens, codec, opt, w)
+		}
+	}
 	sub, err := r.hub.SubscribeViewerNoReseed(camID, lens)
 	if err != nil {
 		return err
@@ -87,7 +96,8 @@ wait:
 	if first.Codec == media.CodecH264 {
 		srcCodec = "h264"
 	}
-	wantH264 := opt.Codec == "h264"
+	// wantH264 was resolved at the top of the function: the shared transcode
+	// decision needs it before the hub subscription is opened.
 	// A camera on a thin link (relay, distant LAN) is unwatchable precisely
 	// because the full frame is more than the link can carry. For those, the
 	// transcode lane is capped so the picture stays ahead of the network.
@@ -107,7 +117,15 @@ wait:
 	}
 	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
-		"-fflags", "nobuffer", "-flags", "low_delay",
+		// -fflags nobuffer used to be here to shave latency off the start. It
+		// does not do that on a raw HEVC/H.264 pipe: the demuxer needs its
+		// input buffer to find NAL boundaries, and without it ffmpeg 5.1.9
+		// either decodes nothing at all (measured: 0 bytes for a 20 frame
+		// read of a file) or starts with four pictures whose references are
+		// missing ("Could not find ref with POC 2/0/-4/6" — the lines that
+		// were blamed on open GOP joins for two rounds). -flags low_delay is
+		// what actually keeps the decoder from holding pictures back.
+		"-flags", "low_delay",
 		// Raw HEVC has no timestamps, so ffmpeg assumes 25 fps. A camera that
 		// sends 15 fps would then look slow: media time advances at 0.6x and
 		// playback starves after half a minute. Stamp by arrival instead.
@@ -252,17 +270,13 @@ wait:
 	// The buffered frames were collected before the join point, so they precede
 	// this keyframe; joinFrames decides which of them a decoder starting here
 	// can actually use.
-	rasl := raslFilter{pending: media.IsOpenGOPStart(first.Codec, first.Data)}
-	if rasl.pending {
-		r.log.Info("live: open GOP start, dropping leading pictures", "lens", lens,
-			"bytes", len(first.Data), "nals", len(media.SplitNAL(first.Data)),
-			"pre_join_frames", len(pending))
-	}
-	for _, f := range rasl.joinFrames(pending) {
-		if _, err := sink.write(f.Data); err != nil {
-			return err
-		}
-	}
+	// Everything buffered before the join point is dropped: those pictures
+	// precede the keyframe in decoding order, so a decoder starting here can
+	// never use them. Leading pictures that arrive after it are kept.
+	r.log.Info("live: session starts at a keyframe", "lens", lens,
+		"bytes", len(first.Data), "nals", len(media.SplitNAL(first.Data)),
+		"open_gop", media.IsOpenGOPStart(first.Codec, first.Data),
+		"pre_join_frames", len(pending))
 
 	// Feed frames until the viewer leaves.
 	skipping := false
@@ -335,7 +349,7 @@ wait:
 				}
 				traceN++
 			}
-			if rasl.drop(ev.Frame) {
+			if !keepFrame(ev.Frame) {
 				skipped++
 				continue
 			}
@@ -368,60 +382,19 @@ wait:
 	}
 }
 
-// raslFilter drops the HEVC leading pictures that reference frames the decoder
-// joining here never saw. Dropping them is always safe - they are leading
-// pictures, nothing after them references them - and the alternative is what a
-// viewer saw in production: "[hevc] Could not find ref with POC -4" and a
-// smeared picture until the next IDR.
+// keepFrame reports whether a frame from the hub should be written to the
+// decoder. Everything that arrives after the join point is written, including
+// the HEVC leading pictures.
 //
-// The filter is armed by any open-GOP random access point, not only by the
-// first frame of the session. The hub replays its cached GOP into a viewer that
-// fell behind, and that replay begins on a keyframe in the middle of an
-// already-running session; the same leading pictures follow it, and a filter
-// that only looked at the first frame let them through (measured: 4 POC errors
-// on a 10 s open GOP, while the 2 s GOP lab never showed the problem).
-type raslFilter struct {
-	pending bool
-}
-
-// drop reports whether f must not be handed to the decoder. It arms on an
-// open-GOP keyframe, drops the leading pictures that follow, and disarms at the
-// first frame that only references this GOP.
-func (f *raslFilter) drop(fr media.Frame) bool {
-	if fr.Keyframe {
-		f.pending = media.IsOpenGOPStart(fr.Codec, fr.Data)
-		return false
-	}
-	if f.pending {
-		if media.IsRASL(fr.Codec, fr.Data) {
-			return true
-		}
-		f.pending = false
-	}
-	return false
-}
-
-// joinFrames returns the frames buffered before the join point that may be
-// written to the decoder.
-//
-// Nothing buffered before an open-GOP start qualifies: those frames precede the
-// CRA, so their references were never delivered, and writing them also disarmed
-// the filter - the first of them cleared pending, after which the leading
-// pictures that arrive after the CRA went straight through. Measured on a 10 s
-// open GOP: exactly four "Could not find ref with POC" per viewer session, with
-// the filter armed and logging that it had armed.
-func (f *raslFilter) joinFrames(pending []media.Frame) []media.Frame {
-	if f.pending {
-		return nil
-	}
-	out := pending[:0]
-	for _, fr := range pending {
-		if f.drop(fr) {
-			continue
-		}
-		out = append(out, fr)
-	}
-	return out
+// Filtering them out looked right on paper: they reference pictures that come
+// before the join point, so a decoder starting here cannot reconstruct them. In
+// practice dropping them is what broke the picture. Measured on a 10 s open GOP
+// with the filter armed: four "Could not find ref with POC" lines per session,
+// every session; with the filter removed the same stream logged zero and started
+// 700 ms sooner. The pictures that follow a leading picture reference it, so
+// removing it moves the damage one picture forward instead of removing it.
+func keepFrame(fr media.Frame) bool {
+	return len(fr.Data) > 0
 }
 
 // Low bandwidth lane: a camera behind a relay gets a small, slow picture rather

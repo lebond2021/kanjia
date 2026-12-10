@@ -21,9 +21,13 @@ type Alert struct {
 	Count      int    `json:"count"`
 	AckMS      int64  `json:"ack_ms"`
 	ResolvedMS int64  `json:"resolved_ms"`
+	// ResolvedNote says why the row closed. It is empty for the ordinary
+	// "the condition is gone" paths; a deleted subject writes a reason there so
+	// history cannot be mistaken for a recovery.
+	ResolvedNote string `json:"resolved_note"`
 }
 
-const alertColumns = `id, kind, subject, detail, first_ms, last_ms, count, ack_ms, resolved_ms`
+const alertColumns = `id, kind, subject, detail, first_ms, last_ms, count, ack_ms, resolved_ms, resolved_note`
 
 // AlertFilter narrows ListAlerts.
 type AlertFilter struct {
@@ -36,7 +40,7 @@ type AlertFilter struct {
 func scanAlert(row interface{ Scan(...any) error }) (Alert, error) {
 	var a Alert
 	err := row.Scan(&a.ID, &a.Kind, &a.Subject, &a.Detail, &a.FirstMS, &a.LastMS,
-		&a.Count, &a.AckMS, &a.ResolvedMS)
+		&a.Count, &a.AckMS, &a.ResolvedMS, &a.ResolvedNote)
 	return a, err
 }
 
@@ -114,7 +118,40 @@ func (s *Store) ResolveAlert(ctx context.Context, kind, subject string, atMS int
 	return n > 0, err
 }
 
-// ListAlerts returns alerts newest first.
+// ResolveAlertsForSubject closes every open alert of one kind for a subject and
+// records why, in one statement. It carries a reason because "the condition is
+// gone" and "the subject no longer exists" are different endings: the first is a
+// recovery, the second is history that must not be read as one. Only open rows
+// are touched (resolved_ms = 0) and nothing is deleted, so first_ms and count
+// survive.
+//
+// It reports how many rows it closed, which lets a caller log the cleanup once
+// instead of on every delete.
+func (s *Store) ResolveAlertsForSubject(ctx context.Context, kind, subject string, atMS int64, note string) (int64, error) {
+	if strings.TrimSpace(kind) == "" {
+		return 0, errors.New("store: resolve alerts: kind is required")
+	}
+	if strings.TrimSpace(subject) == "" {
+		return 0, errors.New("store: resolve alerts: subject is required")
+	}
+	if strings.TrimSpace(note) == "" {
+		// An unexplained resolution is the very thing this function exists to
+		// prevent, so an empty note is a bug in the caller, not a default.
+		return 0, errors.New("store: resolve alerts: note is required")
+	}
+	if atMS == 0 {
+		atMS = time.Now().UnixMilli()
+	}
+	res, err := s.exec(ctx, `
+		UPDATE alerts SET resolved_ms = ?, resolved_note = ?
+		 WHERE kind = ? AND subject = ? AND resolved_ms = 0`, atMS, note, kind, subject)
+	if err != nil {
+		return 0, fmt.Errorf("store: resolve alerts for subject: %w", err)
+	}
+	return res.RowsAffected()
+}
+
+
 func (s *Store) ListAlerts(ctx context.Context, f AlertFilter) ([]Alert, error) {
 	q := `SELECT ` + alertColumns + ` FROM alerts`
 	var where []string

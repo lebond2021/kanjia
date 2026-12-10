@@ -492,13 +492,53 @@ func (s *Server) handleDeleteCamera(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, err)
 		return
 	}
+	// The lens ids have to be read before the camera row goes away: the cascade
+	// takes the lenses with it, and with them the only way to find the alerts
+	// they left open.
+	lenses, err := s.d.Store.ListLenses(r.Context(), id)
+	if err != nil {
+		// A failed read is not evidence that the camera has no lenses, so the
+		// delete still goes ahead; only the lens cleanup below is skipped.
+		s.d.Log.Warn("camera: list lenses before delete", "camera", id, "err", err)
+		lenses = nil
+	}
 	if err := s.d.Store.DeleteCamera(r.Context(), id); err != nil {
 		writeErr(w, err)
 		return
 	}
+	s.resolveDeletedSubjectAlerts(r.Context(), id, lenses)
 	_ = s.d.Store.Audit(r.Context(), "admin", "camera.delete", id, clientIP(r, s.d.Cfg.HTTP.TrustProxy))
 	s.reload(r.Context())
 	writeJSON(w, http.StatusOK, map[string]any{"deleted": id})
+}
+
+// resolveDeletedSubjectAlerts closes the alerts a deleted camera can never clear
+// on its own: its camera_offline alert, and the record_gap alert of every lens it
+// owned. The alert loop only walks cameras that still exist, so without this an
+// open row stays open forever (KJ-R09-002).
+//
+// The note says the subject was deleted because that is what happened: a delete
+// is neither "temporarily offline" nor "the read failed", and neither of those
+// would be true in the history this leaves behind.
+func (s *Server) resolveDeletedSubjectAlerts(ctx context.Context, cameraID string, lenses []store.Lens) {
+	nowMS := time.Now().UnixMilli()
+	const note = "subject_deleted"
+	rows, err := s.d.Store.ResolveAlertsForSubject(ctx, runtime.AlertCameraOffline, cameraID, nowMS, note)
+	if err != nil {
+		s.d.Log.Warn("camera: resolve offline alert", "camera", cameraID, "err", err)
+	}
+	for _, l := range lenses {
+		n, err := s.d.Store.ResolveAlertsForSubject(ctx, runtime.AlertRecordGap, l.ID, nowMS, note)
+		if err != nil {
+			s.d.Log.Warn("camera: resolve lens alert", "lens", l.ID, "err", err)
+			continue
+		}
+		rows += n
+	}
+	if rows > 0 {
+		s.d.Log.Info("camera: closed alerts for deleted subject",
+			"camera", cameraID, "lenses", len(lenses), "rows", rows, "note", note)
+	}
 }
 
 func (s *Server) handleReload(w http.ResponseWriter, r *http.Request) {

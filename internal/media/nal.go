@@ -146,7 +146,13 @@ func IsOpenGOPStart(codec Codec, data []byte) bool {
 
 // IsRASL reports whether the access unit is a leading picture that references
 // frames decoded before the random access point it follows (HEVC NAL types 8
-// and 9). Such a picture is legal to drop when decoding starts at that point.
+// and 9).
+//
+// Do not use it to filter a live stream. Round 08 did exactly that, and Round 10
+// measured what it cost: dropping the leading pictures broke the pictures that
+// reference them, so a session on a 10 s open GOP logged four "Could not find
+// ref with POC" lines per session and started later, while the same stream
+// without the filter logged none. The helper stays for analysis only.
 func IsRASL(codec Codec, data []byte) bool {
 	if codec != CodecH265 {
 		return false

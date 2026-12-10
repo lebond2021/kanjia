@@ -231,7 +231,11 @@ CREATE TABLE IF NOT EXISTS alerts (
     last_ms     INTEGER NOT NULL,
     count       INTEGER NOT NULL DEFAULT 1,
     ack_ms      INTEGER NOT NULL DEFAULT 0,
-    resolved_ms INTEGER NOT NULL DEFAULT 0
+    resolved_ms INTEGER NOT NULL DEFAULT 0,
+    -- Why the row closed. Empty for the ordinary "the condition went away"
+    -- paths; "subject_deleted" when the camera (and its lenses) were removed,
+    -- which is not a recovery and must not read like one.
+    resolved_note TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_alerts_open ON alerts(kind, subject) WHERE resolved_ms = 0;
 CREATE INDEX IF NOT EXISTS idx_alerts_last ON alerts(last_ms DESC);

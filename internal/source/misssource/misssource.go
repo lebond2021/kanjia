@@ -182,34 +182,31 @@ func (s *Source) logf(level slog.Level, msg string, args ...any) {
 // the session actually lived - and without those numbers "it took four minutes"
 // cannot be attributed to the SDK, the backoff or the camera.
 func (s *Source) runLens(ctx context.Context, ch int) {
-	backoff := time.Second
-	attempt := 0
+	var r reconnect
+	lens := fmt.Sprintf("%s#%d", s.lensPrefix(), ch+1)
 	for {
 		if ctx.Err() != nil || s.stopped() {
 			return
 		}
-		attempt++
 		started := time.Now()
-		frames, err := s.lensOnce(ctx, ch)
+		run, err := s.lensOnce(ctx, ch)
 		lived := time.Since(started)
 		if ctx.Err() != nil || s.stopped() {
 			return
 		}
-		// A session that delivered media, or one that stayed up for a while,
-		// proves the path works. Without this reset the backoff stayed at 30 s
-		// for the rest of the process's life after one long outage, so every
-		// later hiccup cost half a minute of recording.
-		if stableSession(frames, lived) {
-			backoff = time.Second
-			attempt = 0
-		}
-		lens := fmt.Sprintf("%s#%d", s.lensPrefix(), ch+1)
+		// The backoff is only forgiven when the session carried real video for
+		// long enough to prove the path works. incident_attempt is not cleared
+		// by that reset, so a lens that "recovers" every few seconds still shows
+		// a growing number here instead of looking healthy.
+		wait := r.next(run.video, lived)
 		if err != nil {
 			s.logf(slog.LevelWarn, "miss: lens disconnected",
-				"lens", lens, "err", err, "attempt", attempt,
-				"lived_ms", lived.Milliseconds(), "frames", frames, "retry_in", backoff)
+				"lens", lens, "err", err, "attempt", r.attempt,
+				"incident_attempt", r.incident,
+				"lived_ms", lived.Milliseconds(), "frames", run.total(),
+				"video_frames", run.video, "audio_frames", run.audio,
+				"retry_in", wait)
 		}
-		wait := jitterWait(backoff)
 		select {
 		case <-ctx.Done():
 			return
@@ -217,22 +214,64 @@ func (s *Source) runLens(ctx context.Context, ch int) {
 			return
 		case <-time.After(wait):
 		}
-		if backoff < 30*time.Second {
-			backoff *= 2
-		}
 	}
 }
 
-// missStableAfter is how long a session must last to count as a working path
-// even if it carried no frame (a camera that is powered on but not encoding).
-const missStableAfter = 10 * time.Second
+// Reconnect policy constants.
+const (
+	// missStableAfter is how long a session must live before its media counts as
+	// proof that the path works. A burst of packets at connect time is not.
+	missStableAfter = 2 * time.Second
+	// missStableVideoFrames is how many video frames that same session must
+	// carry. It is not a bitrate target: at the HD tier 30 frames is about two
+	// seconds, at the slowest tier a few. What it rules out is a session that
+	// connected, delivered one keyframe and died - which used to reset the
+	// backoff to 1 s forever - and a session that only carried audio.
+	missStableVideoFrames = 30
+	// missBackoffCap bounds the retry delay. Unchanged: the cap is what keeps a
+	// dead camera from retrying at full speed.
+	missBackoffCap = 30 * time.Second
+)
 
-// stableSession reports whether an attempt proves the path works: either it
-// delivered media or it stayed up long enough that the connection itself is not
-// the problem. Only a stable session may reset the backoff, otherwise the same
-// failing dial would retry at full speed forever.
-func stableSession(frames int64, lived time.Duration) bool {
-	return frames > 0 || lived >= missStableAfter
+// stableSession reports whether an attempt proves the path works: it has to
+// carry video (audio alone is a healthy-looking connection with a frozen
+// picture) and it has to keep carrying it for a moment. Only such a session may
+// reset the backoff, otherwise the same failing dial would retry at full speed
+// forever.
+func stableSession(videoFrames int64, lived time.Duration) bool {
+	return videoFrames >= missStableVideoFrames && lived >= missStableAfter
+}
+
+// reconnect is the retry policy of one lens. Two counters are kept on purpose:
+// attempt counts the tries since the last session that proved the path works,
+// incident counts every try since the lens started and is never cleared by a
+// reset. The second is what makes "the backoff keeps going back to 1 s" visible
+// in the log, instead of the same lens looking like one clean recovery after
+// another.
+type reconnect struct {
+	backoff  time.Duration
+	attempt  int
+	incident int
+}
+
+// next records one finished attempt and returns how long to wait before the
+// next one, jitter included. Only a session with enough video over enough time
+// resets the backoff and the attempt counter; the incident counter only grows.
+func (r *reconnect) next(videoFrames int64, lived time.Duration) time.Duration {
+	if r.backoff <= 0 {
+		r.backoff = time.Second
+	}
+	r.attempt++
+	r.incident++
+	if stableSession(videoFrames, lived) {
+		r.backoff = time.Second
+		r.attempt = 0
+	}
+	wait := jitterWait(r.backoff)
+	if r.backoff < missBackoffCap {
+		r.backoff *= 2
+	}
+	return wait
 }
 
 // jitterWait spreads retries by +-20%. Lenses of one camera reconnect together
@@ -259,18 +298,28 @@ func (s *Source) stopped() bool {
 	}
 }
 
+// lensRun is what one session carried, split by kind of media. The split is the
+// point: audio keeps flowing from a camera whose video pipeline is dead, so
+// "some frames arrived" cannot mean "the stream works".
+type lensRun struct {
+	video int64
+	audio int64
+}
+
+func (r lensRun) total() int64 { return r.video + r.audio }
+
 // lensOnce dials, starts the stream, and reads until something breaks. It
-// returns how many media frames the session carried, which is what tells a
-// working path from a session that connected and delivered nothing.
-func (s *Source) lensOnce(ctx context.Context, ch int) (int64, error) {
+// returns what the session carried, which is what tells a working path from a
+// session that connected and delivered nothing.
+func (s *Source) lensOnce(ctx context.Context, ch int) (lensRun, error) {
 	dialStart := time.Now()
 	raw, err := s.dialURL()
 	if err != nil {
-		return 0, err
+		return lensRun{}, err
 	}
 	client, err := miss.NewClient(raw)
 	if err != nil {
-		return 0, fmt.Errorf("dial: %w", err)
+		return lensRun{}, fmt.Errorf("dial: %w", err)
 	}
 	defer client.Close()
 
@@ -279,7 +328,7 @@ func (s *Source) lensOnce(ctx context.Context, ch int) (int64, error) {
 		audio = "1"
 	}
 	if err = client.StartMedia(fmt.Sprint(ch), s.cfg.Quality, audio); err != nil {
-		return 0, fmt.Errorf("start media: %w", err)
+		return lensRun{}, fmt.Errorf("start media: %w", err)
 	}
 	dialMS := time.Since(dialStart).Milliseconds()
 	// Channel 0 carries the motor command channel, so it is the one the PTZ
@@ -318,34 +367,47 @@ func (s *Source) lensOnce(ctx context.Context, ch int) (int64, error) {
 		client.Close()
 	}()
 
-	var read int64
+	var run lensRun
 	for {
 		pkt, err := client.ReadPacket()
 		if err != nil {
-			return read, err
+			return run, err
 		}
-		if s.dispatch(lens, pkt) {
-			read++
+		switch s.dispatch(lens, pkt) {
+		case frameVideo:
+			run.video++
+		case frameAudio:
+			run.audio++
 		}
 	}
 }
 
-func (s *Source) dispatch(lens string, pkt *miss.Packet) bool {
+// frameKind is what one packet turned into: nothing we keep, video, or audio.
+type frameKind int
+
+const (
+	frameNone frameKind = iota
+	frameVideo
+	frameAudio
+)
+
+func (s *Source) dispatch(lens string, pkt *miss.Packet) frameKind {
 	f, ok := frameFromPacket(lens, pkt, time.Now().UnixMicro(), s.cfg.Audio)
 	if !ok {
-		return false
+		return frameNone
 	}
-	switch {
-	case f.Audio:
+	kind := frameVideo
+	if f.Audio {
 		s.audio.Add(1)
-	default:
+		kind = frameAudio
+	} else {
 		s.frames.Add(1)
 		if f.Keyframe {
 			s.key.Add(1)
 		}
 	}
 	s.push(f)
-	return true
+	return kind
 }
 
 // frameFromPacket turns one P2P packet into a frame, and says whether the

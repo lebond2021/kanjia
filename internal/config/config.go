@@ -234,6 +234,13 @@ type Stream struct {
 	// "auto" tries VAAPI then falls back to libx264, "libx264" forces software,
 	// "vaapi" insists on the GPU and still falls back if the device is missing.
 	Encoder string `yaml:"encoder"`
+	// SharedTranscode serves every live viewer that asks for H.264 from one
+	// encoder per lens instead of one per viewer. Production measured seven
+	// concurrent viewers as seven libx264 processes, and the lab measured the
+	// container CPU rising from 62% to 149% between one and three viewers on a
+	// single lens. Off by default: the prototype is video only and its lifecycle
+	// evidence is younger than the per-viewer path it would replace.
+	SharedTranscode bool `yaml:"shared_transcode"`
 }
 
 // HLS controls the fMP4 HLS sink (Safari / generic players).
@@ -437,6 +444,9 @@ func applyEnv(c *Config) {
 		if n, err := strconv.Atoi(v); err == nil {
 			c.Storage.MaxSegmentMB = n
 		}
+	}
+	if v := os.Getenv("KANJIA_LIVE_SHARED_TRANSCODE"); v != "" {
+		c.Stream.SharedTranscode = v == "1" || strings.EqualFold(v, "true")
 	}
 	if v := os.Getenv("KANJIA_RETAIN_DAYS"); v != "" {
 		if n, err := strconv.Atoi(v); err == nil {

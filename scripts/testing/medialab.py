@@ -188,7 +188,9 @@ def cmd_up(a):
     password = "Lab-" + secrets.token_urlsafe(9)
     docker("run", "-d", "--name", NVR, "--network", NET, "-p", "%d:8600" % a.port,
            *QUOTA["nvr"], *LOGROTATE,
-           "-v", "%s:/data" % data, "-e", "KANJIA_INITIAL_PASSWORD=" + password, a.image)
+           "-v", "%s:/data" % data, "-e", "KANJIA_INITIAL_PASSWORD=" + password,
+           *(["-e", "KANJIA_LIVE_SHARED_TRANSCODE=1"] if a.shared else []),
+           a.image)
     if not wait_health(a.port):
         raise SystemExit("the NVR did not become healthy; check docker logs " + NVR)
     token, must = login(a.port, password)
@@ -424,6 +426,8 @@ def main():
                     help="keyframe interval in frames; 0 = two seconds")
     up.add_argument("--open-gop", action="store_true",
                     help="publish HEVC with open-gop=1 so keyframes are CRA, like a real camera")
+    up.add_argument("--shared", action="store_true",
+                    help="start the NVR with the shared transcode prototype enabled")
     up.set_defaults(fn=cmd_up)
 
     down = sub.add_parser("down", help="remove the lab containers")

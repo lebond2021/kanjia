@@ -210,6 +210,86 @@ func TestRecordingsAndMedia(t *testing.T) {
 	}
 }
 
+// Deleting a camera is the only path that can end its alerts: the alert loop
+// only walks cameras that still exist, so before this an open row stayed open
+// forever (KJ-R09-002). The delete has to close the camera's own alert and the
+// recording-gap alert of every lens it owned, and leave other subjects alone.
+func TestDeleteCameraResolvesItsAlerts(t *testing.T) {
+	h := newHarness(t)
+	token := h.login(t)
+	ctx := t.Context()
+
+	res, body := h.do(t, http.MethodPost, "/api/cameras", token, map[string]any{
+		"name": "yard", "model": "isa.camera.hlmax", "did": "1066217603", "channels": 2,
+	})
+	if res.StatusCode != http.StatusCreated {
+		t.Fatalf("create camera: %d %v", res.StatusCode, body)
+	}
+	camID, _ := body["id"].(string)
+	if camID == "" {
+		t.Fatalf("no id in %v", body)
+	}
+	lensID := camID + "#1"
+
+	offline, _, err := h.st.RaiseAlert(ctx, store.Alert{
+		Kind: "camera_offline", Subject: camID, Detail: "offline", FirstMS: 1000, LastMS: 4000,
+	})
+	if err != nil {
+		t.Fatalf("raise offline: %v", err)
+	}
+	// Fold one more raise in so a count of 2 proves the history survived.
+	if _, _, err := h.st.RaiseAlert(ctx, store.Alert{
+		Kind: "camera_offline", Subject: camID, Detail: "offline", LastMS: 5000,
+	}); err != nil {
+		t.Fatalf("raise offline twice: %v", err)
+	}
+	gap, _, err := h.st.RaiseAlert(ctx, store.Alert{
+		Kind: "record_gap", Subject: lensID, Detail: "no video", FirstMS: 2000, LastMS: 6000,
+	})
+	if err != nil {
+		t.Fatalf("raise lens gap: %v", err)
+	}
+	other, _, err := h.st.RaiseAlert(ctx, store.Alert{
+		Kind: "camera_offline", Subject: "cam-other", Detail: "offline but present", LastMS: 3000,
+	})
+	if err != nil {
+		t.Fatalf("raise other: %v", err)
+	}
+
+	res, body = h.do(t, http.MethodDelete, "/api/cameras/"+camID, token, nil)
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("delete camera: %d %v", res.StatusCode, body)
+	}
+
+	all, err := h.st.ListAlerts(ctx, store.AlertFilter{})
+	if err != nil {
+		t.Fatalf("list alerts: %v", err)
+	}
+	byID := map[int64]store.Alert{}
+	for _, a := range all {
+		byID[a.ID] = a
+	}
+	if len(all) != 3 {
+		t.Fatalf("expected the three alerts to stay as history, got %d: %+v", len(all), all)
+	}
+	for name, a := range map[string]store.Alert{"camera": offline, "lens": gap} {
+		got := byID[a.ID]
+		if got.ResolvedMS == 0 {
+			t.Errorf("%s alert still open: %+v", name, got)
+			continue
+		}
+		if got.ResolvedNote != "subject_deleted" {
+			t.Errorf("%s alert note = %q, want subject_deleted", name, got.ResolvedNote)
+		}
+	}
+	if got := byID[offline.ID]; got.FirstMS != 1000 || got.Count != 2 {
+		t.Errorf("camera alert history changed: %+v", got)
+	}
+	if got := byID[other.ID]; got.ResolvedMS != 0 || got.ResolvedNote != "" {
+		t.Errorf("another camera's alert was touched: %+v", got)
+	}
+}
+
 func itoa(v int64) string {
 	if v == 0 {
 		return "0"

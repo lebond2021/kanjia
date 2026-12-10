@@ -217,6 +217,7 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"face_scan_tasks", "claim_token", `ALTER TABLE face_scan_tasks ADD COLUMN claim_token TEXT NOT NULL DEFAULT ''`},
 		{"face_scan_tasks", "last_reason", `ALTER TABLE face_scan_tasks ADD COLUMN last_reason TEXT NOT NULL DEFAULT ''`},
 		{"segments", "error", `ALTER TABLE segments ADD COLUMN error TEXT NOT NULL DEFAULT ''`},
+		{"alerts", "resolved_note", `ALTER TABLE alerts ADD COLUMN resolved_note TEXT NOT NULL DEFAULT ''`},
 	} {
 		if err := ensureColumn(ctx, s.wdb, c.table, c.column, c.ddl); err != nil {
 			return err

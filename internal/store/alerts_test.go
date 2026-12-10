@@ -85,6 +85,97 @@ func TestAlertResolveThenReopen(t *testing.T) {
 	}
 }
 
+// A camera that is deleted never reports "online" again, so its open alert has
+// to be closed on the delete path, with a reason. What it must not lose is the
+// incident itself: first_ms and count are the history the operator still needs.
+func TestResolveAlertsForSubjectKeepsHistory(t *testing.T) {
+	st := openTemp(t)
+	ctx := context.Background()
+
+	mine, _, err := st.RaiseAlert(ctx, Alert{
+		Kind: "camera_offline", Subject: "cam-1", Detail: "camera gone", FirstMS: 1000, LastMS: 1000,
+	})
+	if err != nil {
+		t.Fatalf("raise: %v", err)
+	}
+	// Fold a few more raises so the surviving count is not trivially 1.
+	for i := 2; i <= 6; i++ {
+		if _, _, err := st.RaiseAlert(ctx, Alert{
+			Kind: "camera_offline", Subject: "cam-1", Detail: "camera gone", LastMS: int64(i * 1000),
+		}); err != nil {
+			t.Fatalf("raise %d: %v", i, err)
+		}
+	}
+	other, _, err := st.RaiseAlert(ctx, Alert{
+		Kind: "camera_offline", Subject: "cam-2", Detail: "still here", LastMS: 1500,
+	})
+	if err != nil {
+		t.Fatalf("raise other: %v", err)
+	}
+
+	n, err := st.ResolveAlertsForSubject(ctx, "camera_offline", "cam-1", 9000, "subject_deleted")
+	if err != nil {
+		t.Fatalf("resolve for subject: %v", err)
+	}
+	if n != 1 {
+		t.Fatalf("closed %d rows, want 1", n)
+	}
+
+	all, err := st.ListAlerts(ctx, AlertFilter{Kind: "camera_offline"})
+	if err != nil {
+		t.Fatalf("list: %v", err)
+	}
+	if len(all) != 2 {
+		t.Fatalf("history must keep both rows, got %d: %+v", len(all), all)
+	}
+	var closed Alert
+	for _, a := range all {
+		if a.ID == mine.ID {
+			closed = a
+		}
+	}
+	if closed.ID == 0 {
+		t.Fatalf("closed row disappeared: %+v", all)
+	}
+	if closed.ResolvedMS != 9000 {
+		t.Errorf("resolved_ms = %d, want 9000", closed.ResolvedMS)
+	}
+	if closed.ResolvedNote != "subject_deleted" {
+		t.Errorf("resolved_note = %q, want subject_deleted", closed.ResolvedNote)
+	}
+	if closed.FirstMS != 1000 || closed.Count != 6 {
+		t.Errorf("history changed: first_ms=%d count=%d, want 1000/6", closed.FirstMS, closed.Count)
+	}
+
+	// The other subject's alert is a different incident and must stay open.
+	open, err := st.ListAlerts(ctx, AlertFilter{Open: true})
+	if err != nil {
+		t.Fatalf("open list: %v", err)
+	}
+	if len(open) != 1 || open[0].ID != other.ID {
+		t.Fatalf("open alerts after resolve: %+v", open)
+	}
+
+	// Calling twice must be a no-op: the row is already closed, and the delete
+	// path may be retried by a client.
+	again, err := st.ResolveAlertsForSubject(ctx, "camera_offline", "cam-1", 9900, "subject_deleted")
+	if err != nil {
+		t.Fatalf("second resolve: %v", err)
+	}
+	if again != 0 {
+		t.Fatalf("second resolve closed %d rows, want 0", again)
+	}
+	all, err = st.ListAlerts(ctx, AlertFilter{Kind: "camera_offline"})
+	if err != nil || len(all) != 2 {
+		t.Fatalf("history after second resolve: %v %v", all, err)
+	}
+	for _, a := range all {
+		if a.ID == mine.ID && (a.ResolvedMS != 9000 || a.ResolvedNote != "subject_deleted") {
+			t.Fatalf("second resolve rewrote the row: %+v", a)
+		}
+	}
+}
+
 func TestAlertAckAndPrune(t *testing.T) {
 	st := openTemp(t)
 	ctx := context.Background()

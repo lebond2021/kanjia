@@ -184,6 +184,13 @@ type source struct {
 	lastErr error
 
 	lastFrame atomic.Int64 // unix nanos of the last dispatched frame
+	// delivered says whether the current session has produced any frame at all.
+	// lastFrame cannot answer that: it is seeded with the session start time so
+	// the outage measurement has an origin, which made the stall watchdog treat
+	// a session that was still waiting for its first keyframe as stalled. A
+	// camera with a 10 s keyframe interval then reconnected forever, because the
+	// watchdog fired at exactly the moment the first IDR was due.
+	delivered atomic.Bool
 	// prevLast is the last frame of the generation before the current one, and
 	// downMS is the measured gap between it and this generation's first frame.
 	// Reported once per generation; -1 means "not measured yet".
@@ -561,6 +568,7 @@ func (s *source) run(ctx context.Context) {
 			}
 			s.downMS.Store(-1)
 			s.lastFrame.Store(time.Now().UnixNano())
+			s.delivered.Store(false)
 			s.genStart.Store(time.Now().UnixNano())
 			s.firstMS.Store(0)
 			s.firstKeyMS.Store(0)
@@ -635,10 +643,11 @@ func (s *source) pump(ctx context.Context, up Upstream) error {
 			<-done
 			return ctx.Err()
 		case <-tick.C:
-			last := s.lastFrame.Load()
-			if last == 0 {
-				// A session that never delivers anything is as broken as a
-				// stalled one; give it a little longer to finish its handshake.
+			if !s.delivered.Load() {
+				// Nothing has arrived yet: this session may still be waiting for
+				// its first keyframe, which for a long-GOP camera is longer than
+				// the mid-stream stall threshold. Give the handshake its own,
+				// longer budget instead of reconnecting in a loop.
 				if time.Since(started) > 3*stall {
 					s.hub.opt.Logger.Warn("no frames since connect, forcing reconnect",
 						"camera", s.id, "waited", time.Since(started).String())
@@ -648,6 +657,7 @@ func (s *source) pump(ctx context.Context, up Upstream) error {
 				}
 				continue
 			}
+			last := s.lastFrame.Load()
 			if time.Since(time.Unix(0, last)) > stall {
 				s.hub.opt.Logger.Warn("no frames, forcing reconnect",
 					"camera", s.id, "stall", stall.String())
@@ -858,6 +868,7 @@ func (s *source) dispatch(f media.Frame) {
 	s.frames.Add(1)
 	now := time.Now().UnixNano()
 	s.lastFrame.Store(now)
+	s.delivered.Store(true)
 	if f.Keyframe {
 		s.lastKey.Store(now)
 		if start := s.genStart.Load(); start > 0 {
