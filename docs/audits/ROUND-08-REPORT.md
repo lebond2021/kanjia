@@ -92,7 +92,14 @@ Round 07 报告把 v0.36.2 与 v0.36.3 的累计观察写成“4 小时 33 分�
 19:33:02 miss: connected lens=…#2 quality=hd via=cs2+p2p
 ```
 
-25 分钟窗口内 WARN 3 条，全部为 `decode: dropped concealment frames count=1`（会话建立时的既有现象），ERROR 0 条。
+40 分钟窗口内 WARN 5 条、ERROR 0 条：
+
+| 时间 | 内容 | 判读 |
+|---|---|---|
+| 19:33:06 / 19:33:07 / 19:33:10 | `decode: dropped concealment frames count=1` ×3 | 会话建立时的既有现象（每镜头一次） |
+| 19:36:09 | `decode: queue full, waiting for a keyframe drops=1` ×2 | AI 解码队列短暂满，等下一个关键帧自动恢复；未影响录像与播放 |
+
+同时确认容器内二进制：`docker exec kanjia /opt/kanjia/kanjiad -version` → `kanjia v0.36.6 (aa1b6eb) linux/amd64 go1.26.12`。
 
 ### 3.3 巡检发现的新问题
 
