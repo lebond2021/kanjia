@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import sys
 import urllib.error
 import urllib.request
 
-import paramiko
+import _ssh as ssh
 
-BASE = "http://192.168.50.20:8600"
+HOST = os.environ.get("KANJIA_HOST", "")
+BASE = f"http://{HOST}:8600" if HOST else ""
 
 
 def call(method: str, path: str, token: str | None = None, body=None):
@@ -31,6 +33,9 @@ def main() -> int:
     ap.add_argument("--password", required=True)
     ap.add_argument("--ssh-password", required=True)
     args = ap.parse_args()
+    if not HOST:
+        print("set KANJIA_HOST to the NAS address", file=sys.stderr)
+        return 2
 
     st, body = call("POST", "/api/auth/login", None, {"username": "admin", "password": args.password})
     if st != 200:
@@ -59,12 +64,10 @@ def main() -> int:
             head = r.read()
         print("== media", head[:20])
 
-    c = paramiko.SSHClient()
-    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    c.connect("192.168.50.20", username="nick", password=args.ssh_password, timeout=20)
+    c = ssh.connect(HOST, "nick", args.ssh_password)
     cmd = "find /vol5/1000/kanjia/data/recordings -name '*.mp4' -newermt '-20 minutes' -printf '%p %s\\n' | head -6"
-    _, out, err = c.exec_command(f"echo {args.ssh_password} | sudo -S bash -lc \"{cmd}\"", timeout=120)
-    print("== files\n" + out.read().decode(errors="replace"))
+    out, _ = ssh.exec_sudo(c, args.ssh_password, cmd, timeout=120)
+    print("== files\n" + out.decode(errors="replace"))
     c.close()
     return 0
 

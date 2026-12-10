@@ -6,8 +6,15 @@ on:
   pull_request:
   workflow_dispatch:
 
+# Tool versions are pinned on purpose. A floating scanner can change its verdict
+# overnight and a floating toolchain makes "it passed in CI" unreproducible; when
+# these need to move, they move in their own commit.
+env:
+  GOVULNCHECK_VERSION: v1.10.0
+  NODE_VERSION: "22"
+
 jobs:
-  build:
+  test:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -17,12 +24,92 @@ jobs:
           go-version-file: go.mod
           cache: true
 
+      # The repository is checked in as UTF-8 and the embedded web assets are
+      # shipped byte for byte, so an encoding accident is a build failure, not a
+      # cosmetic problem.
+      - name: encoding gate
+        run: python3 scripts/check_encoding.py
+
+      # A password in the tree is a defect like a failing test, so it fails the
+      # build. The scanner reports locations only — never the value — because a
+      # scanner that echoes the secret has published it a second time.
+      - name: credential scan
+        run: python3 scripts/check_secrets.py
+
+      # The frame reader shells out to ffmpeg, and its failure classification is
+      # driven by what ffmpeg actually prints. Without ffmpeg those tests skip,
+      # which would leave the classifier unverified in CI.
+      - name: install ffmpeg
+        run: sudo apt-get update && sudo apt-get install -y --no-install-recommends ffmpeg
+
+      - name: build
+        run: CGO_ENABLED=1 go build ./...
+
       - name: vet
         run: go vet ./...
 
       - name: test
-        run: go test ./...
+        run: go test -count=1 ./...
 
-      - name: build
-        run: CGO_ENABLED=1 go build -trimpath -o /tmp/kanjiad ./cmd/kanjiad
+      # The queue and the worker are concurrency code: the race detector is part
+      # of the gate for the packages that own it, not an optional extra.
+      - name: race (core packages)
+        run: go test -race -count=1 ./internal/store/ ./internal/runtime/ ./internal/httpapi/ ./internal/hub/
 
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+
+      - name: frontend syntax
+        run: python3 scripts/check_js_syntax.py
+
+      # A scan that cannot reach the vulnerability database is a failed scan, not
+      # a clean one: no `|| true` here on purpose.
+      - name: govulncheck
+        run: |
+          go install golang.org/x/vuln/cmd/govulncheck@${GOVULNCHECK_VERSION}
+          "$(go env GOPATH)/bin/govulncheck" ./...
+
+  docker:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: build image
+        run: |
+          docker build \
+            --build-arg VERSION="ci-${GITHUB_SHA::7}" \
+            --build-arg COMMIT="${GITHUB_SHA::7}" \
+            -t kanjia:ci .
+
+      - name: version stamp
+        run: docker run --rm kanjia:ci -version
+
+      # Minimal startup: no cameras, no models, no media. This is the check that
+      # the binary and the image agree, and that a broken build cannot be tagged
+      # as a release asset.
+      - name: start without cameras
+        run: |
+          set -euo pipefail
+          docker run -d --name kanjia-ci -p 18600:8600 kanjia:ci
+          ok=0
+          for _ in $(seq 1 60); do
+            if curl -fsS http://127.0.0.1:18600/api/health > /tmp/health.json 2>/dev/null; then
+              ok=1
+              break
+            fi
+            sleep 1
+          done
+          echo "health: $(cat /tmp/health.json 2>/dev/null || echo '<no response>')"
+          echo "running: $(docker inspect -f '{{.State.Running}}' kanjia-ci)"
+          # Logs are filtered: the first-run bootstrap prints a generated
+          # administrator password, which does not belong in a CI transcript.
+          docker logs kanjia-ci 2>&1 | grep -Eiv 'password|administrator' | tail -n 30 || true
+          if [ "$ok" != "1" ]; then
+            echo "::error::the image did not become healthy without a camera"
+            exit 1
+          fi
+
+      - name: stop
+        if: always()
+        run: docker rm -f kanjia-ci || true

@@ -8,13 +8,12 @@ from __future__ import annotations
 
 import argparse
 import json
-import shlex
 import sys
 import time
 import urllib.error
 import urllib.request
 
-import paramiko
+import _ssh as ssh
 
 
 def main() -> int:
@@ -25,14 +24,11 @@ def main() -> int:
     ap.add_argument("--base", default="http://192.168.50.20:8600")
     args = ap.parse_args()
 
-    c = paramiko.SSHClient()
-    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    c.connect(args.host, username="nick", password=args.ssh_password, timeout=20)
+    c = ssh.connect(args.host, "nick", args.ssh_password)
 
     def run(cmd: str) -> str:
-        full = f"echo {shlex.quote(args.ssh_password)} | sudo -S bash -lc {shlex.quote(cmd)}"
-        _, out, err = c.exec_command(full, timeout=180)
-        return out.read().decode(errors="replace") + err.read().decode(errors="replace")
+        out, err = ssh.exec_sudo(c, args.ssh_password, cmd, timeout=180)
+        return out.decode(errors="replace") + err.decode(errors="replace")
 
     dropin = "/etc/systemd/system/kanjia.service.d"
     print(run("systemctl stop kanjia || true"))

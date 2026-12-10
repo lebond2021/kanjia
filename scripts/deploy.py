@@ -16,6 +16,7 @@ version plus the log tail, curl'ed from the NAS itself.
 from __future__ import annotations
 
 import argparse
+import getpass
 import os
 import sys
 import time
@@ -40,18 +41,26 @@ def run(ssh, cmd: str, sudo: bool = False, timeout: int = 120, reconnect=None):
 
     Starting the daemon with setsid from a channel can close the session, so
     every later call goes through here.
+
+    The sudo password is written to the channel's stdin instead of being pasted
+    into the command line: a password inside the command string is visible in
+    `ps` on the host for as long as the command runs, and it also ends up in the
+    shell history of any login shell that records it.
     """
     if sudo:
-        cmd = f"echo {os.environ.get('KANJIA_SUDO_PASS', '')!r} | sudo -S -p '' bash -lc {cmd!r}"
+        cmd = f"sudo -S -p '' bash -lc {cmd!r}"
     else:
         cmd = f"bash -lc {cmd!r}"
     try:
-        _in, out, err = ssh.exec_command(cmd, timeout=timeout)
+        stdin, out, err = ssh.exec_command(cmd, timeout=timeout)
     except Exception:
         if reconnect is None:
             raise
         ssh = reconnect()
-        _in, out, err = ssh.exec_command(cmd, timeout=timeout)
+        stdin, out, err = ssh.exec_command(cmd, timeout=timeout)
+    if sudo:
+        stdin.write(os.environ.get("KANJIA_SUDO_PASS", "") + "\n")
+        stdin.flush()
     stdout = out.read().decode("utf-8", "replace")
     stderr = err.read().decode("utf-8", "replace")
     code = out.channel.recv_exit_status()
@@ -100,7 +109,10 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--host", default="192.168.50.20")
     ap.add_argument("--user", default="nick")
-    ap.add_argument("--password", default=os.environ.get("KANJIA_SSH_PASS", ""))
+    # Prefer the environment: a password passed as an argument is recorded in the
+    # shell history and is readable from `ps` by every user on the machine while
+    # the command runs.
+    ap.add_argument("--password", default="", help="discouraged; prefer KANJIA_SSH_PASS or the prompt")
     ap.add_argument("--binary", default="dist/kanjiad-linux-amd64")
     ap.add_argument("--restart", action="store_true")
     ap.add_argument("--skip-upload", action="store_true")
@@ -109,8 +121,14 @@ def main() -> int:
     ap.add_argument("--tag", default="latest", help="image tag for --docker (default: latest)")
     args = ap.parse_args()
 
+    if args.password:
+        print("warning: --password is visible in shell history and in `ps`; "
+              "use KANJIA_SSH_PASS or the prompt instead", file=sys.stderr)
+    args.password = args.password or os.environ.get("KANJIA_SSH_PASS", "")
+    if not args.password and sys.stdin.isatty():
+        args.password = getpass.getpass(f"password for {args.user}@{args.host}: ")
     if not args.password:
-        print("missing --password or KANJIA_SSH_PASS", file=sys.stderr)
+        print("missing password: set KANJIA_SSH_PASS or run interactively", file=sys.stderr)
         return 2
     os.environ["KANJIA_SUDO_PASS"] = args.password
 

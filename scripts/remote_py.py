@@ -7,16 +7,16 @@
 from __future__ import annotations
 
 import argparse
-import shlex
+import os
 import sys
 
-import paramiko
+import _ssh as ssh
 
 
 def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--ssh-password", required=True)
-    ap.add_argument("--host", default="192.168.50.20")
+    ap.add_argument("--host", default=os.environ.get("KANJIA_HOST", ""))
     ap.add_argument("--file")
     ap.add_argument("--code")
     ap.add_argument("--args", default="", help="extra arguments appended to the remote command")
@@ -31,19 +31,16 @@ def main() -> int:
         print("need --file or --code", file=sys.stderr)
         return 2
 
-    c = paramiko.SSHClient()
-    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    c.connect(args.host, username="nick", password=args.ssh_password, timeout=20)
+    c = ssh.connect(args.host, "nick", args.ssh_password)
     sftp = c.open_sftp()
     remote = "/tmp/kj_remote.py"
     with sftp.file(remote, "w") as fh:
         fh.write(code)
     sftp.close()
 
-    cmd = f"echo {shlex.quote(args.ssh_password)} | sudo -S python3 {remote} {args.args}".rstrip()
-    _, out, err = c.exec_command(cmd, timeout=300)
-    sys.stdout.buffer.write(out.read())
-    e = err.read().decode(errors="replace")
+    out, errb = ssh.exec_sudo(c, args.ssh_password, f"python3 {remote} {args.args}".rstrip())
+    sys.stdout.buffer.write(out)
+    e = errb.decode(errors="replace")
     if e.strip():
         sys.stderr.write(e)
     c.close()

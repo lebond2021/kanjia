@@ -1,0 +1,33 @@
+#!/bin/sh
+# Refuse a commit that adds a credential.
+#
+# Enable once per clone:
+#     git config core.hooksPath .githooks
+#
+# The check is the same script CI runs, restricted to the staged diff, so what
+# blocks a commit here is exactly what would block the build. Exit code 2 means
+# the scanner could not run (no interpreter, not a git checkout) — that is
+# treated as a failure on purpose: an unrunnable check must never look like a
+# clean one.
+#
+# Interpreter probing is deliberate: Windows ships `py` (which needs `-3`) and a
+# `python` App Execution Alias that exists but prints "Python was not found".
+# `command -v` alone therefore proves nothing; each candidate has to run.
+set -u
+
+root=$(git rev-parse --show-toplevel 2>/dev/null) || exit 0
+cd "$root" || exit 0
+
+if command -v python3 >/dev/null 2>&1 && python3 -c 'pass' >/dev/null 2>&1; then
+    exec python3 scripts/check_secrets.py --staged
+fi
+if command -v py >/dev/null 2>&1 && py -3 -c 'pass' >/dev/null 2>&1; then
+    exec py -3 scripts/check_secrets.py --staged
+fi
+if command -v python >/dev/null 2>&1 && python -c 'pass' >/dev/null 2>&1; then
+    exec python scripts/check_secrets.py --staged
+fi
+
+echo "pre-commit: no working python found, cannot scan the staged changes" >&2
+echo "pre-commit: commit with --no-verify only if you have reviewed the diff by hand" >&2
+exit 1

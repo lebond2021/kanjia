@@ -10,29 +10,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
 import urllib.error
 import urllib.request
 
-import paramiko
+import _ssh as ssh
 
-API = "http://192.168.50.20:8600"
+HOST = os.environ.get("KANJIA_HOST", "")
+API = f"http://{HOST}:8600" if HOST else ""
 NEW_PASSWORD = os.environ.get("KANJIA_PASS", "")
 
 
-def ssh(host: str, user: str, password: str) -> paramiko.SSHClient:
-    c = paramiko.SSHClient()
-    c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
-    c.connect(host, username=user, password=password, timeout=20)
-    return c
-
-
-def run(c: paramiko.SSHClient, cmd: str, sudo: str, timeout: int = 180) -> str:
-    full = f"echo {sudo} | sudo -S bash -lc \"{cmd}\"" if sudo else cmd
-    _, out, err = c.exec_command(full, timeout=timeout)
-    return out.read().decode(errors="replace") + err.read().decode(errors="replace")
+def run(c, cmd: str, sudo: str, timeout: int = 180) -> str:
+    out, err = ssh.exec_sudo(c, sudo, cmd, timeout=timeout)
+    return out.decode(errors="replace") + err.decode(errors="replace")
 
 
 def api(method: str, path: str, token: str | None = None, body=None):
@@ -58,13 +52,16 @@ def api(method: str, path: str, token: str | None = None, body=None):
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    ap.add_argument("--host", default="192.168.50.20")
+    ap.add_argument("--host", default=HOST)
     ap.add_argument("--user", default="nick")
     ap.add_argument("--password", required=True)
     ap.add_argument("--wait", type=int, default=180)
     args = ap.parse_args()
+    if not args.host:
+        print("set KANJIA_HOST to the NAS address", file=sys.stderr)
+        return 2
 
-    c = ssh(args.host, args.user, args.password)
+    c = ssh.connect(args.host, args.user, args.password)
 
     print("== copy MIoT library")
     print(run(c, "install -D -m 0755 /vol3/@appdata/micam/lib/libmiot_camera_lite.so /vol5/1000/kanjia/lib/libmiot_camera_lite.so && ls -l /vol5/1000/kanjia/lib", args.password))

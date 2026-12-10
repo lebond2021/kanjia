@@ -1,0 +1,11 @@
+# Build context for the image. The Dockerfile compiles its own binary, so the
+# prebuilt artefacts and the probe scratch space have no business being sent to
+# the daemon: they are large, and a stale dist/kanjiad inside the image would be a
+# second, silent source of truth.
+.git
+dist
+runs
+android
+*.apk
+*.sha256
+*.prev
