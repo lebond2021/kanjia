@@ -59,6 +59,10 @@ Round 04 之前，这就是运维看到的全部：一个“在线”的摄像�
 - 断流计时按会话代次：上一代最后一帧 → 本代会话建立（`down_ms`）→ 本代第一帧（`first_frame_ms`）→ 本代第一个**可解码关键帧**（`first_key_ms`，v0.36.4 起）。本地合成 RTSP 流实测 20 次：`down_ms` 566–620 ms，`first_frame_ms` 5.7 s，合计约 6.3 秒。不要再用"录像字节数停止增长"猜断流——字节只在分段闭合时变化，旧口径把 6.3 秒报成 0.02 秒。
 - 观看者的本地恢复（v0.36.4）：掉队超过 `ViewerReseedAfter`（默认 2 秒）后，Hub 把缓存 GOP 重放进该订阅者队列（`reseedStalledViewers`），等价于播放器重连后拿到的东西，**不碰上游会话**；缓存 GOP 装不进队列则断开该订阅者，让播放器重连并从同一份缓存播种。生产日志里对应 `viewer recovered from the cached GOP reseeded=… dropped=…`。
 - 实时转码的起播点（v0.36.4）：HEVC 开 GOP 的关键帧是 CRA，从 CRA 接入时 RASL 前导图像引用接入点之前的帧，解码器必然报 `Could not find ref with POC`。`live.go` 在起播与掉帧重对齐后丢弃 NAL 8/9，**包括缓冲区里已攒着的那批帧**——只改循环不改缓冲区，实验里仍会剩 4 次错误。
+- **倒带只对播放器有效，对 ffmpeg 无效（v0.36.6 修正）**：`reseedStalledViewers` 把缓存 GOP 重放进订阅者队列，对"播放器重连"是等价的；但实时预览 / HLS / WHEP / RTSP 转发这四个路径的消费者是一个**已经在解码**的 ffmpeg 进程，重放会让它看到时间戳与 POC 都倒退的帧，实验室实测出现 `Duplicate POC in a sequence`。因此新增 `Subscriber.noReseed`（`SubscribeViewerNoReseed`），这四条路径掉队后改为"等下一个关键帧"，由播放器自己重连；`KindRecord`（录像、AI 解码）与普通 viewer 的语义不变。代价是长 GOP 摄像头（10 秒）上观看者最多多等一个 GOP，换来的是不再有重复 POC 与错图。
+- **RASL 过滤按"任意随机接入点"武装（v0.36.6）**：`raslFilter` 不再只在会话第一帧判断，而是每遇到开 GOP 的随机接入点（CRA/BLA）就重新武装，丢弃 RASL/RADL 直到出现只引用本 GOP 的帧。实验用 10 秒开 GOP、连续 3 个会话验证：POC 告警 0、重复 POC 0；首次会话仍偶发 4 条，登记 KJ-R08-001（未定论）。
+- **断流计时的口径（v0.36.6）**：`down_ms` 只覆盖"上一代最后一帧 → 本代第一帧"，一次事故跨多个失败代次时会严重偏小——生产实测 6 次重连后 `down_ms=71184`，而实际录像缺口是 221.6 s / 232.1 s。新增 `outage_ms`：起点是最后一帧真实媒体，且**不被后续失败会话覆盖**，直到某代真正收到第一帧才结算。三者关系固定为：媒体中断 ≤ 关键帧中断 ≤ 录像中断，报告里不得互相替代。
+- **"此刻是否在录"的唯一可信字段（v0.36.6）**：`last_write_ms`（Recorder 每次成功写帧后更新，指标 `kanjia_recorder_last_write_age_seconds`）。索引里的"最后一段结束时间"天然滞后一个分段（300 s），拿它判断实时状态必然误报——生产上就出现过"告警说 23 分 57 秒没录像，其实 12 分钟前已在写"。
 
 ## 5. FFmpeg 进程清单
 
@@ -83,8 +87,8 @@ Round 04 之前，这就是运维看到的全部：一个“在线”的摄像�
 
 `GET /api/cameras/health`（`requireAuth`，只读）返回：
 
-- 每摄像头：`online`（配置/会话层面）、`running`、`stalled`、`codec`、`subs`、`frames`、`resets`、`reconnects`、`drops`、`last_frame_ms`、`last_key_ms`、`first_frame_ms`、`last_error`。
-- 每镜头：`recording`、`open`、`bytes`、`segments`、`segment_errors`、`dropped`、`last_end_ms`、`waiting_key`、`mode`。
+- 每摄像头：`online`（配置/会话层面）、`running`、`stalled`、`codec`、`subs`、`record_subs`、`viewers`、`viewers_stalled`、`viewer_wait_ms`、`frames`、`resets`、`reconnects`、`drops`、`last_frame_ms`、`last_key_ms`、`keyframe_age_ms`、`first_frame_ms`、`down_ms`、`outage_ms`、`last_error`。
+- 每镜头：`recording`、`open`、`bytes`、`segments`、`segment_errors`、`dropped`、`last_end_ms`、`last_write_ms`、`waiting_key`、`mode`。
 - 存储：`root`、`volume`（挂载身份）、`ok`、`why`。
 
 指标保持低基数：没有 event id、镜头 id、错误原文进标签。`kanjia_recorder_segment_errors_total` 与 `segments.error` 列为同一事实的两个出口：一个是速率，一个是可查询的历史。
