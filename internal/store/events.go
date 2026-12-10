@@ -315,6 +315,12 @@ func (s *Store) DeleteEvent(ctx context.Context, id int64) (Event, error) {
 	if _, err := s.exec(ctx, `DELETE FROM event_faces WHERE event_id = ?`, id); err != nil {
 		return Event{}, fmt.Errorf("store: delete event faces: %w", err)
 	}
+	// A queue row whose event is gone can never be claimed: claiming it would
+	// fail on GetEvent and spend a retry on nothing. Dropping it here keeps the
+	// "waiting" counter honest instead of leaving work nobody can do.
+	if _, err := s.exec(ctx, `DELETE FROM face_scan_tasks WHERE event_id = ?`, id); err != nil {
+		return Event{}, fmt.Errorf("store: delete event face scan task: %w", err)
+	}
 	return e, nil
 }
 

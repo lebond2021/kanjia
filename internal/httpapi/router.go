@@ -93,6 +93,7 @@ func New(d Deps) http.Handler {
 
 	// cameras and lenses
 	mux.HandleFunc("GET /api/cameras", s.requireAuth(s.handleListCameras))
+	mux.HandleFunc("GET /api/cameras/health", s.requireAuth(s.handleMediaHealth))
 	mux.HandleFunc("POST /api/cameras", s.requireAuth(s.handleCreateCamera))
 	mux.HandleFunc("GET /api/onvif/discover", s.requireAuth(s.handleONVIFDiscover))
 	mux.HandleFunc("POST /api/onvif/stream", s.requireAuth(s.handleONVIFStream))
@@ -146,6 +147,14 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("DELETE /api/faces/candidates/{id}", s.requireAuth(s.handleDeleteFaceCandidate))
 	mux.HandleFunc("POST /api/faces/candidates/scan", s.requireAuth(s.handleScanFaceCandidates))
 	mux.HandleFunc("POST /api/faces/scan", s.requireAuth(s.handleScanNativeFaces))
+	// The queue drains in the background, so the operator needs a brake that is
+	// not "stop the container": pause keeps every waiting row, resume wakes the
+	// consumer instead of waiting for the next due time.
+	mux.HandleFunc("POST /api/faces/scan/pause", s.requireAuth(s.handleFaceScanPause))
+	mux.HandleFunc("POST /api/faces/scan/resume", s.requireAuth(s.handleFaceScanResume))
+	mux.HandleFunc("POST /api/faces/scan/cancel", s.requireAuth(s.handleFaceScanCancel))
+	mux.HandleFunc("POST /api/faces/files/reconcile", s.requireAuth(s.requireAdmin(s.handleReconcileFaceFiles)))
+	mux.HandleFunc("POST /api/faces/model/adopt", s.requireAuth(s.requireAdmin(s.handleAdoptFaceModel)))
 	mux.HandleFunc("POST /api/faces/rebuild", s.requireAuth(s.requireAdmin(s.handleRebuildFaces)))
 	mux.HandleFunc("GET /api/faces/calibrate", s.requireAuth(s.handleCalibrateFaces))
 	mux.HandleFunc("POST /api/faces/labels", s.requireAuth(s.handleFaceLabel))

@@ -46,6 +46,19 @@ type Store struct {
 	// produced SQLITE_BUSY_SNAPSHOT (517) even with the mutex in place.
 	writeMu sync.Mutex
 	closing atomic.Bool
+
+	// faceFP maps a model name to the content hash of the file that produced
+	// the vectors currently being written. It is set once per engine load and
+	// read on every enrollment, so matching only ever compares vectors from the
+	// same file. Guarded by faceFPMu; empty means "identity unknown", which
+	// keeps the pre-fingerprint behaviour instead of silently quarantining a
+	// whole person library.
+	faceFPMu sync.RWMutex
+	faceFP   map[string]string
+	// faceLegacy holds model names whose pre-fingerprint vectors are still
+	// allowed to match because nobody has confirmed the file that made them.
+	// Same lock as faceFP.
+	faceLegacy map[string]bool
 }
 
 // User is an administrator account.
@@ -191,17 +204,31 @@ func (s *Store) migrate(ctx context.Context) error {
 		{"lenses", "record_mode", `ALTER TABLE lenses ADD COLUMN record_mode TEXT NOT NULL DEFAULT ''`},
 		{"segments", "archived_at", `ALTER TABLE segments ADD COLUMN archived_at INTEGER NOT NULL DEFAULT 0`},
 		{"faces", "model", `ALTER TABLE faces ADD COLUMN model TEXT NOT NULL DEFAULT ''`},
+		{"faces", "model_fp", `ALTER TABLE faces ADD COLUMN model_fp TEXT NOT NULL DEFAULT ''`},
 		{"face_candidates", "quality", `ALTER TABLE face_candidates ADD COLUMN quality REAL NOT NULL DEFAULT 0`},
 		{"face_candidates", "state", `ALTER TABLE face_candidates ADD COLUMN state TEXT NOT NULL DEFAULT ''`},
 		{"face_candidates", "seen", `ALTER TABLE face_candidates ADD COLUMN seen INTEGER NOT NULL DEFAULT 1`},
 		{"face_candidates", "last_seen_at", `ALTER TABLE face_candidates ADD COLUMN last_seen_at INTEGER NOT NULL DEFAULT 0`},
+		{"face_candidates", "vec_hash", `ALTER TABLE face_candidates ADD COLUMN vec_hash TEXT NOT NULL DEFAULT ''`},
 		{"events", "face_status", `ALTER TABLE events ADD COLUMN face_status TEXT NOT NULL DEFAULT ''`},
 		{"events", "face_scan_ms", `ALTER TABLE events ADD COLUMN face_scan_ms INTEGER NOT NULL DEFAULT 0`},
 		{"cameras", "transport", `ALTER TABLE cameras ADD COLUMN transport TEXT NOT NULL DEFAULT 'auto'`},
 		{"cameras", "low_bandwidth", `ALTER TABLE cameras ADD COLUMN low_bandwidth INTEGER NOT NULL DEFAULT 0`},
+		{"face_scan_tasks", "claim_token", `ALTER TABLE face_scan_tasks ADD COLUMN claim_token TEXT NOT NULL DEFAULT ''`},
+		{"face_scan_tasks", "last_reason", `ALTER TABLE face_scan_tasks ADD COLUMN last_reason TEXT NOT NULL DEFAULT ''`},
+		{"segments", "error", `ALTER TABLE segments ADD COLUMN error TEXT NOT NULL DEFAULT ''`},
 	} {
 		if err := ensureColumn(ctx, s.wdb, c.table, c.column, c.ddl); err != nil {
 			return err
+		}
+	}
+	// The queue index changed shape twice: the first version ordered claims by
+	// event time, the second was a partial index on state = 'pending' that SQLite
+	// refused to use for the claim query. Drop both so an upgraded database ends
+	// up with exactly the composite index that schema.sql creates.
+	for _, idx := range []string{"idx_face_scan_tasks_ready", "idx_face_scan_tasks_due", "idx_face_scan_tasks_state"} {
+		if _, err := s.wdb.ExecContext(ctx, `DROP INDEX IF EXISTS `+idx); err != nil {
+			return fmt.Errorf("store: drop stale face scan index %s: %w", idx, err)
 		}
 	}
 	// Faces enrolled before the model column existed are all 128-d SFace
@@ -211,6 +238,15 @@ func (s *Store) migrate(ctx context.Context) error {
 	if _, err := s.wdb.ExecContext(ctx,
 		`UPDATE faces SET model = 'sface-128' WHERE model = '' AND length(vec) = 512`); err != nil {
 		return fmt.Errorf("store: backfill face model: %w", err)
+	}
+	// The business key of a candidate: same event, same vector, same sighting.
+	// Created after the ALTER above so an upgraded database has the column, and
+	// partial so the rows written before this round (vec_hash = '') are not
+	// collapsed into a single collision.
+	if _, err := s.wdb.ExecContext(ctx, `
+		CREATE UNIQUE INDEX IF NOT EXISTS idx_face_candidates_event_vec
+		    ON face_candidates(event_id, vec_hash) WHERE vec_hash <> ''`); err != nil {
+		return fmt.Errorf("store: create face candidate identity index: %w", err)
 	}
 	return nil
 }

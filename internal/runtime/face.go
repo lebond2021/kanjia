@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strconv"
 	"time"
 
 	"kanjia/internal/ai"
@@ -64,7 +65,129 @@ func (r *Runtime) faceEngine() (*face.Engine, error) {
 	}
 	r.faceEng = eng
 	r.log.Info("face: models loaded", "det", r.cfg.Face.ModelPath, "rec", r.cfg.Face.RecModelPath)
+	r.registerFaceModelIdentity(eng)
 	return eng, nil
+}
+
+// registerFaceModelIdentity records which file is producing vectors and makes
+// matching use that answer.
+//
+// Three cases, and they must not be conflated:
+//   - no state row: first run with this model name. If no vector exists yet,
+//     there is nothing to interpret: the identity is simply recorded. If vectors
+//     already exist they predate any fingerprint, and nothing recorded which file
+//     made them — so they are *not* blessed with the current hash. They stay in
+//     the legacy state, keep matching (an upgrade must not silently stop
+//     recognising everybody), and the status asks for one confirmation.
+//   - same fingerprint: nothing to do, but an unconfirmed legacy state stays
+//     unconfirmed until an administrator confirms it.
+//   - different fingerprint: the file was replaced. New vectors get the new
+//     identity, old ones keep theirs and drop out of matching. Nothing is
+//     deleted, and rebuilding them stays an explicit operator action.
+func (r *Runtime) registerFaceModelIdentity(eng *face.Engine) {
+	id := eng.RecognizerIdentity()
+	name := eng.ModelName()
+	if !id.Known() {
+		// No identity: nothing can be verified, so nothing is claimed. Matching
+		// falls back to vectors that are equally unverified, and the status says
+		// the identity is unknown.
+		r.st.SetFaceModelFingerprint(name, "")
+		r.st.SetFaceModelLegacy(name, false)
+		r.log.Warn("face: model identity unknown, matching unverified vectors only",
+			"model", name, "err", id.Error)
+		return
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+
+	prev, ok, err := r.st.GetFaceModelState(ctx, name)
+	if err != nil {
+		r.log.Warn("face: read model state", "err", err)
+		return
+	}
+	now := time.Now().UnixMilli()
+	switch {
+	case !ok:
+		legacy, cerr := r.st.CountLegacyFaces(ctx, name)
+		if cerr != nil {
+			r.log.Warn("face: count legacy vectors", "err", cerr)
+		}
+		state := store.FaceModelOK
+		note := ""
+		if legacy > 0 {
+			state = store.FaceModelLegacy
+			note = "旧特征没有记录来源，等待管理员确认"
+		}
+		if serr := r.st.SaveFaceModelState(ctx, store.FaceModelState{
+			Name: name, FP: id.SHA256, Dim: eng.Dim(), State: state, UpdatedMS: now, Note: note,
+		}); serr != nil {
+			r.log.Warn("face: save model state", "err", serr)
+		}
+		r.st.SetFaceModelFingerprint(name, id.SHA256)
+		r.st.SetFaceModelLegacy(name, legacy > 0)
+		if legacy > 0 {
+			r.log.Warn("face: legacy vectors await confirmation",
+				"model", name, "sha256", id.Short, "vectors", legacy)
+		} else {
+			r.log.Info("face: model identity recorded", "model", name, "sha256", id.Short)
+		}
+	case prev.FP == id.SHA256:
+		r.st.SetFaceModelFingerprint(name, id.SHA256)
+		r.st.SetFaceModelLegacy(name, prev.State == store.FaceModelLegacy)
+	default:
+		if serr := r.st.SaveFaceModelState(ctx, store.FaceModelState{
+			Name: name, FP: id.SHA256, Dim: eng.Dim(), State: store.FaceModelChanged, UpdatedMS: now,
+			Note: "模型文件内容已变，旧特征已隔离",
+		}); serr != nil {
+			r.log.Warn("face: save model state", "err", serr)
+		}
+		r.st.SetFaceModelFingerprint(name, id.SHA256)
+		r.st.SetFaceModelLegacy(name, false)
+		total, usable, quarantined, serr := r.st.FaceModelSplit(ctx, name, id.SHA256)
+		if serr != nil {
+			r.log.Warn("face: count quarantined vectors", "err", serr)
+		}
+		r.log.Warn("face: recognizer content changed",
+			"model", name, "was", shortHash(prev.FP), "now", id.Short,
+			"vectors", total, "usable", usable, "quarantined", quarantined)
+	}
+}
+
+// AdoptFaceModelIdentity confirms that the model file on disk is the one that
+// produced the vectors which predate fingerprints. Until an administrator does
+// this, those vectors keep matching in the legacy state but the system does not
+// claim to know where they came from.
+func (r *Runtime) AdoptFaceModelIdentity(ctx context.Context) (int64, error) {
+	eng, err := r.faceEngine()
+	if err != nil {
+		return 0, err
+	}
+	id := eng.RecognizerIdentity()
+	if !id.Known() {
+		return 0, errors.New("模型文件读不出来，无法确认身份")
+	}
+	name := eng.ModelName()
+	n, err := r.st.AdoptLegacyFaces(ctx, name, id.SHA256)
+	if err != nil {
+		return 0, err
+	}
+	if err := r.st.SaveFaceModelState(ctx, store.FaceModelState{
+		Name: name, FP: id.SHA256, Dim: eng.Dim(), State: store.FaceModelOK,
+		UpdatedMS: time.Now().UnixMilli(), Note: "已由管理员确认",
+	}); err != nil {
+		return n, err
+	}
+	r.st.SetFaceModelFingerprint(name, id.SHA256)
+	r.st.SetFaceModelLegacy(name, false)
+	r.log.Info("face: legacy vectors confirmed", "model", name, "sha256", id.Short, "vectors", n)
+	return n, nil
+}
+
+func shortHash(fp string) string {
+	if len(fp) >= 12 {
+		return fp[:12]
+	}
+	return fp
 }
 
 // resetFaceEngine drops the cached engine so the next call re-reads the config
@@ -105,7 +228,7 @@ func (r *Runtime) recognizeEvent(eventID int64, lens string, f decode.Frame, det
 	// pixels exist — they are just not in this frame. Native extraction wins
 	// when it finds anything; the decoded frame stays as the fallback for a
 	// segment that has already rotated away.
-	cands, src := r.detectCandidates(eng, lens, f, dets)
+	cands, src := r.detectCandidates(context.Background(), eng, lens, f, dets)
 	if len(cands) == 0 {
 		r.log.Info("face: no face found", "event", eventID, "lens", lens,
 			"frame", fmt.Sprintf("%dx%d", src.W, src.H), "persons", len(dets),
@@ -761,6 +884,14 @@ func (r *Runtime) setFaceStatus(eventID int64, status string) {
 }
 
 func (r *Runtime) saveFaceThumb(eventID int64, idx int, f decode.Frame, fc face.Face) string {
+	return r.saveFaceThumbGen(eventID, idx, "", f, fc)
+}
+
+// saveFaceThumbGen is saveFaceThumb with a generation suffix. A rescan writes
+// to a new file name instead of deleting the old crops first: the unique
+// (event, thumb_path) index then cannot swallow the new row, and a failed
+// insert leaves the previous crop in place instead of emptying the event.
+func (r *Runtime) saveFaceThumbGen(eventID int64, idx int, gen string, f decode.Frame, fc face.Face) string {
 	// Save the aligned 112x112 crop, not the raw detector box: the picker is
 	// where the operator decides who this is, and it should show the same pixels
 	// the recogniser was fed. A box that is half hair reads as a stranger to a
@@ -778,13 +909,31 @@ func (r *Runtime) saveFaceThumb(eventID int64, idx int, f decode.Frame, fc face.
 		return ""
 	}
 	img := face.ToRGBA(crop, w, h)
-	path := filepath.Join(dir, fmt.Sprintf("e%d-%d.jpg", eventID, idx))
-	fh, err := os.Create(path)
+	name := fmt.Sprintf("e%d-%d.jpg", eventID, idx)
+	if gen != "" {
+		name = fmt.Sprintf("e%d-%d-%s.jpg", eventID, idx, gen)
+	}
+	path := filepath.Join(dir, name)
+	// Write through a temporary file and rename: the database row is inserted
+	// right after this returns, and a crash halfway through a plain os.Create
+	// would leave a truncated JPEG at a path the row points to. Rename is atomic
+	// within a directory, so a referenced file is always a complete one.
+	tmp := path + ".tmp"
+	fh, err := os.Create(tmp)
 	if err != nil {
 		return ""
 	}
-	defer fh.Close()
 	if err := jpeg.Encode(fh, img, &jpeg.Options{Quality: 88}); err != nil {
+		fh.Close()
+		os.Remove(tmp)
+		return ""
+	}
+	if err := fh.Close(); err != nil {
+		os.Remove(tmp)
+		return ""
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		os.Remove(tmp)
 		return ""
 	}
 	return path
@@ -930,7 +1079,7 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 	if ev.EndMS <= ev.StartMS {
 		end = start.Add(time.Second)
 	}
-	cands, src, sampled := r.nativeCandidatesWindow(eng, ev.LensID, start, end)
+	cands, src, sampled, _ := r.nativeCandidatesWindow(ctx, eng, ev.LensID, start, end)
 	if sampled == 0 || len(cands) == 0 {
 		r.log.Debug("face: rescan fell back to the thumbnail", "event", eventID, "sampled", sampled)
 		cands, src = r.detectFaces(eng, fr, dets), fr
@@ -946,9 +1095,11 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 	rows := make([]store.EventFace, 0, len(cands))
 	persons := personPixels(dets, src)
 	// Crops from the thumbnail era would sit next to the new ones and the picker
-	// would offer the same blurry face twice. Drop the weak ones once, before the
-	// first store; rows an operator already named are left alone.
-	cleared := false
+	// would offer the same blurry face twice. They are dropped after the new
+	// rows are stored: deleting first meant a failed insert left the event with
+	// no crop at all. Rows an operator already named are left alone either way.
+	gen := strconv.FormatInt(time.Now().UnixMilli(), 36)
+	var newPaths []string
 	for i, c := range cands {
 		why, q := rejectReason(c, persons, src, r.faceGatesFor())
 		if why != "" && !backfillKeepsFace(c, why, r.faceGatesFor()) {
@@ -964,18 +1115,17 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 		}
 		// Offset the crop index so a re-scan never overwrites the crops the
 		// live pipeline wrote for the same event.
-		if !cleared {
-			if n, err := r.st.DeleteFaceCandidatesForEvent(ctx, eventID, backfillKeepQuality); err == nil && n > 0 {
-				r.log.Info("face: replacing weak crops", "event", eventID, "dropped", n)
-			}
-			cleared = true
+		thumb := r.saveFaceThumbGen(eventID, 100+i, gen, src, c.Face)
+		if thumb == "" {
+			r.log.Debug("face: scan cannot write the crop", "event", eventID, "idx", 100+i)
+			continue
 		}
-		thumb := r.saveFaceThumb(eventID, 100+i, src, c.Face)
 		m, ok := face.MatchBest(c.Vec, known, r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin)
 		cand := store.FaceCandidate{
 			EventID: eventID, LensID: ev.LensID, ThumbPath: thumb,
 			Vec: face.EncodeVec(c.Vec), Score: round3(c.Face.Score), Quality: round3(q.Score),
-			State: m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
+			State:     m.State(r.cfg.Face.MatchThreshold, r.cfg.Face.MatchMargin),
+			CreatedAt: ev.StartMS,
 		}
 		if ok && (!q.Night || r.cfg.Face.NightEnroll) {
 			cand.PersonID = m.PersonID
@@ -983,13 +1133,24 @@ func (r *Runtime) ScanEventFaces(ctx context.Context, eventID int64) (int, error
 		} else if q.Night && !r.cfg.Face.NightEnroll {
 			cand.State = face.StateUnknown
 		}
-		if _, err := r.storeCandidate(ctx, cand, c.Vec, fr.At); err != nil {
+		merged, id, err := r.storeCandidateID(ctx, cand, c.Vec, start)
+		if err != nil {
 			r.log.Debug("face: scan store failed", "event", eventID, "err", err)
 			continue
 		}
-		stored++
+		if merged {
+			stored++
+		} else if id > 0 {
+			stored++
+			newPaths = append(newPaths, thumb)
+		}
 		if ok && (!q.Night || r.cfg.Face.NightEnroll) {
 			rows = append(rows, store.EventFace{EventID: eventID, PersonID: m.PersonID, Name: m.Name, Score: round3(m.Score)})
+		}
+	}
+	if len(newPaths) > 0 {
+		if n, err := r.st.DeleteFaceCandidatesForEventExcept(ctx, eventID, backfillKeepQuality, newPaths); err == nil && n > 0 {
+			r.log.Info("face: replacing weak crops", "event", eventID, "dropped", n)
 		}
 	}
 	if len(rows) > 0 {
@@ -1077,6 +1238,32 @@ type FaceStatus struct {
 	// hint rather than a detail.
 	FacesStale int    `json:"faces_stale,omitempty"`
 	Error      string `json:"error,omitempty"`
+	// Queue is the backfill queue as it stands: how much is waiting, how much is
+	// blocked on the environment, and why the failed rows failed. Without it the
+	// panel could show "scanned N" but never "N is stuck and here is why".
+	Queue *store.FaceScanQueueStats `json:"queue,omitempty"`
+	// Worker says whether the background consumer is running, paused or last
+	// failed: the answer to "does this keep going when I close the tab".
+	Worker *FaceWorkerStatus `json:"worker,omitempty"`
+	// ModelFP is the content hash of the recognizer file that is loaded. The
+	// name is not an identity: two files called sface-128 produce different
+	// spaces, and vectors from one cannot be compared with the other.
+	ModelFP      string `json:"model_fp,omitempty"`
+	ModelFPShort string `json:"model_fp_short,omitempty"`
+	ModelFPState string `json:"model_fp_state,omitempty"`
+	// FacesQuarantined counts vectors that carry another file's identity. They
+	// are kept (person, thumbnail, label intact) but excluded from matching
+	// until the operator rebuilds them.
+	FacesQuarantined int `json:"faces_quarantined,omitempty"`
+	// FacesLegacy counts vectors with no recorded identity. They keep matching
+	// while the model is in the legacy state and become verified once an
+	// administrator confirms the file.
+	FacesLegacy int `json:"faces_legacy,omitempty"`
+	// ModelAction is set when the operator has something to do about the
+	// identity: "confirm_identity" means legacy vectors are waiting.
+	ModelAction string `json:"model_action,omitempty"`
+	// DetectorFP identifies the detector file the same way.
+	DetectorFP string `json:"detector_fp,omitempty"`
 }
 
 // FaceStatus gathers the state shown in the settings page.
@@ -1089,6 +1276,12 @@ func (r *Runtime) FaceStatus(ctx context.Context) FaceStatus {
 		Margin:    r.cfg.Face.MatchMargin,
 		Counters:  r.faceStat.snapshot(),
 	}
+	// The queue and the consumer are reported even when recognition is off: "the
+	// worker is idle because the feature is disabled" is a different answer from
+	// "the worker is not running".
+	st.Queue = r.scanQueueSnapshot(ctx)
+	worker := r.FaceWorkerStatus()
+	st.Worker = &worker
 	if m, err := r.st.CountEventFaceStatus(ctx, time.Now().Add(-24*time.Hour).UnixMilli()); err == nil {
 		st.Verdicts = m
 	}
@@ -1116,8 +1309,30 @@ func (r *Runtime) FaceStatus(ctx context.Context) FaceStatus {
 		st.Detector = eng.DetectorName()
 		st.Model = eng.ModelName()
 		st.Dim = eng.Dim()
-		if n, err := r.st.CountFacesWithOtherModel(ctx, st.Model); err == nil {
+		// The identity, not the name: a same-named file with different content
+		// is the case this whole field exists for.
+		id := eng.RecognizerIdentity()
+		st.ModelFP = id.SHA256
+		st.ModelFPShort = id.Short
+		st.DetectorFP = eng.DetectorIdentity().Short
+		if n, err := r.st.CountFacesWithOtherModel(ctx, st.Model, id.SHA256); err == nil {
 			st.FacesStale = n
+		}
+		if state, ok, err := r.st.GetFaceModelState(ctx, st.Model); err == nil {
+			if !ok {
+				st.ModelFPState = store.FaceModelUnknown
+			} else {
+				st.ModelFPState = state.State
+			}
+		}
+		if _, _, quarantined, err := r.st.FaceModelSplit(ctx, st.Model, id.SHA256); err == nil {
+			st.FacesQuarantined = quarantined
+		}
+		if n, err := r.st.CountLegacyFaces(ctx, st.Model); err == nil {
+			st.FacesLegacy = n
+		}
+		if st.ModelFPState == store.FaceModelLegacy {
+			st.ModelAction = "confirm_identity"
 		}
 	}
 	st.Ready = true

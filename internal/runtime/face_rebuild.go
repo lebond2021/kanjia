@@ -34,8 +34,12 @@ func (r *Runtime) RebuildFaces(ctx context.Context) (RebuildReport, error) {
 		return RebuildReport{}, err
 	}
 	model := eng.ModelName()
+	fp := eng.RecognizerIdentity().SHA256
 	rep := RebuildReport{Model: model, AtMS: time.Now().UnixMilli()}
-	stale, err := r.st.FacesWithOtherModel(ctx, model)
+	// The fingerprint matters as much as the name: a same-named file with
+	// different content quarantines every vector it did not make, and a rebuild
+	// that only looked at names would never select them.
+	stale, err := r.st.FacesWithOtherModel(ctx, model, fp)
 	if err != nil {
 		return rep, err
 	}

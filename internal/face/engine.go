@@ -94,6 +94,12 @@ type Engine struct {
 	det    faceDetector
 	detKnd string
 	rec    *recognizer
+
+	// The identities are computed once, at load, from the files that were
+	// actually opened. They are the only thing that can tell two same-named
+	// models apart.
+	detID ModelIdentity
+	recID ModelIdentity
 }
 
 // New opens both models.
@@ -124,8 +130,27 @@ func New(opt Options) (*Engine, error) {
 		det.Close()
 		return nil, err
 	}
-	return &Engine{opt: opt, det: det, detKnd: kind, rec: rec}, nil
+	eng := &Engine{opt: opt, det: det, detKnd: kind, rec: rec}
+	eng.recID = identityFor(opt.RecModel, eng.ModelName())
+	if opt.DetModel != "" {
+		eng.detID = identityFor(opt.DetModel, kind)
+	}
+	if eng.recID.Known() {
+		opt.Logger.Info("face: recognizer identity", "model", eng.ModelName(),
+			"sha256", eng.recID.Short, "bytes", eng.recID.Size)
+	} else {
+		opt.Logger.Warn("face: recognizer identity unknown", "model", eng.ModelName(),
+			"error", eng.recID.Error)
+	}
+	return eng, nil
 }
+
+// RecognizerIdentity reports the content identity of the embedding model that is
+// loaded right now.
+func (e *Engine) RecognizerIdentity() ModelIdentity { return e.recID }
+
+// DetectorIdentity reports the content identity of the detector model.
+func (e *Engine) DetectorIdentity() ModelIdentity { return e.detID }
 
 // detectKind reads the model and decides from the output count.
 func detectKind(path string) string {

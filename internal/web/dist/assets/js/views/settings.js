@@ -1980,7 +1980,80 @@ export async function render(root) {
 
   // ---------- 人脸识别 ----------
 
-  // counterText explains where faces are being lost: the detector looked at N
+// queueText answers "is anything still happening?" without opening the logs.
+// The queue can be busy while counters are frozen (retry backoff), and it can be
+// stuck for a reason that is nobody's fault (a mount that is not mounted yet).
+// Those two states used to look identical: both were "0 stored".
+function queueText(st) {
+  const q = st && st.queue;
+  const w = st && st.worker;
+  if (!q && !w) return "队列：没有数据（旧版本或未启用识别）。";
+  const bits = [];
+  if (w) {
+    if (w.paused) bits.push("后台已暂停");
+    else if (!w.loop) bits.push("后台未启动");
+    else if (w.running) bits.push("后台在跑");
+    else bits.push("后台空闲");
+    if (w.last_run_ms) bits.push(`上次动作 ${fmtAgo(w.last_run_ms)}`);
+    if (w.last_tasks) bits.push(`那批 ${w.last_tasks} 个`);
+    if (w.deferred) bits.push(`给实时画面让路 ${w.deferred} 次`);
+  }
+  if (q) {
+    bits.push(`待处理 ${q.pending || 0}`);
+    if (q.due) bits.push(`其中到期 ${q.due}`);
+    if (q.blocked) bits.push(`环境阻塞 ${q.blocked}`);
+    if (q.failed) bits.push(`已放弃 ${q.failed}`);
+    if (q.done) bits.push(`已完成 ${q.done}`);
+    const reasons = Object.entries(q.reasons || {}).sort((a, b) => b[1] - a[1]).slice(0, 3)
+      .map(([k, n]) => `${reasonLabel(k)} ${n}`).join(" / ");
+    if (reasons) bits.push(`原因：${reasons}`);
+  }
+  if (w && w.last_error) bits.push(`最近错误：${w.last_error}`);
+  return `队列：${bits.join(" · ")}`;
+}
+
+// modelText says which file made the vectors that are being compared.
+//
+// The name "sface-128" only says 128 dimensions: two different files under the
+// same name produce unrelated spaces, and comparing across them is silently
+// wrong. Legacy means vectors exist that predate any fingerprint — they still
+// match, but the system does not claim to know where they came from until
+// somebody confirms the file.
+function modelText(st) {
+  if (!st || !st.model) return "";
+  const bits = [`模型 ${st.model}`];
+  if (st.model_fp_short) bits.push(`指纹 ${st.model_fp_short}`);
+  const state = ({
+    ok: "身份已确认",
+    legacy: "旧特征待确认",
+    changed: "模型文件换过，旧特征已隔离",
+    unknown: "身份未知",
+  })[st.model_fp_state] || "身份未知";
+  bits.push(state);
+  if (st.faces_legacy) bits.push(`${st.faces_legacy} 张旧特征`);
+  if (st.faces_quarantined) bits.push(`${st.faces_quarantined} 张已隔离`);
+  if (st.model_fp_state === "legacy") bits.push("确认前不会重算，也不会删除");
+  return bits.join(" · ");
+}
+
+function reasonLabel(k) {
+  return ({
+    mount_missing: "存储没挂上",
+    segment_pending: "分段还没写完",
+    permission: "权限不对",
+    io_timeout: "读取超时",
+    corrupt: "文件损坏",
+    retention_deleted: "录像已被清理",
+    cancelled: "被取消",
+    interrupted: "被中断",
+    no_frame: "取不到帧",
+    event_deleted: "事件已删除",
+    store_failed: "入库失败",
+    unknown: "未分类",
+  })[k] || k;
+}
+
+// counterText explains where faces are being lost: the detector looked at N
 // person events, pulled M native frames, found K faces, stored S, and dropped
 // the rest for a named reason. Without it "no faces" is indistinguishable from
 // "the frame never had the pixels".
@@ -2137,10 +2210,15 @@ async function renderFace() {
             <span class="field-help">当前阈值 ${st ? st.match_threshold : "—"} / 幅度 ${st ? st.match_margin : "—"} · ${st ? st.persons : 0} 人 ${st ? st.faces : 0} 张人脸</span></div>
           <div class="chips mt-2">
             <button class="btn sm" id="fScanNative">${icon("refresh")}从录像回扫</button>
+            <button class="btn sm" id="fRetryScan" title="把上次放弃的事件重新排队：修好挂载点或补回录像之后用">${icon("refresh")}重试失败项</button>
+            <button class="btn sm" id="fScanPause" title="暂停后台回扫，把算力让给实时预览；再点一次继续">${st && st.worker && st.worker.paused ? `${icon("play")}继续回扫` : `${icon("pause")}暂停回扫`}</button>
             <button class="btn sm" id="fCalib" title="按现有的人物库给每张候选打分，告诉你阈值偏高还是偏低">看看分数</button>
             ${st && st.faces_stale ? `<button class="btn sm" id="fRebuild">${icon("refresh")}重算 ${st.faces_stale} 张旧人脸</button>` : ""}
+            ${st && st.model_action === "confirm_identity" ? `<button class="btn sm" id="fAdoptModel" title="确认 models 目录里现在的这个模型文件，就是当初生成这些旧特征的那一个">${icon("check")}确认模型身份</button>` : ""}
             <span class="field-help" id="fCounters">${counterText(st)}</span>
           </div>
+          <p class="field-help mt-2" id="fModel">${modelText(st)}</p>
+          <p class="field-help mt-2" id="fQueue">${queueText(st)}</p>
         </div>
       </div>
 
@@ -2228,6 +2306,22 @@ async function renderFace() {
       }
     };
 
+    // Confirming the model identity is the one explicit decision that turns
+    // legacy vectors into verified ones. Nothing happens automatically: the
+    // whole point is that nobody can prove which file made them.
+    const adoptBtn = body.querySelector("#fAdoptModel");
+    if (adoptBtn) adoptBtn.onclick = async (e) => {
+      e.currentTarget.disabled = true;
+      try {
+        const j = await api("/api/faces/model/adopt", { method: "POST", body: {}, timeout: 60000 });
+        toast(`已确认 ${j.adopted || 0} 张旧人脸属于当前模型`);
+        renderFace();
+      } catch (err) {
+        toast(err.message, "err");
+        e.currentTarget.disabled = false;
+      }
+    };
+
     body.querySelector("#fCalib").onclick = async (e) => {
       const btn = e.currentTarget;
       btn.disabled = true;
@@ -2241,6 +2335,58 @@ async function renderFace() {
       btn.disabled = false;
     };
 
+    // One line an operator can act on. The pass has three different kinds of
+    // "nothing happened": the queue was already done, the events were looked at
+    // and had no face, or the media could not be read. Saying "看了 0 个事件"
+    // for all three is how a broken mount looked like a healthy library.
+    const scanSummary = (r) => {
+      const parts = [`本次看了 ${r.scanned || 0} 个事件`];
+      if (r.stored) parts.push(`新存 ${r.stored} 张`);
+      if (r.merged) parts.push(`合并 ${r.merged} 张`);
+      if (r.rejected) parts.push(`挡下 ${r.rejected} 张`);
+      if (r.failed) parts.push(`${r.failed} 个待重试`);
+      if (r.blocked) parts.push(`${r.blocked} 个等存储恢复`);
+      if (r.permanent) parts.push(`${r.permanent} 个录像已不可读`);
+      if (r.cancelled) parts.push(`${r.cancelled} 个被中断`);
+      if (r.pending) parts.push(`队列还剩 ${r.pending} 个`);
+      return parts.join("，");
+    };
+
+    const retryBtn = body.querySelector("#fRetryScan");
+    if (retryBtn) retryBtn.onclick = async (e) => {
+      const btn = e.currentTarget;
+      const label = btn.innerHTML;
+      btn.disabled = true;
+      btn.innerHTML = `${icon("refresh")}重试中…`;
+      try {
+        const j = await api("/api/faces/scan", { method: "POST", body: { hours: 24, limit: 40, retry_failed: true }, timeout: 300000 });
+        const r = j.result || {};
+        toast(`重新排队 ${j.requeued || 0} 个，${scanSummary(r)}`, j.requeued ? "ok" : "warn", 6000);
+        if (j.message) toast(j.message, "warn", 6000);
+        renderFace();
+      } catch (err) {
+        toast(err.message || "重试失败", "err");
+      } finally {
+        btn.disabled = false;
+        btn.innerHTML = label;
+      }
+    };
+
+    const pauseBtn = body.querySelector("#fScanPause");
+    if (pauseBtn) pauseBtn.onclick = async (e) => {
+      const btn = e.currentTarget;
+      const wasPaused = !!(st && st.worker && st.worker.paused);
+      btn.disabled = true;
+      try {
+        await api(`/api/faces/scan/${wasPaused ? "resume" : "pause"}`, { method: "POST" });
+        toast(wasPaused ? "回扫已继续" : "回扫已暂停，实时预览优先", "ok", 3000);
+        renderFace();
+      } catch (err) {
+        toast(err.message || "操作失败", "err");
+        btn.disabled = false;
+      }
+    };
+
     body.querySelector("#fScanNative").onclick = async (e) => {
       const btn = e.currentTarget;
       const label = btn.innerHTML;
@@ -2249,8 +2395,8 @@ async function renderFace() {
       try {
         const j = await api("/api/faces/scan", { method: "POST", body: { hours: 24, limit: 40 }, timeout: 300000 });
         const r = j.result || {};
-        toast(`看了 ${r.scanned || 0} 个事件，找到 ${r.faces || 0} 张脸，存下 ${r.stored || 0} 张`, r.stored ? "ok" : "warn");
-        if (j.message) toast(j.message, "warn");
+        toast(scanSummary(r), r.stored || r.merged ? "ok" : "warn", 6000);
+        if (j.message) toast(j.message, "warn", 6000);
         renderFace();
       } catch (err) {
         toast(err.message || "回扫失败", "err");

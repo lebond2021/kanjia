@@ -130,12 +130,36 @@ func logger(log *slog.Logger, trustProxy bool) func(http.Handler) http.Handler {
 }
 
 // commonHeaders sets the security headers we keep on every response.
+//
+// The policy below is Report-Only on purpose. The web app builds its DOM at
+// runtime (innerHTML in the views), plays media through blob: URLs and fetches
+// segments with XHR, and a policy that is enforced before those paths are
+// verified breaks the player in a way that only shows up in front of a camera.
+// Report-Only keeps the browser from acting on it while still surfacing every
+// resource that a future enforcing policy would block; the console reports are
+// the evidence needed to tighten it.
+const contentSecurityPolicy = "default-src 'self'; " +
+	"script-src 'self'; " +
+	"style-src 'self' 'unsafe-inline'; " +
+	"img-src 'self' data: blob:; " +
+	"media-src 'self' blob:; " +
+	"connect-src 'self' ws: wss:; " +
+	"worker-src 'self' blob:; " +
+	"object-src 'none'; " +
+	"base-uri 'self'; " +
+	"form-action 'self'; " +
+	"frame-ancestors 'self'"
+
 func commonHeaders(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		h := w.Header()
 		h.Set("X-Frame-Options", "SAMEORIGIN")
 		h.Set("Referrer-Policy", "same-origin")
 		h.Set("X-Content-Type-Options", "nosniff")
+		h.Set("Content-Security-Policy-Report-Only", contentSecurityPolicy)
+		// None of these are used by the UI; saying so keeps a compromised page
+		// from asking for them.
+		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=(), payment=(), usb=()")
 		next.ServeHTTP(w, r)
 	})
 }

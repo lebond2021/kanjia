@@ -104,6 +104,34 @@ type Runtime struct {
 	faceErr  error
 	faceStat faceStats
 	faceLast map[string]time.Time
+	// scanMu keeps one backfill pass at a time. The queue would stop two passes
+	// from claiming the same event, but the box would still get two decoders'
+	// worth of ffmpeg seeks competing with live recording.
+	scanMu sync.Mutex
+	// scanKick wakes the background consumer when something is enqueued or a
+	// pass ends. Buffered with one slot: a pending kick is as good as ten.
+	scanKick chan struct{}
+	// scanStat is the consumer's own state (running, paused, last error). It is
+	// separate from faceStat because that one counts recogniser work, not queue
+	// work, and the two answer different questions in the status endpoint.
+	scanStat faceWorkerState
+	// scanTestEngine and scanTestEvent let a test drive the consumer and the
+	// verdict path without an ONNX model on the box. Production leaves both nil
+	// and takes the real code path; the test seam is two nil checks, not a
+	// strategy layer.
+	scanTestEngine func() (*face.Engine, error)
+	scanTestEvent  func(context.Context, *face.Engine, store.FaceScanTask) scanOutcome
+	// scanTestBusy stands in for "a viewer is watching": the fairness rule is
+	// about how long the worker yields, and a test needs to hold that condition
+	// steady instead of opening a real WebRTC session.
+	scanTestBusy func() bool
+
+	// storage is the identity of the recordings filesystem (device + inode),
+	// remembered whenever writing worked. It separates "the recording was
+	// deleted" from "the volume is not attached", and it is what stops the
+	// recorder from writing a day of video onto the host's system disk when the
+	// mount disappears.
+	storage storageGuard
 
 	reconcileStateMu sync.Mutex
 	lastReconcile    *ReconcileReport
@@ -182,7 +210,9 @@ func (r *Runtime) Start(ctx context.Context) error {
 		}
 	}
 
-	r.hub = hub.New(hub.Options{Logger: r.log})
+	// Ctx ties the upstream sessions to the runtime: shutdown cancels them
+	// instead of hoping every subscriber gets closed.
+	r.hub = hub.New(hub.Options{Logger: r.log, Ctx: r.ctx})
 	if r.cfg.AI.Enabled {
 		opt := r.aiConfig()
 		if _, err := os.Stat(opt.ModelPath); err != nil {
@@ -199,11 +229,20 @@ func (r *Runtime) Start(ctx context.Context) error {
 			r.log.Info("ai: detection enabled", "model", opt.ModelPath, "runtime", ai.Version())
 		}
 	}
+	// The baseline for "is this still the recordings volume?" is loaded from the
+	// database before the first segment. It has to be the stored identity, not
+	// whatever is mounted now: after a reboot with the wrong disk attached, a
+	// fresh baseline would adopt it and record onto it.
+	r.initStorageGuard(r.ctx)
 	r.rec = recorder.NewManager(recorder.Options{
 		Root:   r.cfg.Storage.RecordingsDir,
 		Target: time.Duration(r.cfg.Storage.SegmentSec) * time.Second,
 		Logger: r.log,
 		Audio:  r.cfg.Storage.Audio,
+		// Refuse to create a segment on a different filesystem than the one the
+		// previous segments went to. Without this an unmounted volume silently
+		// redirects a day of video onto the host's system disk.
+		RootCheck: r.checkStorageRoot,
 		OnSegment: func(info recorder.SegmentInfo) {
 			r.persistSegment(info)
 		},
@@ -238,6 +277,10 @@ func (r *Runtime) Start(ctx context.Context) error {
 	go r.tokenLoop()
 	r.wg.Add(1)
 	go r.alertsLoop()
+	// The backfill queue drains on its own: without this, work only moved while
+	// somebody held an HTTP request open, so closing the browser stopped it and a
+	// retry due at 03:00 waited for the next click.
+	r.startFaceWorker()
 	return nil
 }
 
@@ -556,9 +599,12 @@ func (r *Runtime) consume(c *cameraRun) {
 		case ev = <-c.sub.Events():
 		}
 		if ev.Reset {
-			// The upstream reconnected: close open segments so the next keyframe
-			// starts a clean file.
-			r.rec.Reset()
+			// The upstream reconnected: close this camera's open segments so
+			// the next keyframe starts a clean file. Only this camera's: a
+			// reconnect on one camera must not cut another camera's recording.
+			for _, lens := range c.lenses {
+				r.rec.ResetLens(lens)
+			}
 			continue
 		}
 		// Only lenses that exist in the database are recorded; anything else
@@ -603,10 +649,18 @@ func (r *Runtime) persistSegment(info recorder.SegmentInfo) {
 		Width:     info.Width,
 		Height:    info.Height,
 		Closed:    info.Closed,
+		Error:     info.Error,
 	}
 	if _, err := r.st.InsertSegment(ctx, seg); err != nil {
 		r.log.Warn("segment index insert failed", "path", info.Path, "err", err)
 		return
+	}
+	if info.Error != "" {
+		// The row is still inserted: the bytes on disk are playable up to the
+		// point the flush failed, and dropping the index would make the file
+		// look like an orphan. But the failure must be visible next to the row.
+		r.log.Warn("segment stored with a write error",
+			"lens", lensID, "path", info.Path, "err", info.Error)
 	}
 	// Events that fired while this segment was still open can be cut now.
 	go r.cutPending(info.Lens, info.StartMS, info.EndMS)

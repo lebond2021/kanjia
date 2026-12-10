@@ -66,8 +66,69 @@ func (r *Runtime) growPerson(ctx context.Context, personID int64, vec []float32,
 // storeCandidate inserts the candidate, or bumps the row it duplicates. It
 // returns true when an existing row was updated.
 func (r *Runtime) storeCandidate(ctx context.Context, cand store.FaceCandidate, probe []float32, at time.Time) (bool, error) {
+	merged, _, err := r.storeCandidateID(ctx, cand, probe, at)
+	return merged, err
+}
+
+// candidateMergeTarget looks for an existing candidate of the same lens inside
+// the merge window whose embedding is close enough to be the same visit.
+//
+// It only decides; it does not write. The backfill collects the decision and
+// commits every row of the pass in one transaction (store.CommitFaceScan), so
+// an executor that lost its claim cannot leave a half-applied pass behind.
+//
+// A merged sighting keeps the crop it already had. Writing a fresher crop would
+// leave the old file unreferenced, and the picker already has a picture.
+func (r *Runtime) candidateMergeTarget(ctx context.Context, cand store.FaceCandidate, probe []float32, at time.Time) (store.FaceCandidate, bool) {
+	if len(probe) == 0 {
+		return store.FaceCandidate{}, false
+	}
+	from := at.Add(-candidateMergeWindow).UnixMilli()
+	to := at.Add(candidateMergeWindow).UnixMilli()
+	recent, err := r.st.RecentFaceCandidates(ctx, cand.LensID, from, to, 50)
+	if err != nil {
+		return store.FaceCandidate{}, false
+	}
+	var best store.FaceCandidate
+	bestCos := candidateMergeCos
+	for _, c := range recent {
+		v := face.DecodeVec(c.Vec)
+		if len(v) != len(probe) {
+			continue
+		}
+		if cos := face.Cosine(probe, v); cos >= bestCos {
+			best, bestCos = c, cos
+		}
+	}
+	if best.ID == 0 {
+		return store.FaceCandidate{}, false
+	}
+	best.Seen++
+	best.Score = math.Max(best.Score, cand.Score)
+	best.Quality = math.Max(best.Quality, cand.Quality)
+	best.ThumbPath = ""
+	best.LastSeenMS = at.UnixMilli()
+	if cand.PersonID != 0 && (best.PersonID == 0 || cand.Score >= best.Score) {
+		best.PersonID, best.Name = cand.PersonID, cand.Name
+	}
+	if cand.State == face.StateNamed {
+		best.State = face.StateNamed
+	}
+	return best, true
+}
+
+// storeCandidateID is storeCandidate with the resulting row id, so a caller can
+// tell "a new candidate exists" from "an existing one was updated" without
+// guessing. A zero id means nothing was written.
+//
+// The merge window is centred on the sighting, not opened at it: a backfill
+// looks at events from days ago, and the old lower bound alone matched today's
+// rows as well, so an old face was merged into a recent event's candidate.
+func (r *Runtime) storeCandidateID(ctx context.Context, cand store.FaceCandidate, probe []float32, at time.Time) (bool, int64, error) {
 	if len(probe) > 0 {
-		recent, err := r.st.RecentFaceCandidates(ctx, cand.LensID, at.Add(-candidateMergeWindow).UnixMilli(), 50)
+		from := at.Add(-candidateMergeWindow).UnixMilli()
+		to := at.Add(candidateMergeWindow).UnixMilli()
+		recent, err := r.st.RecentFaceCandidates(ctx, cand.LensID, from, to, 50)
 		if err == nil {
 			var best store.FaceCandidate
 			bestCos := candidateMergeCos
@@ -100,11 +161,11 @@ func (r *Runtime) storeCandidate(ctx context.Context, cand store.FaceCandidate, 
 				if err := r.st.BumpFaceCandidate(ctx, best.ID, seen, score, quality, state,
 					personID, name, thumb, at.UnixMilli()); err == nil {
 					r.faceStat.add("merged")
-					return true, nil
+					return true, best.ID, nil
 				}
 			}
 		}
 	}
-	_, err := r.st.InsertFaceCandidate(ctx, cand)
-	return false, err
+	id, err := r.st.InsertFaceCandidate(ctx, cand)
+	return false, id, err
 }

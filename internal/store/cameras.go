@@ -82,6 +82,10 @@ type Segment struct {
 	Height    int     `json:"height"`
 	Closed    bool    `json:"closed"`
 	CreatedAt int64   `json:"created_at"`
+	// Error records a flush or close failure at the moment the segment ended.
+	// Without it a disk write error is indistinguishable from a healthy file once
+	// the process is gone: the row looks normal and the bytes are simply short.
+	Error string `json:"error,omitempty"`
 }
 
 // ---------- cameras ----------
@@ -293,11 +297,11 @@ func scanSegment(sc interface{ Scan(...any) error }) (Segment, error) {
 func (s *Store) InsertSegment(ctx context.Context, seg Segment) (int64, error) {
 	keys, _ := json.Marshal(seg.Keyframes)
 	res, err := s.exec(ctx,
-		`INSERT INTO segments(lens_id, path, start_ms, end_ms, keyframes, bytes, codec, width, height, closed, created_at)
-		 VALUES (?,?,?,?,?,?,?,?,?,?,?)
+		`INSERT INTO segments(lens_id, path, start_ms, end_ms, keyframes, bytes, codec, width, height, closed, error, created_at)
+		 VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
 		 ON CONFLICT(path) DO NOTHING`,
 		seg.LensID, seg.Path, seg.StartMS, seg.EndMS, string(keys), seg.Bytes,
-		seg.Codec, seg.Width, seg.Height, boolToInt(seg.Closed), time.Now().UnixMilli())
+		seg.Codec, seg.Width, seg.Height, boolToInt(seg.Closed), seg.Error, time.Now().UnixMilli())
 	if err != nil {
 		return 0, fmt.Errorf("store: insert segment: %w", err)
 	}

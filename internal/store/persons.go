@@ -137,9 +137,12 @@ func (s *Store) AddFace(ctx context.Context, personID int64, vec []float32, thum
 		return FaceRecord{}, fmt.Errorf("store: face vector must be 128 or 512-d, got %d", len(vec))
 	}
 	ts := nowMS()
+	// The fingerprint is the file that is loaded right now, not the name: a
+	// replacement model with the same output width produces a different space.
+	fp := s.FaceModelFingerprint(model)
 	res, err := s.exec(ctx,
-		`INSERT INTO faces(person_id, vec, thumb_path, source, model, created_at) VALUES(?,?,?,?,?,?)`,
-		personID, face.EncodeVec(vec), thumbPath, source, model, ts)
+		`INSERT INTO faces(person_id, vec, thumb_path, source, model, model_fp, created_at) VALUES(?,?,?,?,?,?,?)`,
+		personID, face.EncodeVec(vec), thumbPath, source, model, fp, ts)
 	if err != nil {
 		return FaceRecord{}, fmt.Errorf("store: add face: %w", err)
 	}
@@ -166,8 +169,8 @@ func (s *Store) UpdateFaceVec(ctx context.Context, faceID int64, vec []float32) 
 	if model == "" {
 		return fmt.Errorf("store: face vector must be 128 or 512-d, got %d", len(vec))
 	}
-	res, err := s.exec(ctx, `UPDATE faces SET vec = ?, model = ? WHERE id = ?`,
-		face.EncodeVec(vec), model, faceID)
+	res, err := s.exec(ctx, `UPDATE faces SET vec = ?, model = ?, model_fp = ? WHERE id = ?`,
+		face.EncodeVec(vec), model, s.FaceModelFingerprint(model), faceID)
 	if err != nil {
 		return fmt.Errorf("store: update face: %w", err)
 	}
@@ -230,10 +233,28 @@ func (s *Store) DeleteFace(ctx context.Context, personID, faceID int64) error {
 // KnownFaces returns every enrolled vector produced by the given model. Rows
 // from another recognizer are skipped: comparing a 128-d SFace vector with a
 // 512-d ArcFace vector would either be impossible or, worse, silently wrong.
+//
+// When the loaded model file has a known identity, vectors from a different file
+// are skipped too, even though they carry the same name. They are not deleted —
+// the person, the thumbnail and the label stay — they simply stop taking part in
+// matching until the operator rebuilds them.
+//
+// An unknown identity (empty fingerprint) matches only vectors that also have no
+// identity: two unverified spaces are at least the same kind of unknown, while a
+// fingerprinted vector belongs to a file we can name and therefore must not be
+// mixed into a space we cannot.
+//
+// Legacy vectors (empty fingerprint) keep matching only while the model is in
+// the legacy state, that is, before an administrator confirms that the file on
+// disk is the one that produced them.
 func (s *Store) KnownFaces(ctx context.Context, model string) ([]face.Known, error) {
+	fp := s.FaceModelFingerprint(model)
+	legacy := s.FaceModelLegacy(model)
 	rows, err := s.query(ctx,
 		`SELECT f.person_id, p.name, f.vec FROM faces f JOIN persons p ON p.id = f.person_id
-		 WHERE f.model = ? OR (? = '' AND f.model = '')`, model, model)
+		 WHERE (f.model = ? OR (? = '' AND f.model = ''))
+		   AND (f.model_fp = ? OR (? AND f.model_fp = ''))`,
+		model, model, fp, legacy)
 	if err != nil {
 		return nil, fmt.Errorf("store: known faces: %w", err)
 	}
@@ -255,8 +276,15 @@ func (s *Store) KnownFaces(ctx context.Context, model string) ([]face.Known, err
 
 // CountFacesWithOtherModel is the cheap version of FacesWithOtherModel: the
 // settings page polls it, so it must not load 512-float vectors.
-func (s *Store) CountFacesWithOtherModel(ctx context.Context, model string) (int, error) {
-	rows, err := s.query(ctx, `SELECT COUNT(*) FROM faces WHERE model <> ?`, model)
+//
+// A vector is stale when it comes from another model name *or* from another file
+// under the same name. The second case is the one that matters after a model
+// swap: the rows are quarantined, and a rebuild that only looked at names could
+// never repair them.
+func (s *Store) CountFacesWithOtherModel(ctx context.Context, model, fp string) (int, error) {
+	rows, err := s.query(ctx,
+		`SELECT COUNT(*) FROM faces WHERE model <> ? OR (? <> '' AND model_fp <> ?)`,
+		model, fp, fp)
 	if err != nil {
 		return 0, fmt.Errorf("store: count stale faces: %w", err)
 	}
@@ -271,10 +299,12 @@ func (s *Store) CountFacesWithOtherModel(ctx context.Context, model string) (int
 }
 
 // FacesWithOtherModel lists enrolled faces that were produced by a different
-// recognizer than the one currently configured.
-func (s *Store) FacesWithOtherModel(ctx context.Context, model string) ([]FaceRecord, error) {
+// recognizer than the one currently configured, including rows quarantined by a
+// same-name model swap.
+func (s *Store) FacesWithOtherModel(ctx context.Context, model, fp string) ([]FaceRecord, error) {
 	rows, err := s.query(ctx,
-		`SELECT id, person_id, thumb_path, source, model, created_at, vec FROM faces WHERE model <> ? ORDER BY id`, model)
+		`SELECT id, person_id, thumb_path, source, model, created_at, vec FROM faces
+		  WHERE model <> ? OR (? <> '' AND model_fp <> ?) ORDER BY id`, model, fp, fp)
 	if err != nil {
 		return nil, fmt.Errorf("store: stale faces: %w", err)
 	}

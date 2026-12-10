@@ -107,7 +107,8 @@ CREATE TABLE IF NOT EXISTS segments (
     codec      TEXT NOT NULL DEFAULT '',          -- h265 | h264
     width      INTEGER NOT NULL DEFAULT 0,
     height     INTEGER NOT NULL DEFAULT 0,
-    closed     INTEGER NOT NULL DEFAULT 0,
+    closed     INTEGER NOT NULL DEFAULT 0,        -- 1 = closed cleanly
+    error      TEXT NOT NULL DEFAULT '',          -- flush / close failure, as reported at the time
     created_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_segments_path ON segments(path);
@@ -160,7 +161,8 @@ CREATE TABLE IF NOT EXISTS faces (
     vec        BLOB NOT NULL,
     thumb_path TEXT NOT NULL DEFAULT '',
     source     TEXT NOT NULL DEFAULT '',
-    created_at INTEGER NOT NULL
+    created_at INTEGER NOT NULL,
+    model_fp   TEXT NOT NULL DEFAULT ''
 );
 CREATE INDEX IF NOT EXISTS idx_faces_person ON faces(person_id);
 
@@ -195,6 +197,7 @@ CREATE TABLE IF NOT EXISTS face_candidates (
     lens_id    TEXT NOT NULL DEFAULT '',
     thumb_path TEXT NOT NULL DEFAULT '',
     vec        BLOB NOT NULL,
+    vec_hash   TEXT NOT NULL DEFAULT '',
     score      REAL NOT NULL DEFAULT 0,
     person_id  INTEGER NOT NULL DEFAULT 0,
     name       TEXT NOT NULL DEFAULT '',
@@ -208,6 +211,13 @@ CREATE INDEX IF NOT EXISTS idx_face_candidates_created ON face_candidates(create
 DELETE FROM face_candidates
  WHERE id NOT IN (SELECT MIN(id) FROM face_candidates GROUP BY event_id, thumb_path);
 CREATE UNIQUE INDEX IF NOT EXISTS idx_face_candidates_event_thumb ON face_candidates(event_id, thumb_path);
+-- The business identity of a sighting, not its file name. A backfill retry
+-- writes a new crop with a new generation suffix, so (event_id, thumb_path)
+-- cannot stop it from storing the same face twice; the vector of the same
+-- frame is byte-identical, so (event_id, vec_hash) can. The index is created
+-- in migrate() rather than here: an upgraded database gets the column by
+-- ALTER after this script runs, and a statement that names a missing column
+-- would abort the whole schema pass.
 
 -- Operational alerts. One open row per (kind, subject): the checker refreshes
 -- last_ms and count instead of inserting a row every tick, so the list stays
@@ -232,3 +242,72 @@ CREATE TABLE IF NOT EXISTS face_labels (
     ts_ms        INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_face_labels_person ON face_labels(person_id);
+
+-- Which model file produced a set of vectors. The model *name* only says how
+-- wide the vector is; two different files under the same name live in different
+-- embedding spaces and must never be compared. One row per name, written when
+-- the engine loads and re-read when the recognizer content changes.
+--   state: ok (current file) | changed (a different file is loaded now) |
+--          unknown (the file could not be hashed)
+CREATE TABLE IF NOT EXISTS face_model_state (
+    name       TEXT PRIMARY KEY,
+    fp         TEXT NOT NULL DEFAULT '',
+    dim        INTEGER NOT NULL DEFAULT 0,
+    state      TEXT NOT NULL DEFAULT 'unknown',
+    updated_ms INTEGER NOT NULL DEFAULT 0,
+    note       TEXT NOT NULL DEFAULT ''
+);
+
+-- Which volume the recordings were written to. Device numbers renumber across a
+-- reboot, so the source path and the filesystem type are what is compared; the
+-- row exists so the baseline outlives the process. Without it, the first segment
+-- open after a reboot adopts whatever disk happens to be mounted.
+CREATE TABLE IF NOT EXISTS storage_identity (
+    root       TEXT PRIMARY KEY,
+    source     TEXT NOT NULL DEFAULT '',
+    fstype     TEXT NOT NULL DEFAULT '',
+    mount_point TEXT NOT NULL DEFAULT '',
+    major      INTEGER NOT NULL DEFAULT 0,
+    minor      INTEGER NOT NULL DEFAULT 0,
+    updated_ms INTEGER NOT NULL DEFAULT 0,
+    note       TEXT NOT NULL DEFAULT ''
+);
+
+-- Face backfill queue. The old pass kept its progress in events.face_scan_ms,
+-- which was written *before* the work: one failed ffmpeg seek and the event was
+-- skipped forever. Here a claim and a verdict are separate rows of state, so a
+-- transient failure is retried and a dead recording stops being retried.
+--   state: pending (waiting or retrying) | running (claimed) | done | failed
+--   attempts counts claims, so it is also the retry counter.
+--   model remembers which recognizer produced the verdict; a different model
+--   queues the window again, an empty one (pre-upgrade rows) never does.
+CREATE TABLE IF NOT EXISTS face_scan_tasks (
+    event_id    INTEGER PRIMARY KEY,
+    lens_id     TEXT NOT NULL DEFAULT '',
+    start_ms    INTEGER NOT NULL DEFAULT 0,
+    state       TEXT NOT NULL DEFAULT 'pending',
+    attempts    INTEGER NOT NULL DEFAULT 0,
+    next_try_ms INTEGER NOT NULL DEFAULT 0,
+    claimed_ms  INTEGER NOT NULL DEFAULT 0,
+    claim_by    TEXT NOT NULL DEFAULT '',
+    -- claim_token is regenerated on every claim and checked on every write, so
+    -- an executor whose lease expired cannot overwrite the pass that replaced it.
+    claim_token TEXT NOT NULL DEFAULT '',
+    model       TEXT NOT NULL DEFAULT '',
+    -- last_reason is one of the store.Reason* codes; last_error keeps the detail.
+    last_reason TEXT NOT NULL DEFAULT '',
+    last_error  TEXT NOT NULL DEFAULT '',
+    frames      INTEGER NOT NULL DEFAULT 0,
+    faces       INTEGER NOT NULL DEFAULT 0,
+    stored      INTEGER NOT NULL DEFAULT 0,
+    finished_ms INTEGER NOT NULL DEFAULT 0,
+    created_at  INTEGER NOT NULL DEFAULT 0
+);
+-- One index serves both hot queries: the claim (state equality, then ordered by
+-- readiness) and the worker's MIN(next_try_ms). It is a plain composite index
+-- rather than a partial one on purpose: SQLite did not choose a partial index for
+-- these queries even with the state written as a literal, and the plan fell back
+-- to "search by state, sort everything with a temp B-tree" (14.6 ms per claim at
+-- 100k rows). A composite index satisfies the equality, the range and the ORDER
+-- BY from one structure.
+CREATE INDEX IF NOT EXISTS idx_face_scan_tasks_state_due ON face_scan_tasks(state, next_try_ms, event_id);

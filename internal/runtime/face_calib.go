@@ -35,37 +35,42 @@ func (r *Runtime) EnrollFromCandidate(ctx context.Context, candidateID, personID
 		}
 		return store.FaceRecord{}, err
 	}
-	vec, derr := c.CandidateVector()
 	thumb := c.ThumbPath
-	// A vector from the previous model cannot be reused: same 128 vs 512
-	// problem as the rebuild path. Re-embed from the crop instead.
-	if derr != nil || len(vec) != eng.Dim() {
-		if thumb == "" {
-			return store.FaceRecord{}, errors.New("这个候选没有留下面部图片，换一张吧")
-		}
-		img, rerr := os.ReadFile(thumb)
-		if rerr != nil {
-			return store.FaceRecord{}, errors.New("候选图片已丢失")
-		}
-		rgb, w, h, rerr := decodeImageRGB(img)
-		if rerr != nil {
-			return store.FaceRecord{}, rerr
-		}
-		cands, _, _, _, rerr := detectInCropCanvas(eng, rgb, w, h)
-		if rerr != nil {
-			return store.FaceRecord{}, rerr
-		}
-		if len(cands) == 0 {
-			return store.FaceRecord{}, errors.New("这张图里再没找到人脸，换一张吧")
-		}
-		best := cands[0]
-		for _, x := range cands {
-			if x.Face.Score > best.Face.Score {
-				best = x
-			}
-		}
-		vec = best.Vec
+	// Always re-embed from the crop.
+	//
+	// Reusing the stored vector whenever the dimensions match looks cheaper, but
+	// the candidate table records no model identity: a vector of the right width
+	// may come from a different file of the same shape, and AddFace would stamp
+	// it with the *current* fingerprint. That manufactures a vector claiming a
+	// provenance it never had, which is worse than the one-off adoption of
+	// legacy rows — it keeps happening. One detection pass per enrollment is a
+	// fair price for a library that does not lie about where its vectors came
+	// from.
+	if thumb == "" {
+		return store.FaceRecord{}, errors.New("这个候选没有留下面部图片，换一张吧")
 	}
+	img, rerr := os.ReadFile(thumb)
+	if rerr != nil {
+		return store.FaceRecord{}, errors.New("候选图片已丢失")
+	}
+	rgb, w, h, rerr := decodeImageRGB(img)
+	if rerr != nil {
+		return store.FaceRecord{}, rerr
+	}
+	cands, _, _, _, rerr := detectInCropCanvas(eng, rgb, w, h)
+	if rerr != nil {
+		return store.FaceRecord{}, rerr
+	}
+	if len(cands) == 0 {
+		return store.FaceRecord{}, errors.New("这张图里再没找到人脸，换一张吧")
+	}
+	best := cands[0]
+	for _, x := range cands {
+		if x.Face.Score > best.Face.Score {
+			best = x
+		}
+	}
+	vec := best.Vec
 	rec, err := r.st.AddFace(ctx, personID, vec, thumb, fmt.Sprintf("candidate:%d", candidateID))
 	if err != nil {
 		return store.FaceRecord{}, err

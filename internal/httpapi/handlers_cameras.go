@@ -106,7 +106,21 @@ type Live interface {
 	ScanEventFaces(ctx context.Context, eventID int64) (int, error)
 	ScanRecentFaces(ctx context.Context, max int) (stored, scanned int, err error)
 	ScanNativeFaces(ctx context.Context, hours, limit int) (runtime.NativeScanResult, error)
+	RetryFaceScanFailures(ctx context.Context, hours int, reasons []string) (int64, error)
+	// PauseFaceScan stops the background consumer from starting new events;
+	// ResumeFaceScan lets it continue. They are the operator's brake, not a
+	// cancel: the event in flight is finished so a healthy recording does not
+	// spend a retry.
+	PauseFaceScan()
+	ResumeFaceScan()
+	CancelFaceScan(ctx context.Context, hours int) (int64, error)
 	RebuildFaces(ctx context.Context) (runtime.RebuildReport, error)
+	// ReconcileFaceFiles surveys data/faces against every row that references
+	// it. Read-only: it reports orphans and missing files, it never deletes.
+	ReconcileFaceFiles(ctx context.Context) (runtime.FaceFilesReport, error)
+	// AdoptFaceModelIdentity confirms that the model file on disk produced the
+	// vectors that predate fingerprints.
+	AdoptFaceModelIdentity(ctx context.Context) (int64, error)
 	EnrollFromCandidate(ctx context.Context, candidateID, personID int64) (store.FaceRecord, error)
 	CalibrateFaces(ctx context.Context) (runtime.Calibration, error)
 	ReconcileRecordings(ctx context.Context, dryRun bool) (runtime.ReconcileReport, error)
@@ -117,6 +131,7 @@ type Live interface {
 	AckAlert(ctx context.Context, id int64) error
 	PatrolStorage(ctx context.Context, days int) (runtime.PatrolReport, error)
 	FaceStatus(ctx context.Context) runtime.FaceStatus
+	MediaHealth(ctx context.Context) runtime.MediaHealthReport
 	ResetFaceEngine()
 	// RefreshPlans re-evaluates the weekly schedules after a CRUD so the new
 	// window takes effect immediately instead of on the next 30s tick.

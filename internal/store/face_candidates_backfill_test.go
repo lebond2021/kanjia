@@ -2,7 +2,9 @@ package store
 
 import (
 	"context"
+	"encoding/binary"
 	"fmt"
+	"hash/fnv"
 	"testing"
 )
 
@@ -65,11 +67,17 @@ func TestDeleteFaceCandidatesForEventKeepsNamedRows(t *testing.T) {
 	ctx := context.Background()
 	mk := func(eventID int64, thumb string, quality float64, personID int64) {
 		t.Helper()
+		// A distinct vector per crop: the identity index on (event_id, vec_hash)
+		// would otherwise read these fixtures as one sighting.
+		h := fnv.New64a()
+		_, _ = h.Write([]byte(thumb))
+		var vec [8]byte
+		binary.LittleEndian.PutUint64(vec[:], h.Sum64())
 		c := FaceCandidate{
 			EventID:   eventID,
 			LensID:    "cam#1",
 			ThumbPath: thumb,
-			Vec:       []byte{1, 2, 3, 4},
+			Vec:       vec[:],
 			Score:     0.9,
 			Quality:   quality,
 			State:     "unknown",

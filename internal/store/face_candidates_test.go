@@ -121,8 +121,12 @@ func TestFaceCandidateIgnoresRepeatedCrop(t *testing.T) {
 		t.Fatalf("want 1 candidate, got %d", n)
 	}
 
-	// A different crop of the same event is still a separate face.
+	// A different crop of the same event is still a separate face — and a
+	// different crop means a different frame, hence a different vector. Two rows
+	// with the same vector are the same picture stored twice, which the identity
+	// index on (event_id, vec_hash) refuses.
 	c.ThumbPath = "/tmp/e9-1.jpg"
+	c.Vec = candidateVec(0.6)
 	if _, err := st.InsertFaceCandidate(ctx, c); err != nil {
 		t.Fatalf("third insert: %v", err)
 	}

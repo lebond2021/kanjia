@@ -18,6 +18,10 @@ type FaceCandidate struct {
 	LensID    string  `json:"lens_id"`
 	ThumbPath string  `json:"-"`
 	Vec       []byte  `json:"-"`
+	// VecHash is the business identity of the vector (see VecHash). It is what
+	// stops a retry from storing the same sighting twice when the crop file
+	// name changed.
+	VecHash   string  `json:"-"`
 	Score     float64 `json:"score"`
 	Quality   float64 `json:"quality"`
 	State     string  `json:"state"`
@@ -32,6 +36,11 @@ type FaceCandidate struct {
 }
 
 // InsertFaceCandidate stores one detection. Vector is 128-d float32 bytes.
+//
+// A crop that is already stored for this event is ignored rather than treated
+// as an error, and the returned id is 0 in that case. Callers that count what
+// they stored must look at the id: LastInsertId after an ignored INSERT still
+// returns the previous row's id, which is how "stored" used to be overcounted.
 func (s *Store) InsertFaceCandidate(ctx context.Context, c FaceCandidate) (int64, error) {
 	if len(c.Vec) == 0 {
 		return 0, errors.New("store: face candidate vector is required")
@@ -39,13 +48,19 @@ func (s *Store) InsertFaceCandidate(ctx context.Context, c FaceCandidate) (int64
 	if c.CreatedAt == 0 {
 		c.CreatedAt = nowMS()
 	}
+	if c.VecHash == "" {
+		c.VecHash = VecHash(c.Vec)
+	}
 	res, err := s.exec(ctx, `
-		INSERT OR IGNORE INTO face_candidates(event_id, lens_id, thumb_path, vec, score, quality, state, person_id, name, created_at, seen, last_seen_at)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?)`,
-		c.EventID, c.LensID, c.ThumbPath, c.Vec, c.Score, c.Quality, c.State, c.PersonID, c.Name, c.CreatedAt,
+		INSERT OR IGNORE INTO face_candidates(event_id, lens_id, thumb_path, vec, vec_hash, score, quality, state, person_id, name, created_at, seen, last_seen_at)
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		c.EventID, c.LensID, c.ThumbPath, c.Vec, c.VecHash, c.Score, c.Quality, c.State, c.PersonID, c.Name, c.CreatedAt,
 		maxInt(c.Seen, 1), c.LastSeenMS)
 	if err != nil {
 		return 0, fmt.Errorf("store: insert face candidate: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 0 {
+		return 0, nil
 	}
 	return res.LastInsertId()
 }
@@ -152,16 +167,50 @@ func (s *Store) FaceCandidateEventIDs(ctx context.Context, minQuality float64) (
 
 // DeleteFaceCandidatesForEvent drops the crops of one event that fall below the
 // bar, so a rescan can put better ones in their place. Rows already attached to
-// a person are kept: an operator decided those, not the scanner.
+// a person are kept: an operator decided those, not the scanner. So are rows a
+// face_labels verdict points at — deleting one of those leaves the label
+// describing a face that no longer exists.
 func (s *Store) DeleteFaceCandidatesForEvent(ctx context.Context, eventID int64, belowQuality float64) (int64, error) {
 	if eventID <= 0 {
 		return 0, nil
 	}
 	res, err := s.exec(ctx,
-		`DELETE FROM face_candidates WHERE event_id = ? AND person_id = 0 AND quality < ?`,
+		`DELETE FROM face_candidates
+		  WHERE event_id = ? AND person_id = 0 AND quality < ?
+		    AND id NOT IN (SELECT candidate_id FROM face_labels)`,
 		eventID, belowQuality)
 	if err != nil {
 		return 0, fmt.Errorf("store: delete weak candidates: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// DeleteFaceCandidatesForEventExcept is the rescan's cleanup: it drops the weak
+// crops of one event but keeps the ones the rescan just wrote (and, again, any
+// row an operator attached to a person).
+//
+// The old code deleted first and wrote second, so a failed insert left the event
+// with no crop at all — worse than the one it replaced. Writing first and
+// pruning afterwards makes the pass idempotent and leaves the old crops in place
+// when the new ones cannot be stored.
+func (s *Store) DeleteFaceCandidatesForEventExcept(ctx context.Context, eventID int64, belowQuality float64, keepPaths []string) (int64, error) {
+	if eventID <= 0 {
+		return 0, nil
+	}
+	q := `DELETE FROM face_candidates
+	       WHERE event_id = ? AND person_id = 0 AND quality < ?
+	         AND id NOT IN (SELECT candidate_id FROM face_labels)`
+	args := []any{eventID, belowQuality}
+	if len(keepPaths) > 0 {
+		q += ` AND thumb_path NOT IN (` + placeholders(len(keepPaths)) + `)`
+		for _, p := range keepPaths {
+			args = append(args, p)
+		}
+	}
+	res, err := s.exec(ctx, q, args...)
+	if err != nil {
+		return 0, fmt.Errorf("store: delete replaced candidates: %w", err)
 	}
 	n, _ := res.RowsAffected()
 	return n, nil
@@ -190,7 +239,8 @@ func (s *Store) MarkFaceCandidatePerson(ctx context.Context, id, personID int64,
 	return err
 }
 
-// DeleteFaceCandidate drops one candidate row (the crop file stays on disk).
+// DeleteFaceCandidate drops one candidate row and its label. The crop file
+// stays on disk; the thumbnail janitor owns files.
 func (s *Store) DeleteFaceCandidate(ctx context.Context, id int64) error {
 	res, err := s.exec(ctx, `DELETE FROM face_candidates WHERE id = ?`, id)
 	if err != nil {
@@ -199,20 +249,25 @@ func (s *Store) DeleteFaceCandidate(ctx context.Context, id int64) error {
 	if n, _ := res.RowsAffected(); n == 0 {
 		return ErrNotFound
 	}
+	if _, err := s.exec(ctx, `DELETE FROM face_labels WHERE candidate_id = ?`, id); err != nil {
+		return fmt.Errorf("store: delete face label: %w", err)
+	}
 	return nil
 }
 
-// RecentFaceCandidates returns the candidates of one lens newer than sinceMS,
-// vectors included: the caller compares them to decide whether the face it just
-// saw is a new sighting or the same person again.
-func (s *Store) RecentFaceCandidates(ctx context.Context, lensID string, sinceMS int64, limit int) ([]FaceCandidate, error) {
+// RecentFaceCandidates returns the candidates of one lens whose sighting time
+// falls inside [fromMS, toMS], vectors included: the caller compares them to
+// decide whether the face it just saw is a new sighting or the same person
+// again. Both bounds matter — a backfill looks at old events, and a lower bound
+// alone would match today's rows.
+func (s *Store) RecentFaceCandidates(ctx context.Context, lensID string, fromMS, toMS int64, limit int) ([]FaceCandidate, error) {
 	if limit <= 0 || limit > 200 {
 		limit = 50
 	}
 	rows, err := s.query(ctx, `
 		SELECT id, event_id, lens_id, thumb_path, vec, score, quality, state, person_id, name, created_at, seen, last_seen_at
-		FROM face_candidates WHERE lens_id = ? AND created_at >= ?
-		ORDER BY id DESC LIMIT ?`, lensID, sinceMS, limit)
+		FROM face_candidates WHERE lens_id = ? AND created_at >= ? AND created_at <= ?
+		ORDER BY id DESC LIMIT ?`, lensID, fromMS, toMS, limit)
 	if err != nil {
 		return nil, fmt.Errorf("store: recent face candidates: %w", err)
 	}
@@ -250,17 +305,35 @@ func (s *Store) BumpFaceCandidate(ctx context.Context, id int64, seen int, score
 }
 
 // PruneFaceCandidates keeps the newest keep rows and deletes the rest.
+//
+// Two kinds of row are never pruned: one an operator attached to a person, and
+// one carrying a face_labels verdict. Pruning those loses a human decision — the
+// label survived while the face it described was deleted, so the picker pointed
+// at a row that no longer existed. Labels orphaned by older prunes are cleaned
+// up in the same transaction.
 func (s *Store) PruneFaceCandidates(ctx context.Context, keep int) (int64, error) {
 	if keep <= 0 {
 		return 0, nil
 	}
-	res, err := s.exec(ctx, `
-		DELETE FROM face_candidates
-		WHERE id NOT IN (SELECT id FROM face_candidates ORDER BY id DESC LIMIT ?)`, keep)
+	var n int64
+	err := s.writeTx(ctx, "prune face candidates", func(tx *sql.Tx) error {
+		res, err := tx.ExecContext(ctx, `
+			DELETE FROM face_candidates
+			 WHERE id NOT IN (SELECT id FROM face_candidates ORDER BY id DESC LIMIT ?)
+			   AND person_id = 0
+			   AND id NOT IN (SELECT candidate_id FROM face_labels)`, keep)
+		if err != nil {
+			return err
+		}
+		n, _ = res.RowsAffected()
+		_, err = tx.ExecContext(ctx,
+			`DELETE FROM face_labels WHERE candidate_id NOT IN (SELECT id FROM face_candidates)`)
+		return err
+	})
 	if err != nil {
 		return 0, fmt.Errorf("store: prune face candidates: %w", err)
 	}
-	return res.RowsAffected()
+	return n, nil
 }
 
 // CountFaceCandidates reports how many candidates are stored.

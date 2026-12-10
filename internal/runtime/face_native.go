@@ -3,10 +3,13 @@ package runtime
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"math"
+	"os"
 	"os/exec"
+	"strings"
 	"time"
 
 	"kanjia/internal/ai"
@@ -19,12 +22,35 @@ import (
 // did not ask for, and the frame is dropped rather than growing the heap.
 const maxNativeFrame = 12 << 20
 
+// errSegmentOpen marks the one failure that looks like corruption but is not:
+// an MP4 whose moov atom has not been written yet, because the recorder is still
+// appending to it. ffmpeg reports "moov atom not found" for both, so the file's
+// modification time is what tells them apart — a file still being written was
+// touched seconds ago, a broken file from last week was not.
+var errSegmentOpen = errors.New("segment still open")
+
+// openSegmentWindow is how recently a file must have been written to count as
+// still open. It is deliberately shorter than the queue lease: if the recorder
+// died mid-segment the file stops changing, and after this window the same error
+// is treated as real corruption instead of waiting forever.
+const openSegmentWindow = 5 * time.Minute
+
+// fileLooksOpen reports whether path was modified recently enough that the
+// recorder may still be writing to it.
+func fileLooksOpen(path string, now time.Time) bool {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return false
+	}
+	return now.Sub(fi.ModTime()) < openSegmentWindow
+}
+
 // detectCandidates prefers the full-resolution frame taken out of the segment,
 // and falls back to the decoded frame when that is unavailable: native
 // disabled, the segment rotated away, or ffmpeg could not seek.
-func (r *Runtime) detectCandidates(eng *face.Engine, lens string, f decode.Frame, dets []ai.Detection) ([]face.Candidate, decode.Frame) {
+func (r *Runtime) detectCandidates(ctx context.Context, eng *face.Engine, lens string, f decode.Frame, dets []ai.Detection) ([]face.Candidate, decode.Frame) {
 	if r.cfg.Face.Native && !r.stopping.Load() {
-		if cands, src, ok := r.nativeCandidates(eng, lens, f.At); ok && len(cands) > 0 {
+		if cands, src, ok := r.nativeCandidates(ctx, eng, lens, f.At); ok && len(cands) > 0 {
 			return cands, src
 		}
 		// Native found no whole-frame face, but the pixels are still worth
@@ -133,21 +159,25 @@ func clampBox(b face.Box, w, h int) face.Box {
 // the best one. Each sample costs an ffmpeg seek (~200-400 ms), so it stops as
 // soon as it has a face large enough to recognise; faces in this scene arrive
 // within a second of the motion trigger.
-func (r *Runtime) nativeCandidates(eng *face.Engine, lens string, at time.Time) ([]face.Candidate, decode.Frame, bool) {
+func (r *Runtime) nativeCandidates(ctx context.Context, eng *face.Engine, lens string, at time.Time) ([]face.Candidate, decode.Frame, bool) {
 	n := r.sampleCount()
 	times := make([]time.Time, 0, n)
 	for i := 0; i < n; i++ {
 		times = append(times, at.Add(-time.Duration(i)*800*time.Millisecond))
 	}
-	cands, frame, _ := r.sampleFrames(eng, lens, times)
+	cands, frame, _, _ := r.sampleFrames(ctx, eng, lens, times)
 	return cands, frame, len(cands) > 0
 }
 
 // nativeCandidatesWindow samples across a whole recorded event. The re-scan
 // knows when the event started and ended, so it can look at the moment the
 // person actually walked into frame instead of guessing from the start.
-func (r *Runtime) nativeCandidatesWindow(eng *face.Engine, lens string, start, end time.Time) ([]face.Candidate, decode.Frame, int) {
-	return r.sampleFrames(eng, lens, windowTimes(start, end, r.sampleCount()))
+//
+// The error is what tells the caller why nothing was sampled: "the recording is
+// gone" is a verdict, "ffmpeg timed out" is a retry. Swallowing it here is how
+// the old pass turned a temporary failure into a permanent skip.
+func (r *Runtime) nativeCandidatesWindow(ctx context.Context, eng *face.Engine, lens string, start, end time.Time) ([]face.Candidate, decode.Frame, int, error) {
+	return r.sampleFrames(ctx, eng, lens, windowTimes(start, end, r.sampleCount()))
 }
 
 // windowTimes spreads n samples over an event. Midpoints of n equal slices mean
@@ -189,16 +219,27 @@ func (r *Runtime) sampleCount() int {
 // averages into one steadier vector, and a face that only one frame caught
 // still survives as its own track. The best frame is remembered separately
 // because thumbnails are cut from real pixels, not from an average.
-func (r *Runtime) sampleFrames(eng *face.Engine, lens string, times []time.Time) ([]face.Candidate, decode.Frame, int) {
+//
+// The returned error is the last per-frame failure and is only set when no
+// frame was decoded at all. The caller needs it: "no segment covers this
+// moment" means the event can never be scanned, while a timeout means it should
+// be tried again.
+func (r *Runtime) sampleFrames(ctx context.Context, eng *face.Engine, lens string, times []time.Time) ([]face.Candidate, decode.Frame, int, error) {
 	var perFrame [][]face.Candidate
 	var best []face.Candidate
 	var bestFrame decode.Frame
 	sampled := 0
+	var lastErr error
 	for _, t := range times {
-		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
-		rgb, w, h, err := r.nativeFrame(ctx, lens, t)
+		if err := ctx.Err(); err != nil {
+			lastErr = err
+			break
+		}
+		fctx, cancel := context.WithTimeout(ctx, 8*time.Second)
+		rgb, w, h, err := r.nativeFrame(fctx, lens, t)
 		cancel()
 		if err != nil {
+			lastErr = err
 			r.faceStat.add("native_fail")
 			r.log.Debug("face: native frame failed", "lens", lens, "at", t.Format("15:04:05"), "err", err)
 			continue
@@ -221,14 +262,14 @@ func (r *Runtime) sampleFrames(eng *face.Engine, lens string, times []time.Time)
 		}
 	}
 	if len(perFrame) == 0 {
-		return nil, bestFrame, sampled
+		return nil, bestFrame, sampled, lastErr
 	}
 	merged := face.TrackCandidates(perFrame, 0.3)
 	r.faceStat.addN("tracks", int64(len(merged)))
 	if len(perFrame) > 1 {
 		r.faceStat.add("multi_frame")
 	}
-	return merged, bestFrame, sampled
+	return merged, bestFrame, sampled, nil
 }
 
 // betterCandidates prefers more faces, then a larger face. One big face beats
@@ -337,7 +378,14 @@ func (r *Runtime) frameAt(ctx context.Context, path string, offset float64) ([]b
 	data, readErr := io.ReadAll(io.LimitReader(out, maxNativeFrame))
 	waitErr := cmd.Wait()
 	if waitErr != nil {
-		return nil, 0, 0, fmt.Errorf("ffmpeg frame: %w: %s", waitErr, firstLine(stderr.String()))
+		line := firstLine(stderr.String())
+		// The same stderr line means two different things depending on the file:
+		// "moov atom not found" on a segment the recorder is still appending to is
+		// a segment that is not committed yet, on a week-old file it is damage.
+		if strings.Contains(line, "moov atom not found") && fileLooksOpen(path, time.Now()) {
+			return nil, 0, 0, fmt.Errorf("ffmpeg frame: %w: %s", errSegmentOpen, line)
+		}
+		return nil, 0, 0, fmt.Errorf("ffmpeg frame: %w: %s", waitErr, line)
 	}
 	if readErr != nil {
 		return nil, 0, 0, readErr
