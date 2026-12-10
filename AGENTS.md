@@ -112,3 +112,6 @@ Kanjia 是一个自托管的 NVR：Go + SQLite + FFmpeg + ONNX，前端是无构
 - `py -3 -c "..."` 传不了带引号/换行的多行脚本；写成文件再执行。
 - ffmpeg 的 `-fflags nobuffer` 会关掉探测缓冲：喂一段就停会让它报 `Cannot determine format of input stream`，测试里要持续喂流。
 - Docker 镜像里不要设 `KANJIA_DATA_DIR`：它会覆盖 `config.yaml` 的 `data_dir`，让容器对着空库启动。
+- **做完 before/after 证明要把补丁改回去，并且用全量测试确认。** Round 09 把 `if false && …` 忘在 `internal/runtime/alerts.go` 里，单跑目标测试全绿，全量测试才炸出两条失败；这种残留会让"已验证"变成假的。
+- `docker top` 的命令行会被截断（列宽限制），不要用它数进程或认参数；要数就用 `docker exec … ps -eo args` 或本地解析 `docker top` 的原始输出。Round 09 曾据此得出"1 个观看者有 0 个 x264"的错误结论。
+- 同一个事故的日志证据不要跨容器取：`docker logs` 只覆盖当前容器，旧版本的行随容器消失。跨版本的结论要靠当时导出的日志快照，或者明确写"证据边界"。

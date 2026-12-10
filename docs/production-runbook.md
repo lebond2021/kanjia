@@ -36,7 +36,7 @@
    ```bash
    python3 scripts/deploy_guard.py pre --baseline /tmp/kanjia-deploy-baseline.json --backup
    ```
-   它检查：配置里的 `data_dir`、数据库存在与 `quick_check`、业务表、摄像头/分段数量、`storage_identity` 与当前挂载是否一致、磁盘余量、上一可用镜像 ID。任何一项 FAIL 就不要继续升级。
+   它检查：配置里的 `data_dir`、数据库存在与 `quick_check`、业务表、摄像头/分段数量、`storage_identity` 与当前挂载是否一致、磁盘余量、上一可用镜像 ID、**以及有没有游离的 kanjia 实例**（镜像名含 `kanjia` 或命令行含 `kanjiad` 的在跑容器，除 compose 管理的那个之外一律 FAIL）。名字不能作为归属依据：2026-12-07 那台跑了三天的实例叫 `distracted_nobel`。任何一项 FAIL 就不要继续升级。
 3. 一致性备份（**不要**直接 `cp` 正在写的库）：
    ```bash
    python3 -c 'import sqlite3;c=sqlite3.connect("<data_dir>/data/kanjia.db");c.execute("VACUUM INTO ?",("<data_dir>/backups/kanjia-<date>.db",));c.close()'

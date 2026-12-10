@@ -1,8 +1,9 @@
-# 媒体管线技术基线（Round 04）
+# 媒体管线技术基线（Round 04 起，滚动修订至 v0.36.7）
 
 本文是跑通之后的“现状说明书”：一条 RTSP/米家视频从摄像头上行到落成可播放文件，中间经过哪些组件、每个组件归谁所有、出问题时哪一层能被观测到。它不提出改造方案，只记录**读源码 + 本地媒体实验室实测**得到的事实，供后续录像可靠性阶段作为对照基线。
 
-- 证据来源：源码（本文件引用到 `path:line`）、`docs/audits/round-04/media-callchain.md`（逐模块调用链，606 行）、`runs/r04/*.csv`（实验室基准）、`runs/r04/decode-ab-*.json`（编解码 A/B）。
+- 修订：Round 04 建立（对应 v0.36.0-rc1），Round 06/07/08/09 各追加一次；**每段都标了它属于哪个版本**，不要把 Round 04 的旧事实当成今天的实现。当前代码基线 v0.36.7（commit `7ee1d0e`，2026-12-10）。
+- 证据来源：源码（本文件引用到 `path:line`）、`docs/audits/round-04/media-callchain.md`（逐模块调用链，606 行）、`runs/r04/*.csv`（实验室基准）、`runs/r04/decode-ab-*.json`（编解码 A/B）、`runs/r09/*.json`（观看者成本与起播样本）。
 - 实验室拓扑：`ffmpeg lavfi → MediaMTX 1.11.3 → Kanjia`，1/4/8 路，H.264 与 HEVC 交替，容器内网 `kj-lab`，不接触任何真实摄像头。
 
 ## 1. 一条流的完整路径
@@ -63,6 +64,9 @@ Round 04 之前，这就是运维看到的全部：一个“在线”的摄像�
 - **RASL 过滤按"任意随机接入点"武装（v0.36.6）**：`raslFilter` 不再只在会话第一帧判断，而是每遇到开 GOP 的随机接入点（CRA/BLA）就重新武装，丢弃 RASL/RADL 直到出现只引用本 GOP 的帧。实验用 10 秒开 GOP、连续 3 个会话验证：POC 告警 0、重复 POC 0；首次会话仍偶发 4 条，登记 KJ-R08-001（未定论）。
 - **断流计时的口径（v0.36.6）**：`down_ms` 只覆盖"上一代最后一帧 → 本代第一帧"，一次事故跨多个失败代次时会严重偏小——生产实测 6 次重连后 `down_ms=71184`，而实际录像缺口是 221.6 s / 232.1 s。新增 `outage_ms`：起点是最后一帧真实媒体，且**不被后续失败会话覆盖**，直到某代真正收到第一帧才结算。三者关系固定为：媒体中断 ≤ 关键帧中断 ≤ 录像中断，报告里不得互相替代。
 - **"此刻是否在录"的唯一可信字段（v0.36.6）**：`last_write_ms`（Recorder 每次成功写帧后更新，指标 `kanjia_recorder_last_write_age_seconds`）。索引里的"最后一段结束时间"天然滞后一个分段（300 s），拿它判断实时状态必然误报——生产上就出现过"告警说 23 分 57 秒没录像，其实 12 分钟前已在写"。
+- **"等下一个关键帧"必须有期限（v0.36.7）**：`noReseed` 观看者掉队后既不重播也不关闭，而米家摄像头一个会话通常只发一次 IDR，于是它可能永远等下去——服务端保持一个零字节的响应，浏览器靠自己的看门狗（`player.js`：有字节时 12 秒、无字节时 45 秒）重连所以看起来正常，ffmpeg / RTSP 转发 / 第三方播放器就是真黑屏。新增 `Options.ViewerKeyframeWait`（默认 15 秒，负数关闭）：到期以 `ErrViewerStarved` 关闭该订阅者，客户端拿到 EOF 后重连并从同一份缓存 GOP 播种；会话结束原因多一个 `starved`，指标 `kanjia_hub_viewers_expired`。只作用于 `KindViewer`，录制消费者不受影响。
+- **视频帧才是录像的证据（v0.36.7）**：`last_video_ms` 只在非音频帧写入后更新。摄像头丢画面但音频仍在时，`last_write_ms` 会持续前进，用它判断"正在录"会把事故吞掉。连续录像镜头 45 秒没有视频帧即告警（`alertVideoGrace`），motion 镜头不受这条实时约束；设计上限约 105 秒（45 秒门限 + 1 分钟评估周期），是算术上限不是实测值。
+- **开 GOP 起播的前导图像不一定是 RASL（v0.36.7 实测）**：实验室 10 秒开 GOP 的合成流，CRA 之后的前导图像是 **TRAIL_N（HEVC NAL type 0）**，按 NAL 类型过滤看不到它们，20/20 次会话每次固定 4 条 `Could not find ref with POC`。正确做法是解析 SPS 的 `log2_max_pic_order_cnt_lsb_minus4` 与 slice header 的 POC，丢弃 POC 小于 CRA 的图像（登记 KJ-R09-001）。同时修掉一个真 bug：起播缓冲区里"关键帧之前"的帧会解除过滤器武装（`joinFrames`）。
 
 ## 5. FFmpeg 进程清单
 
@@ -87,8 +91,8 @@ Round 04 之前，这就是运维看到的全部：一个“在线”的摄像�
 
 `GET /api/cameras/health`（`requireAuth`，只读）返回：
 
-- 每摄像头：`online`（配置/会话层面）、`running`、`stalled`、`codec`、`subs`、`record_subs`、`viewers`、`viewers_stalled`、`viewer_wait_ms`、`frames`、`resets`、`reconnects`、`drops`、`last_frame_ms`、`last_key_ms`、`keyframe_age_ms`、`first_frame_ms`、`down_ms`、`outage_ms`、`last_error`。
-- 每镜头：`recording`、`open`、`bytes`、`segments`、`segment_errors`、`dropped`、`last_end_ms`、`last_write_ms`、`waiting_key`、`mode`。
+- 每摄像头：`online`（配置/会话层面）、`running`、`stalled`、`codec`、`subs`、`record_subs`、`viewers`、`viewers_stalled`、`viewers_expired`、`viewer_wait_ms`、`frames`、`resets`、`reconnects`、`drops`、`last_frame_ms`、`last_key_ms`、`keyframe_age_ms`、`first_frame_ms`、`down_ms`、`outage_ms`、`last_error`。
+- 每镜头：`recording`、`open`、`bytes`、`segments`、`segment_errors`、`dropped`、`last_end_ms`、`last_write_ms`、`last_video_ms`、`waiting_key`、`mode`。
 - 存储：`root`、`volume`（挂载身份）、`ok`、`why`。
 
 指标保持低基数：没有 event id、镜头 id、错误原文进标签。`kanjia_recorder_segment_errors_total` 与 `segments.error` 列为同一事实的两个出口：一个是速率，一个是可查询的历史。
