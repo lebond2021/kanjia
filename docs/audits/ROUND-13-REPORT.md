@@ -141,6 +141,10 @@
 
 窗口 14:53:20–15:08 CST（约 15 分钟），见 §二。三路镜头录像推进、`media keyframe` 3、`miss: connected` 4、ERROR 0。实时页的 9 条 `reason=client` WARN 全部由本轮截图会话产生——这也说明「服务端记录客户端断开」是正常路径，不是故障。
 
+**27 分钟复核（15:20:45 CST，uptime 1645 s）**：`kanjia v0.36.11 (d7a8e3e)`、restarts 0、healthy；CPU 24.12%、内存 1010 MiB、pids 184；`/proc` 口径 `ffmpeg=3 x264=0`；ERROR 0、WARN 17；`live: session start` 24 / `session end` 12、`Could not find ref` 11、`Duplicate POC` 0、`queue full` 0、`record_gap` 0、`recorder write failed` 0；10 分钟内新增 10 个分段文件，磁盘剩余 712 GB。
+
+这里的 24 次实时会话与 11 条 POC 提示**全部来自本轮 AFTER 截图**（同一批会话里 HEVC 镜头每次 4 条、H.264 0 条，符合已知残余），不是用户流量。也就是说：生产在这 27 分钟里没有真实观看者，恢复与告警链路的观察样本仍必须靠实验室补，不能拿这段日志冒充“生产验证”。
+
 ## 十二、320px 与无障碍
 
 - 320px：修复了回放页 242 px 溢出（根因是 7 天日期条的最小内容宽度，现在日期条自己在内部滚动）。**该修复已提交（`2f49e11`）但未发布**——同一轮第二次重启生产不值得，随下一版上线。概览与多镜头页仍溢出 12 px（一个 320 px 宽的卡片在 12 px 内边距里多出 12 px），已登记 KJ-UI-R13-014。
