@@ -86,6 +86,26 @@ func (s *statusRecorder) Flush() {
 	}
 }
 
+// statusLevel decides how loud one request should be.
+//
+// The preview endpoint answers 503 preview_not_ready for a lens that simply has
+// no frame yet — a normal state for a camera that is neither recording nor
+// detecting (KJ-R16-004). Logging that as an error made a healthy system with
+// three idle lenses report four ERRORs after every restart, which is exactly
+// the noise that hides a real fault.
+func statusLevel(status int, path string) slog.Level {
+	if status == http.StatusServiceUnavailable && path == "/api/preview" {
+		return slog.LevelInfo
+	}
+	switch {
+	case status >= 500:
+		return slog.LevelError
+	case status >= 400 && status != statusClientClosed:
+		return slog.LevelWarn
+	}
+	return slog.LevelDebug
+}
+
 // logger writes one line per request. Only problems are visible by default:
 // 5xx at error (with the handler's own error text), 4xx at warn, and everything
 // else at debug. Before this, 11k INFO lines a day buried the two real errors.
@@ -98,13 +118,7 @@ func logger(log *slog.Logger, trustProxy bool) func(http.Handler) http.Handler {
 			if rec.status == 0 {
 				rec.status = http.StatusOK
 			}
-			lvl := slog.LevelDebug
-			switch {
-			case rec.status >= 500:
-				lvl = slog.LevelError
-			case rec.status >= 400 && rec.status != statusClientClosed:
-				lvl = slog.LevelWarn
-			}
+			lvl := statusLevel(rec.status, r.URL.Path)
 			args := []any{
 				"method", r.Method,
 				"path", r.URL.Path,
