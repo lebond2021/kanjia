@@ -35,6 +35,18 @@ RTSP = "kj-rtsp"
 NVR = "kj-nvr"
 MEDIAMTX = "bluenviron/mediamtx:1.11.3"
 LAB_USER = "admin"
+ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
+
+# The sync fixture: a white flash in the top-left corner and a 2 kHz click, both
+# driven by the same t and both every SYNC_PERIOD seconds. A 440 Hz tone cannot
+# measure A/V sync — it has no edges to compare — and comparing the two tracks'
+# total lengths measures trimming, not alignment.
+SYNC_PERIOD = 5.0
+SYNC_VIDEO = ("testsrc2=size=%(size)s:rate=%(fps)d,"
+              "drawbox=x=0:y=0:w=%(w)d:h=%(h)d:color=white@1:t=fill:"
+              "enable='lt(mod(t\\,%(period).3f)\\,0.16)'")
+SYNC_AUDIO = ("aevalsrc=if(lt(mod(t\\,%(period).3f)\\,0.05)\\,"
+              "0.9*sin(2*PI*2000*t)\\,0):s=48000:d=7200")
 
 # Hard quotas from AGENTS.md section 六: one lab at a time, at most 4 cores and
 # 6 GiB for the whole project. The sum of the containers below is 4.0 cores and
@@ -89,7 +101,7 @@ def ensure_rtsp():
     time.sleep(2)
 
 
-def publish(image, idx, size, fps, open_gop=False, gop=0, audio=False):
+def publish(image, idx, size, fps, open_gop=False, gop=0, audio=False, sync=False):
     """Start one publisher. h264 and hevc alternate so a codec bug cannot hide."""
     name = "kj-pub%d" % idx
     rm(name)
@@ -108,18 +120,48 @@ def publish(image, idx, size, fps, open_gop=False, gop=0, audio=False):
         enc = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", x265]
     else:
         enc = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-g", str(keyint)]
-    # A sine tone, not silence: an AAC track of pure zeros is indistinguishable
-    # from a broken audio path when you only look at the container.
-    extra_in = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] if audio else []
-    extra_out = ["-c:a", "aac", "-b:a", "64k", "-ac", "1", "-shortest"] if audio else []
+    if sync:
+        # One clock for both tracks: the flash and the click are driven by the
+        # same t, so any offset measured downstream was added by the pipeline.
+        # A 440 Hz tone cannot measure sync: it has no beginning and no end.
+        vin = ["-f", "lavfi", "-i", SYNC_VIDEO % {"size": size, "fps": fps,
+                                                  "w": int(size.split("x")[0]) // 8,
+                                                  "h": int(size.split("x")[1]) // 8,
+                                                  "period": SYNC_PERIOD}]
+        ain = ["-f", "lavfi", "-i", SYNC_AUDIO % {"period": SYNC_PERIOD}]
+        aout = ["-c:a", "aac", "-b:a", "96k", "-ac", "1", "-ar", "48000"]
+    else:
+        # A sine tone, not silence: an AAC track of pure zeros is indistinguishable
+        # from a broken audio path when you only look at the container.
+        vin = ["-f", "lavfi", "-i", "testsrc2=size=%s:rate=%d" % (size, fps)]
+        ain = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] if audio else []
+        aout = ["-c:a", "aac", "-b:a", "64k", "-ac", "1", "-shortest"] if audio else []
     docker("run", "-d", "--name", name, "--network", NET, "--entrypoint", "ffmpeg",
            *QUOTA["pub"], *LOGROTATE, image,
            "-hide_banner", "-loglevel", "warning", "-re", "-threads", "2",
-           "-f", "lavfi", "-i", "testsrc2=size=%s:rate=%d" % (size, fps),
-           *extra_in, *enc, "-pix_fmt", "yuv420p", *extra_out,
+           *vin, *ain, *enc, "-pix_fmt", "yuv420p", *aout,
            "-f", "rtsp", "rtsp://%s:8554/%s" % (RTSP, path))
     return {"name": name, "path": path, "codec": "hevc" if hevc else "h264", "size": size,
-            "fps": fps, "audio": audio}
+            "fps": fps, "audio": audio or sync, "sync": sync}
+
+
+def publish_file(image, idx, rel, codec, size, fps):
+    """Publish a pre-encoded file, so the A/V alignment is fixed by one encode.
+
+    Two live lavfi inputs start with an unknown skew (measured 525 ms on this
+    host), which makes them useless as a sync reference. A single file measured
+    offline at 1 ms is a reference; -c copy -re only paces it.
+    """
+    name = "kj-pub%d" % idx
+    rm(name)
+    path = "cam%d" % idx
+    docker("run", "-d", "--name", name, "--network", NET, "--entrypoint", "ffmpeg",
+           *QUOTA["pub"], *LOGROTATE, "-v", ROOT + ":/w", image,
+           "-hide_banner", "-loglevel", "warning", "-re",
+           "-i", "/w/" + rel, "-c", "copy",
+           "-f", "rtsp", "rtsp://%s:8554/%s" % (RTSP, path))
+    return {"name": name, "path": path, "codec": codec, "size": size, "fps": fps,
+            "audio": True, "sync": True, "file": rel}
 
 
 def api(port, method, path, token=None, body=None, timeout=30):
@@ -188,7 +230,17 @@ def cmd_up(a):
     # inside runs/ is ever cleared.
     if not a.keep_data and os.path.commonpath([data, os.path.abspath("runs")]) == os.path.abspath("runs"):
         shutil.rmtree(data, ignore_errors=True)
-    pubs = [publish(a.image, i + 1, a.size, a.fps, a.open_gop, a.gop, a.audio) for i in range(a.streams)]
+    if a.sync_file:
+        # One measured file per codec: cam1 h264, cam2 hevc. The files are built
+        # by runs/r16/build_sync_src.sh and measured offline before use.
+        pubs = []
+        for i in range(a.streams):
+            hevc = (i + 1) % 2 == 0
+            rel = a.sync_file + ("/sync-src10-hevc.mkv" if hevc else "/sync-src10.mkv")
+            pubs.append(publish_file(a.image, i + 1, rel, "hevc" if hevc else "h264",
+                                     a.size, a.fps))
+    else:
+        pubs = [publish(a.image, i + 1, a.size, a.fps, a.open_gop, a.gop, a.audio, a.sync) for i in range(a.streams)]
     rm(NVR)
     os.makedirs(data, exist_ok=True)
     password = getattr(a, "password", "") or ("Lab-" + secrets.token_urlsafe(9))
@@ -434,6 +486,13 @@ def main():
     up.add_argument("--open-gop", action="store_true",
                     help="publish HEVC with open-gop=1 so keyframes are CRA, like a real camera")
     up.add_argument("--audio", action="store_true", help="publish a 440 Hz tone with every stream")
+    up.add_argument("--sync", action="store_true",
+                    help="publish the A/V sync fixture instead: white corner flash and a 2 kHz "
+                         "click every %g s, both from one clock (implies audio)" % SYNC_PERIOD)
+    up.add_argument("--sync-file", default="",
+                    help="publish pre-encoded sync files from this repo-relative directory "
+                         "(sync-src.mkv for cam1, sync-src-hevc.mkv for cam2) instead of "
+                         "generating two live inputs, whose start skew is unknown")
     up.add_argument("--shared", action="store_true",
                     help="start the NVR with the shared transcode prototype enabled")
     up.add_argument("--env", action="append", default=[], metavar="K=V",
