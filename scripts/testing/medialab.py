@@ -89,7 +89,7 @@ def ensure_rtsp():
     time.sleep(2)
 
 
-def publish(image, idx, size, fps, open_gop=False, gop=0):
+def publish(image, idx, size, fps, open_gop=False, gop=0, audio=False):
     """Start one publisher. h264 and hevc alternate so a codec bug cannot hide."""
     name = "kj-pub%d" % idx
     rm(name)
@@ -108,12 +108,18 @@ def publish(image, idx, size, fps, open_gop=False, gop=0):
         enc = ["-c:v", "libx265", "-preset", "ultrafast", "-x265-params", x265]
     else:
         enc = ["-c:v", "libx264", "-preset", "veryfast", "-tune", "zerolatency", "-g", str(keyint)]
+    # A sine tone, not silence: an AAC track of pure zeros is indistinguishable
+    # from a broken audio path when you only look at the container.
+    extra_in = ["-f", "lavfi", "-i", "sine=frequency=440:sample_rate=48000"] if audio else []
+    extra_out = ["-c:a", "aac", "-b:a", "64k", "-ac", "1", "-shortest"] if audio else []
     docker("run", "-d", "--name", name, "--network", NET, "--entrypoint", "ffmpeg",
            *QUOTA["pub"], *LOGROTATE, image,
            "-hide_banner", "-loglevel", "warning", "-re", "-threads", "2",
            "-f", "lavfi", "-i", "testsrc2=size=%s:rate=%d" % (size, fps),
-           *enc, "-pix_fmt", "yuv420p", "-f", "rtsp", "rtsp://%s:8554/%s" % (RTSP, path))
-    return {"name": name, "path": path, "codec": "hevc" if hevc else "h264", "size": size, "fps": fps}
+           *extra_in, *enc, "-pix_fmt", "yuv420p", *extra_out,
+           "-f", "rtsp", "rtsp://%s:8554/%s" % (RTSP, path))
+    return {"name": name, "path": path, "codec": "hevc" if hevc else "h264", "size": size,
+            "fps": fps, "audio": audio}
 
 
 def api(port, method, path, token=None, body=None, timeout=30):
@@ -182,14 +188,15 @@ def cmd_up(a):
     # inside runs/ is ever cleared.
     if not a.keep_data and os.path.commonpath([data, os.path.abspath("runs")]) == os.path.abspath("runs"):
         shutil.rmtree(data, ignore_errors=True)
-    pubs = [publish(a.image, i + 1, a.size, a.fps, a.open_gop, a.gop) for i in range(a.streams)]
+    pubs = [publish(a.image, i + 1, a.size, a.fps, a.open_gop, a.gop, a.audio) for i in range(a.streams)]
     rm(NVR)
     os.makedirs(data, exist_ok=True)
-    password = "Lab-" + secrets.token_urlsafe(9)
+    password = getattr(a, "password", "") or ("Lab-" + secrets.token_urlsafe(9))
     docker("run", "-d", "--name", NVR, "--network", NET, "-p", "%d:8600" % a.port,
            *QUOTA["nvr"], *LOGROTATE,
            "-v", "%s:/data" % data, "-e", "KANJIA_INITIAL_PASSWORD=" + password,
            *(["-e", "KANJIA_LIVE_SHARED_TRANSCODE=1"] if a.shared else []),
+           *[x for kv in getattr(a, "env", []) for x in ("-e", kv)],
            a.image)
     if not wait_health(a.port):
         raise SystemExit("the NVR did not become healthy; check docker logs " + NVR)
@@ -426,8 +433,13 @@ def main():
                     help="keyframe interval in frames; 0 = two seconds")
     up.add_argument("--open-gop", action="store_true",
                     help="publish HEVC with open-gop=1 so keyframes are CRA, like a real camera")
+    up.add_argument("--audio", action="store_true", help="publish a 440 Hz tone with every stream")
     up.add_argument("--shared", action="store_true",
                     help="start the NVR with the shared transcode prototype enabled")
+    up.add_argument("--env", action="append", default=[], metavar="K=V",
+                    help="extra environment for the NVR container (repeatable)")
+    up.add_argument("--password", default="",
+                    help="admin password to reuse with --keep-data (default: random)")
     up.set_defaults(fn=cmd_up)
 
     down = sub.add_parser("down", help="remove the lab containers")

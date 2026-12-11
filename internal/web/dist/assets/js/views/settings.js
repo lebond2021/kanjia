@@ -158,6 +158,7 @@ export async function render(root) {
               <span>把摄像头的声音一起录下来</span>
             </label>
             <small>关掉后不再向摄像头要音轨，录像只有画面（更省空间）。改动在下一次开机时生效。</small>
+            <small class="muted">RTSP 摄像头目前只取画面（不拉音轨），这一项对它们没有作用；米家摄像头才有声音。</small>
           </div>
         </div>
           <div class="set-field">
@@ -537,7 +538,7 @@ export async function render(root) {
         shot.removeAttribute("src");
         sizeCanvas();
       };
-      shot.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&t=${Date.now()}`);
+      shot.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`);
     }
 
     // Pointer painting: the first cell decides whether the drag paints or
@@ -732,7 +733,7 @@ export async function render(root) {
         rImg.removeAttribute("src");
         sizeRuleCanvas();
       };
-      rImg.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&t=${Date.now()}`);
+      rImg.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`);
     }
 
     function setRuleMode(kind) {
@@ -2656,7 +2657,7 @@ async function renderFace() {
       btn.disabled = true;
       out.innerHTML = `<div class="spin-row">抓取画面并识别…</div>`;
       try {
-        const res = await fetch(mediaURL(`/api/preview?lens=${encodeURIComponent(lens)}&t=${Date.now()}`), {
+        const res = await fetch(mediaURL(`/api/preview?lens=${encodeURIComponent(lens)}&ts=${Date.now()}`), {
           headers: { Authorization: `Bearer ${token()}` },
         });
         if (!res.ok) throw new Error(`取不到画面（HTTP ${res.status}）：这个镜头现在没有解码，先确认它的「检测」是开着的`);
@@ -2673,7 +2674,25 @@ async function renderFace() {
 
   function renderMaint() {
     body.innerHTML = `
-      <div class="card">
+      <div class="card" id="alerts">
+        <div class="card-head"><h3>运行告警</h3><span class="sub right">离线、磁盘、录像中断</span></div>
+        <div class="card-body">
+          <p class="field-help">后台每 30 秒评估一次：相机掉线超过 1 分钟、录像盘可用低于 5%，以及某路画面超过 45 秒没有写进录像——最后这条不看索引，所以索引落后一个分段也能发现，实测 45–75 秒内报警。同一条问题只占一行（次数累加），恢复后自动关闭；打开 ntfy 或 Telegram 后会同步推到手机。</p>
+          <div class="chips mt-3">
+            <button class="btn" id="alRefresh">${icon("refresh")}刷新</button>
+            <label class="toolbar-field"><span>范围</span>
+              <select id="alScope" class="select-sm">
+                <option value="1">只看未恢复</option>
+                <option value="0">全部（含已恢复）</option>
+              </select>
+            </label>
+            <span class="sub" id="alSummary">正在读取…</span>
+          </div>
+          <div id="alBody"></div>
+        </div>
+      </div>
+
+      <div class="card mt-3">
         <div class="card-head"><h3>备份</h3><span class="sub right">数据库快照 + 配置文件</span></div>
         <div class="card-body">
           <p class="field-help">导出为 tar.gz：<code>manifest.json</code> + <code>config.yaml</code> + <code>kanjia.db</code>（用 SQLite <code>VACUUM INTO</code> 生成一致快照，不中断录像）。建议每次改完设置或升级前下载一份。</p>
@@ -2735,18 +2754,6 @@ async function renderFace() {
           </div>
           <div class="msg" id="ptMsg"></div>
           <div id="ptBody"></div>
-        </div>
-      </div>
-
-      <div class="card mt-3">
-        <div class="card-head"><h3>运行告警</h3><span class="sub right">离线、磁盘、录像中断</span></div>
-        <div class="card-body">
-          <p class="field-help">后台每 30 秒检查一次：相机掉线超过 1 分钟、录像盘可用低于 5%、某路录像超过 15 分钟没有新段。同一条问题只会占一行（次数累加），恢复后自动关闭；打开 ntfy 或 Telegram 后会同步推到手机。</p>
-          <div class="chips mt-3">
-            <button class="btn" id="alRefresh">${icon("refresh")}刷新</button>
-            <span class="sub" id="alSummary">正在读取…</span>
-          </div>
-          <div id="alBody"></div>
         </div>
       </div>
 
@@ -2939,29 +2946,38 @@ async function renderFace() {
     const alLoad = async () => {
       const sum = body.querySelector("#alSummary");
       const box = body.querySelector("#alBody");
+      const scope = body.querySelector("#alScope").value;
+      const openOnly = scope !== "0";
       try {
-        const r = await api("/api/alerts?open=1&limit=50");
+        const r = await api(`/api/alerts?open=${openOnly ? 1 : 0}&limit=50`);
         const list = r.alerts || [];
         const labels = r.labels || {};
         if (!list.length) {
-          sum.textContent = "当前没有未处理的告警";
-          box.innerHTML = `<p class="field-help mt-2">相机在线、录像盘充足、每路都在正常写入。</p>`;
+          sum.textContent = openOnly ? "当前没有未处理的告警" : "还没有任何告警记录";
+          box.innerHTML = openOnly
+            ? `<p class="field-help mt-2">相机在线、录像盘充足、每路都在正常写入。</p>`
+            : `<p class="field-help mt-2">这台机器还没有触发过告警。</p>`;
           return;
         }
-        sum.textContent = `${list.length} 条未处理`;
+        sum.textContent = openOnly ? `${list.length} 条未处理` : `${list.length} 条记录`;
         const hm = (ms) => { const d = new Date(ms); const p = (n) => String(n).padStart(2, "0"); return `${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`; };
         const rows = list.map((a) => {
           const acked = a.ack_ms > 0;
+          const resolved = a.resolved_ms > 0;
+          const tail = resolved
+            ? `<span class="badge ok">已恢复</span>`
+            : (acked ? `<span class="badge ok">已确认</span>` : `<button class="btn sm ghost" data-ack="${a.id}">确认</button>`);
           return `<tr>
             <td>${esc(labels[a.kind] || a.kind)}</td>
-            <td class="fs-12">${esc(a.detail || "")}</td>
+            <td class="fs-12">${esc(a.detail || "")}${resolved && a.resolved_note ? ` <span class="hint">(${esc(a.resolved_note)})</span>` : ""}</td>
             <td class="num">${a.count}</td>
             <td class="fs-12">${hm(a.last_ms)}</td>
-            <td>${acked ? `<span class="badge ok">已确认</span>` : `<button class="btn sm ghost" data-ack="${a.id}">确认</button>`}</td>
+            <td class="fs-12">${resolved ? hm(a.resolved_ms) : `<span class="hint">进行中</span>`}</td>
+            <td>${tail}</td>
           </tr>`;
         }).join("");
         box.innerHTML = `<div class="table-wrap mt-3"><table>
-          <thead><tr><th>类型</th><th>说明</th><th class="num">次数</th><th>最近</th><th></th></tr></thead>
+          <thead><tr><th>类型</th><th>说明</th><th class="num">次数</th><th>最近</th><th>恢复</th><th></th></tr></thead>
           <tbody>${rows}</tbody></table></div>`;
         box.querySelectorAll("button[data-ack]").forEach((b) => {
           b.onclick = async () => {
@@ -2975,6 +2991,7 @@ async function renderFace() {
       }
     };
     body.querySelector("#alRefresh").onclick = alLoad;
+    body.querySelector("#alScope").onchange = alLoad;
     alLoad();
 
     body.querySelector("#rsGo").onclick = async (e) => {

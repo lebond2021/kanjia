@@ -812,7 +812,11 @@ export async function render(root, query = {}) {
     } catch (e) { toast(e.message, "err"); return; }
     if (!plan.segments) { toast("这个时间段没有录像", "warn"); return; }
     const gaps = (plan.gaps || []).length;
-    let text = `${fmtHMS(from)} – ${fmtHMS(to)}\n${plan.segments} 段 · ${fmtB(plan.bytes)} · ${fmtDur(plan.duration_ms)}`;
+    // A full day starts at 00:00:00 and ends at 00:00:00 of the next one, so
+    // the old range read as "nothing selected" while the plan was minutes long.
+    const wholeDay = from <= base && to >= base + 86400e3;
+    const rangeText = wholeDay ? `全天 ${day}` : `${fmtHMS(from)} – ${fmtHMS(to)}`;
+    let text = `${rangeText} · ${fmtDur(plan.duration_ms)}\n${plan.segments} 段 · ${fmtB(plan.bytes)}`;
     if (gaps) text += `\n中间有 ${gaps} 处空隙，导出后会跳帧。`;
     if (plan.truncated) text += `\n段数超过 600，只导出最早的 600 段。`;
     const ok = await confirmDialog({ title: "导出录像", text, okText: "开始导出" });

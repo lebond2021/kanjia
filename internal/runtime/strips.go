@@ -48,6 +48,17 @@ const (
 	// days never change, but today's strip grows a cell every couple of hours
 	// and there is no cheap way to tell the two apart from the file name.
 	stripTTL = 30 * time.Minute
+
+	// stripEmptyTTL is how long "this span has no footage" is remembered.
+	//
+	// A day the camera did not record has no frames to sample, and that is not a
+	// server error: the page asks for a strip on every playback open, so
+	// answering 500 made an empty day look broken. The blank strip is returned
+	// as a normal image instead, and the marker keeps a reload from spawning
+	// twelve ffmpeg seeks to rediscover the same emptiness. It is much shorter
+	// than stripTTL because today's emptiness stops being true the moment the
+	// camera writes its first segment.
+	stripEmptyTTL = 2 * time.Minute
 )
 
 // StripSpec is one request for a preview strip.
@@ -123,12 +134,54 @@ func (r *Runtime) ThumbStrip(ctx context.Context, spec StripSpec) (Strip, error)
 		st.Cached = true
 		return st, nil
 	}
+	// A span with no footage was already discovered recently: answer the blank
+	// strip again instead of seeking twelve times to find nothing.
+	if emptyStripFresh(path) {
+		st, err := blankStrip(spec)
+		if err == nil {
+			st.Cached = true
+			return st, nil
+		}
+	}
 
 	st, err := r.buildStrip(ctx, spec, path)
 	if err != nil {
 		return Strip{}, err
 	}
 	return st, nil
+}
+
+// emptyMarker records that a span had no readable frame at the given time.
+func emptyMarker(path string) string { return path + ".empty" }
+
+// emptyStripFresh reports whether the emptiness of this span was recorded
+// within stripEmptyTTL.
+func emptyStripFresh(path string) bool {
+	info, err := os.Stat(emptyMarker(path))
+	if err != nil {
+		return false
+	}
+	return time.Since(info.ModTime()) < stripEmptyTTL
+}
+
+// blankStrip renders the "no footage here" strip: the same geometry with every
+// cell left as background, so the page draws an empty row instead of a hole.
+func blankStrip(spec StripSpec) (Strip, error) {
+	out := image.NewRGBA(image.Rect(0, 0, spec.Cols*stripCellW, stripCellH))
+	draw.Draw(out, out.Bounds(),
+		image.NewUniform(color.RGBA{R: 0x0b, G: 0x12, B: 0x20, A: 0xff}), image.Point{}, draw.Src)
+	var buf bytes.Buffer
+	if err := jpeg.Encode(&buf, out, &jpeg.Options{Quality: 72}); err != nil {
+		return Strip{}, fmt.Errorf("strip: encode blank: %w", err)
+	}
+	return Strip{
+		JPEG:   buf.Bytes(),
+		Cols:   spec.Cols,
+		CellW:  stripCellW,
+		CellH:  stripCellH,
+		CellMS: (spec.ToMS - spec.FromMS) / int64(spec.Cols),
+		Frames: 0,
+	}, nil
 }
 
 // readStrip serves a cached file when it is still fresh.
@@ -179,7 +232,18 @@ func (r *Runtime) buildStrip(ctx context.Context, spec StripSpec, path string) (
 		frames++
 	}
 	if frames == 0 {
-		return Strip{}, errors.New("strip: no frame could be read for this span")
+		// Not an error: a day the camera did not record is a blank strip. Cache
+		// the fact for a short while (see stripEmptyTTL) and answer with the
+		// same geometry so the page can still map a cursor to a time.
+		if dir := filepath.Dir(path); dir != "" {
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				return Strip{}, fmt.Errorf("strip: cache dir: %w", err)
+			}
+		}
+		if err := os.WriteFile(emptyMarker(path), []byte(time.Now().UTC().Format(time.RFC3339)), 0o644); err != nil {
+			return Strip{}, fmt.Errorf("strip: empty marker: %w", err)
+		}
+		return blankStrip(spec)
 	}
 
 	var buf bytes.Buffer

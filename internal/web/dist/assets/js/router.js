@@ -36,6 +36,15 @@ async function dispatch() {
   // background" and needs its own stop control.
   document.body.dataset.view = r.path;
 
+  // A dialog opened on the previous page must not float over the next one.
+  // Close it through its own Escape path so its keydown listener is removed,
+  // then make sure nothing is left behind.
+  const modalHost = document.getElementById("modalHost");
+  if (modalHost && modalHost.childElementCount) {
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape" }));
+    modalHost.innerHTML = "";
+  }
+
   const host = document.getElementById("view");
   host.innerHTML = "";
   const pane = document.createElement("div");

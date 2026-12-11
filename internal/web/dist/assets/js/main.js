@@ -29,6 +29,35 @@ function showApp() {
   $("app").classList.remove("hide");
 }
 
+// A brand-new account must set its own password before anything else works.
+function showPasswordChange() {
+  $("boot").classList.add("hide");
+  $("app").classList.add("hide");
+  $("login").classList.remove("hide");
+  $("loginForm").classList.add("hide");
+  $("pwForm").classList.remove("hide");
+  $("pwMsg").textContent = "";
+  setTimeout(() => $("pwOld")?.focus(), 60);
+}
+
+$("pwForm").addEventListener("submit", async (ev) => {
+  ev.preventDefault();
+  const oldPw = $("pwOld").value;
+  const pw = $("pwNew").value;
+  if (pw.length < 8) { $("pwMsg").textContent = "新密码至少 8 位"; return; }
+  if (pw !== $("pwNew2").value) { $("pwMsg").textContent = "两次输入的新密码不一致"; return; }
+  try {
+    await api("/api/auth/password", { method: "POST", body: { old: oldPw, new: pw } });
+    $("pwForm").classList.add("hide");
+    $("loginForm").classList.remove("hide");
+    $("pwOld").value = ""; $("pwNew").value = ""; $("pwNew2").value = "";
+    toast("密码已修改", "ok", 3000);
+    await boot();
+  } catch (e) {
+    $("pwMsg").textContent = e.message || "修改失败";
+  }
+});
+
 let pollTimer = 0;
 function startPolling() {
   stopPolling();
@@ -67,8 +96,10 @@ async function boot() {
     S.user = st.username || "admin";
     $("who").textContent = S.user;
     if (st.must_change_password) {
-      // The backend only allows the password endpoint until this is cleared.
-      toast("请先修改初始密码", "warn", 6000);
+      // The backend answers 403 password_change_required to everything except
+      // the password endpoint until this is cleared, so the app behind it would
+      // be a shell of empty panels. Ask for the new password first.
+      return showPasswordChange();
     }
     showApp();
     await loadCameras().catch(() => {});

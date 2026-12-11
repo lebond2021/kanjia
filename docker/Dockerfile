@@ -19,7 +19,12 @@ RUN go mod download
 COPY . .
 ARG VERSION=dev
 ARG COMMIT=dev
-RUN CGO_ENABLED=1 go build -trimpath \
+# BUILDTAGS is empty for every release build. It exists so the record-gap
+# acceptance test can compile the teststall injector without patching this
+# file; the injector is behind a build tag, so a release binary cannot carry
+# a way to stop recording on command.
+ARG BUILDTAGS=
+RUN CGO_ENABLED=1 go build -trimpath -tags "${BUILDTAGS}" \
       -ldflags "-s -w -X kanjia/internal/version.Version=${VERSION} -X kanjia/internal/version.Commit=${COMMIT}" \
       -o /out/kanjiad ./cmd/kanjiad
 

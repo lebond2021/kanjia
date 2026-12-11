@@ -12,9 +12,9 @@ import { navigate } from "../router.js";
 export async function render(root) {
   root.innerHTML = `<div class="stats">${[1, 2, 3, 4, 5, 6].map(() => `<div class="stat"><div class="skeleton" style="width:60%"></div><div class="skeleton" style="height:26px;margin-top:8px"></div></div>`).join("")}</div>`;
 
-  let info, stats, events24, tok, ai, store, cfg;
+  let info, stats, events24, tok, ai, store, cfg, media, openAlerts;
   try {
-    [info, stats, events24, tok, ai, store, cfg] = await Promise.all([
+    [info, stats, events24, tok, ai, store, cfg, media, openAlerts] = await Promise.all([
       api("/api/system/info"),
       api("/api/recordings/stats").catch(() => null),
       api(`/api/events?from=${Date.now() - 86400e3}&limit=300`).catch(() => ({ events: [] })),
@@ -22,6 +22,10 @@ export async function render(root) {
       api("/api/ai/status").catch(() => null),
       api("/api/storage").catch(() => null),
       api("/api/settings").catch(() => null),
+      // "Online" and "recording" are different questions: /api/system/info
+      // only knows about sessions, and a camera with a session writes nothing.
+      api("/api/cameras/health").catch(() => null),
+      api("/api/alerts?open=1&limit=20").catch(() => null),
     ]);
   } catch (e) {
     root.innerHTML = `<div class="empty">${icon("alert")}<b>加载失败</b><span>${esc(e.message)}</span></div>`;
@@ -34,6 +38,12 @@ export async function render(root) {
   const running = live.filter((x) => x.running).length;
   const evs = events24.events || [];
   const personCount = evs.filter((e) => e.type === "person").length;
+  const healthLens = (id) => {
+    for (const c of (media && media.report && media.report.cameras) || []) {
+      for (const l of c.lenses || []) if (l.lens === id) return l;
+    }
+    return null;
+  };
 
   // daily growth → days left, based on the oldest segment we still keep.
   const now = Date.now();
@@ -78,6 +88,19 @@ export async function render(root) {
   if (tok && tok.has_token && !tokenOk && tokenLeft < 48) {
     banners.push(["warn", `小米凭据将在 ${tokenLeft} 小时内失效且没有 refresh token，过期后无法新开取流。`, "/settings"]);
   }
+  // An open alert used to live only in 设置 → 维护. A recording that stopped
+  // is the one condition the dashboard must never hide: every other card on
+  // this page still says "online" while nothing is being written.
+  const openList = (openAlerts && openAlerts.alerts) || [];
+  const gapList = openList.filter((a) => a.kind === "record_gap");
+  const offList = openList.filter((a) => a.kind === "camera_offline");
+  if (gapList.length) {
+    const who = gapList.map((a) => lensName(a.subject)).filter(Boolean).slice(0, 3).join("、");
+    banners.push(["err", `${gapList.length} 个镜头正在停录${who ? `（${who}）` : ""}：摄像头可能在线，但录像没有写入。`, "/settings?sec=maint"]);
+  }
+  if (offList.length) {
+    banners.push(["warn", `${offList.length} 个设备有未恢复的离线告警。`, "/settings?sec=maint"]);
+  }
   // /api/system/info reports version as a build object, not a string.
   const verRaw = info.version;
   const verText = verRaw && typeof verRaw === "object"
@@ -92,17 +115,17 @@ export async function render(root) {
     `<a class="banner ${kind}" href="#${to}">${icon(kind === "err" ? "alert" : "warn")}<span>${esc(text)}</span></a>`).join("");
 
   const statCards = [
-    { icon: "cameras", k: "相机 / 镜头", v: `${counts.cameras || 0} / ${counts.lenses || 0}`, s: `${running} 路在线` },
-    { icon: "events", k: "近 24 小时事件", v: `${evs.length}${evs.length >= 300 ? "+" : ""}`, s: `其中人 ${personCount} 次` },
-    { icon: "disk", k: "录像占用", v: fmtB(store ? store.bytes : (stats ? stats.bytes : 0)), s: `${(store ? store.segments : (stats ? stats.count : 0))} 段 · 约 ${fmtB(perDay)}/天` },
-    { icon: "clock", k: "剩余空间", v: fmtB(free), s: daysLeft ? `约可录 ${Math.floor(daysLeft)} 天` : "—" },
-    { icon: "check", k: "事件总数", v: String(counts.events || 0), s: `${(info.storage && info.storage.count) || 0} 个录像段` },
-    { icon: "refresh", k: "运行时长", v: esc(upText), s: esc(verText) },
+    { icon: "cameras", k: "相机 / 镜头", v: `${counts.cameras || 0} / ${counts.lenses || 0}`, s: `${running} 路在线`, to: "/cameras" },
+    { icon: "events", k: "近 24 小时事件", v: `${evs.length}${evs.length >= 300 ? "+" : ""}`, s: `其中人 ${personCount} 次`, to: "/events" },
+    { icon: "disk", k: "录像占用", v: fmtB(store ? store.bytes : (stats ? stats.bytes : 0)), s: `${(store ? store.segments : (stats ? stats.count : 0))} 段 · 约 ${fmtB(perDay)}/天`, to: "/playback" },
+    { icon: "clock", k: "剩余空间", v: fmtB(free), s: daysLeft ? `约可录 ${Math.floor(daysLeft)} 天` : "—", to: "/settings?sec=rec" },
+    { icon: "check", k: "事件总数", v: String(counts.events || 0), s: `${(info.storage && info.storage.count) || 0} 个录像段`, to: "/events" },
+    { icon: "refresh", k: "运行时长", v: esc(upText), s: esc(verText), to: "/settings?sec=about" },
   ];
 
   root.innerHTML = `
     <div class="page-head">
-      <div><h2>概览</h2><p class="sub">今天的健康状态、存储余量和最近的动静。点任意卡片进到对应页面。</p></div>
+      <div><h2>概览</h2><p class="sub">今天的健康状态、存储余量和最近的动静。点卡片、镜头或事件进到对应页面。</p></div>
       <div class="page-actions">
         <a class="btn subtle sm" href="#/events">${icon("events")}全部事件</a>
         <a class="btn sm" href="#/live">${icon("live")}看实时</a>
@@ -110,7 +133,7 @@ export async function render(root) {
     </div>
     ${bannerHTML}
     <div class="stats">
-      ${statCards.map((c) => `<div class="stat"><div class="k">${icon(c.icon)}${esc(c.k)}</div>
+      ${statCards.map((c) => `<div class="stat clickable"${c.to ? ` data-go="${esc(c.to)}"` : ""}><div class="k">${icon(c.icon)}${esc(c.k)}</div>
         <div class="v" title="${esc(c.v)}">${c.v}</div><div class="s">${esc(c.s)}</div></div>`).join("")}
     </div>
 
@@ -166,7 +189,14 @@ export async function render(root) {
                 <td class="num mono">${ms ? (ms.frames || 0).toLocaleString("zh-CN") : "-"}</td>
                 <td class="num mono">${st ? st.drops || 0 : "-"}</td>
                 <td class="num">${todayCount}</td>
-                <td class="dim">${esc(lens.record ? "录制" : "不录")}${lens.detect ? " · 检测" : ""}</td>
+                <td>${(() => {
+                  if (!lens.record) return `<span class="dim">不录</span>`;
+                  const h = healthLens(id);
+                  if (!h) return `<span class="dim">录制</span>`;
+                  const writing = h.recording && h.last_write_ms && Date.now() - h.last_write_ms < 90e3;
+                  const label = writing ? "录像中" : (h.recording ? "等待关键帧" : "未写入");
+                  return `<span class="pill ${writing ? "ok" : "warn"}">${label}</span>${lens.detect ? ` <span class="dim">检测</span>` : ""}`;
+                })()}</td>
               </tr>`;
             }).join("") || `<tr><td colspan="6">${empty("还没有相机")}</td></tr>`}
           </tbody>
@@ -185,6 +215,11 @@ export async function render(root) {
   drawChart(document.getElementById("ovChart"), evs);
 
   root.querySelectorAll("[data-open]").forEach((n) => n.addEventListener("click", () => navigate("/live", { lens: n.dataset.open })));
+  root.querySelectorAll("[data-go]").forEach((n) => n.addEventListener("click", () => {
+    const [path, qs] = n.dataset.go.split("?");
+    const q = Object.fromEntries(new URLSearchParams(qs || ""));
+    navigate(path, q);
+  }));
   root.querySelectorAll("[data-ev]").forEach((n) => n.addEventListener("click", () => navigate("/events", { id: n.dataset.ev })));
 }
 

@@ -476,7 +476,18 @@ func (r *Recorder) writeAudio(f media.Frame) error {
 }
 
 // writeFrame is the continuous path: open on a keyframe, rotate on the target.
+// stallHook lets a test build stop video from reaching the file while the rest
+// of the pipeline keeps running. It is nil in every release binary: the only
+// assignment lives behind the teststall build tag, so a shipped daemon has no
+// code path that can stop recording on command (KJ-R07-009 acceptance).
+var stallHook func(lens string, audio bool) bool
+
 func (r *Recorder) writeFrame(f media.Frame) error {
+	if stallHook != nil && stallHook(r.lens, f.Audio) {
+		// Deliberately not counted as dropped: a dropped frame waits for an
+		// IDR, a stalled one is a failure the alert path must see as silence.
+		return nil
+	}
 	// No gap check here: Write closes a gap before calling writeFrame, and the
 	// held-frame path of motion mode only runs while no segment is open. The
 	// duplicate that used to live here called the public Close, which takes

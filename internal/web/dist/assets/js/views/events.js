@@ -55,6 +55,7 @@ export function render(root, query = {}) {
       <div><h2>事件</h2><p class="sub">按类型、镜头和时间筛选；点卡片看切片与检测明细，勾选可批量处理。</p></div>
       <div class="page-actions">
         <span class="badge" id="evCount"></span>
+        <span class="chip-btn" id="evLive" title="新事件会自己冒出来；断线时这里变灰，EventSource 会自动重连">连接中</span>
         <button class="btn sm subtle" id="evReload">${icon("refresh")}刷新</button>
       </div>
     </div>
@@ -631,9 +632,58 @@ export function render(root, query = {}) {
   }, { rootMargin: "300px" });
   io.observe($("evSentinel"));
 
+  // Live updates. The server pushes every new event over SSE, so a doorway that
+  // catches someone shows up without the operator pressing 刷新. The stream is
+  // an optimisation, not a dependency: if it errors, EventSource retries on its
+  // own and the manual button still works, which is why the chip only reports
+  // the connection state instead of hiding the list.
+  let es = null;
+  const liveChip = $("evLive");
+  const setLive = (on) => { if (liveChip) { liveChip.classList.toggle("on", on); liveChip.textContent = on ? "实时" : "离线"; } };
+  function acceptLive(e) {
+    if (state.type && e.type !== state.type) return false;
+    if (state.lens && e.lens_id !== state.lens) return false;
+    if (state.handled === "0" && e.handled) return false;
+    if (state.handled === "1" && !e.handled) return false;
+    if (state.clip && !e.clip_path) return false;
+    // A text query or a person filter is a server-side judgement; guessing here
+    // would show a card that the filter says should be hidden.
+    if (state.q.trim() || state.person) return false;
+    const now = Date.now();
+    const span = state.range === "1d" ? 86400e3 : state.range === "7d" ? 7 * 86400e3 : state.range === "30d" ? 30 * 86400e3 : 0;
+    if (span && now - (e.start_ms || 0) > span) return false;
+    return true;
+  }
+  function connectLive() {
+    const t = localStorage.getItem("kanjia_token") || "";
+    if (!t) return;
+    try {
+      es = new EventSource("/api/events/stream?t=" + encodeURIComponent(t));
+    } catch (e) {
+      setLive(false);
+      return;
+    }
+    es.onopen = () => setLive(true);
+    es.onerror = () => setLive(false);
+    es.addEventListener("event", (ev) => {
+      let note = null;
+      try { note = JSON.parse(ev.data); } catch (e) { return; }
+      const e = note && note.event;
+      if (!e || !e.id || !acceptLive(e)) return;
+      if (state.items.some((x) => x.id === e.id)) return;
+      state.items.unshift(e);
+      state.total += 1;
+      renderGrid();
+      $("evCount").textContent = state.total === state.items.length
+        ? `${state.total} 条`
+        : `${state.items.length} / ${state.total} 条`;
+    });
+  }
+
   drawDensity();
   load(true);
+  connectLive();
   if (query.id) setTimeout(() => openDetail(Number(query.id)), 120);
 
-  return () => io.disconnect();
+  return () => { io.disconnect(); if (es) { es.close(); es = null; } };
 }

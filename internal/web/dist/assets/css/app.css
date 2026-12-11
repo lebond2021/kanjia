@@ -305,10 +305,14 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .kv dd.num{text-align:right;font-variant-numeric:tabular-nums}
 
 /* health row: label, verdict pill, detail — replaces the old floating badges */
-.hstat{display:flex;align-items:center;gap:var(--sp-2);padding:10px var(--sp-3);
+.hstat{display:flex;flex-wrap:wrap;align-items:center;gap:4px var(--sp-2);padding:10px var(--sp-3);
   border:1px solid var(--line);border-radius:var(--r-sm);background:var(--surface-2);min-width:0}
 .hstat .k{color:var(--dim);font-size:var(--fs-sm);white-space:nowrap}
-.hstat .v{margin-left:auto;font-size:var(--fs-sm);color:var(--text-soft);
+.hstat .pill{margin-left:auto}
+/* The value gets its own line: three columns is not enough room for
+   "used 61.1% of the 85% watermark", and an ellipsis hides the number
+   the operator came for. */
+.hstat .v{flex:1 0 100%;font-size:var(--fs-sm);color:var(--text-soft);
   overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 
 .empty{padding:var(--sp-10) var(--sp-4);text-align:center;color:var(--faint);font-size:var(--fs-md);
@@ -424,7 +428,8 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 .daystrip button.on{border-color:var(--info);color:var(--info);background:var(--info-tint)}
 .pb-main{display:flex;flex-direction:column;gap:var(--sp-3);min-width:0}
 .pb-player{background:var(--black);border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden}
-.pb-stage{position:relative;aspect-ratio:16/9;background:var(--black)}
+.pb-stage{position:relative;aspect-ratio:16/9;background:var(--black);
+  max-height:calc(100dvh - 340px)}
 .pb-stage video{position:absolute;inset:0;width:100%;height:100%;object-fit:contain;background:var(--black)}
 .pb-stage .hint{position:absolute;left:50%;top:50%;transform:translate(-50%,-50%);
   color:var(--dim);font-size:var(--fs-md);text-align:center}
@@ -671,6 +676,10 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   #ovRecent .ev-card:nth-child(n+5){display:none}
 }
 /* touch: hover-only affordances must stay reachable */
+/* A five-column table cannot shrink to 390px without breaking words in half;
+   let it scroll instead. */
+@media (max-width:560px){.tbl{min-width:520px}}
+
 @media (hover:none){
   .tile .ctl{opacity:1;transform:none}
   .ev-card .pick{opacity:1}
@@ -691,7 +700,7 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
     background:var(--surface-1);backdrop-filter:none;-webkit-backdrop-filter:none}
   .brand{flex:1}
   .tabs{position:fixed;left:0;right:0;bottom:0;z-index:40;display:grid;
-    grid-template-columns:repeat(7,minmax(0,1fr));gap:0;overflow:visible;
+    grid-template-columns:repeat(8,minmax(0,1fr));gap:0;overflow:visible;
     padding:4px 2px calc(4px + env(safe-area-inset-bottom));
     background:var(--topbar-bg);backdrop-filter:blur(12px);border-top:1px solid var(--line);
     -webkit-mask-image:none;mask-image:none}
@@ -701,7 +710,7 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   .tabs a.on{background:transparent;box-shadow:none;color:var(--text)}
   .tabs a.on .ic{color:var(--ok)}
   .tabs a span{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-  .view{padding-bottom:calc(72px + env(safe-area-inset-bottom))}
+  .view{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
   .toasts{bottom:calc(76px + env(safe-area-inset-bottom))}
   #toasts{left:var(--sp-3);right:var(--sp-3)}
   .modal-card{max-height:calc(100dvh - 32px)}

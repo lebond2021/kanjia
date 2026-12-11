@@ -10,6 +10,7 @@ import { esc, fmtT, fmtB, fmtAgo, startOfDay } from "../util.js";
 
 const TABS = [
   { k: "audit", label: "审计日志" },
+  { k: "media", label: "媒体状态" },
   { k: "disks", label: "磁盘健康" },
 ];
 
@@ -28,7 +29,7 @@ const HEALTH = {
 
 export function render(root, query = {}) {
   const state = {
-    tab: query.tab === "disks" ? "disks" : "audit",
+    tab: query.tab === "disks" ? "disks" : query.tab === "media" ? "media" : "audit",
     actor: "",
     action: "",
     q: "",
@@ -80,6 +81,8 @@ export function render(root, query = {}) {
       state.cursor = 0;
       state.done = false;
       loadAudit(true);
+    } else if (state.tab === "media") {
+      loadMedia();
     } else {
       loadDisks();
     }
@@ -87,6 +90,7 @@ export function render(root, query = {}) {
 
   function draw() {
     if (state.tab === "audit") drawAudit();
+    else if (state.tab === "media") drawMedia();
     else drawDisks();
   }
 
@@ -237,6 +241,93 @@ export function render(root, query = {}) {
 
     const more = list.querySelector("#opsMore");
     if (more) more.onclick = () => { more.disabled = true; loadAudit(false); };
+  }
+
+  // ---------------------------------------------------------------- media
+
+  // The per-lens media report already existed at /api/cameras/health but had no
+  // page of its own: the overview only showed a summary. This tab is where an
+  // operator answers "is this lens actually writing right now, and if not, why".
+  const fmtAge = (ms, now) => {
+    if (!ms) return "—";
+    const d = Math.max(0, now - ms);
+    if (d < 1000) return "刚刚";
+    if (d < 60000) return Math.round(d / 1000) + " 秒前";
+    if (d < 3600e3) return Math.round(d / 60000) + " 分钟前";
+    return Math.round(d / 3600e3) + " 小时前";
+  };
+
+  function drawMedia() {
+    body.innerHTML = `
+      <div class="card">
+        <div class="card-head"><h3>每镜头媒体状态</h3><span class="sub right">写入、关键帧、观看者与掉线</span></div>
+        <div class="card-body">
+          <p class="field-help">「写入」看的是录像进程最后一次真正把画面写进分段的时间，索引落后一个分段时它仍然准确；「关键帧」是最近一个 IDR 距今多久，超过几秒就说明上游在掉帧或卡住。</p>
+          <div id="opsMediaList"><div class="spin-row"><div class="spinner"></div>读取中…</div></div>
+        </div>
+      </div>`;
+    loadMedia();
+  }
+
+  async function loadMedia() {
+    const list = body.querySelector("#opsMediaList");
+    if (!list) return;
+    let d;
+    try {
+      d = await api("/api/cameras/health");
+    } catch (e) {
+      list.innerHTML = `<div class="msg err">${esc(e.message)}</div>`;
+      return;
+    }
+    const rep = (d && d.report) || {};
+    const now = rep.at_ms || Date.now();
+    const cams = rep.cameras || [];
+    if (!cams.length) {
+      list.innerHTML = empty("还没有配置相机。");
+      return;
+    }
+    const rows = [];
+    for (const c of cams) {
+      const camBadges = [
+        c.online ? `<span class="badge dot ok">在线</span>` : `<span class="badge dot err">离线</span>`,
+        c.stalled ? `<span class="badge dot warn">上游卡住</span>` : "",
+        c.reconnects ? `<span class="dim" style="font-size:11px">重连 ${c.reconnects}</span>` : "",
+      ].join(" ");
+      const lenses = c.lenses || [];
+      if (!lenses.length) {
+        rows.push(`<tr><td>${esc(c.name || c.id)}<div class="dim mono" style="font-size:11px">${esc(c.id)}</div></td>
+          <td colspan="7" class="dim">这个相机没有可用镜头</td><td>${camBadges}</td></tr>`);
+        continue;
+      }
+      lenses.forEach((l, i) => {
+        const fresh = l.last_write_ms && now - l.last_write_ms < 90000;
+        const recState = !l.recording
+          ? `<span class="badge">不录像</span>`
+          : fresh
+            ? `<span class="badge dot ok">录像中</span>`
+            : l.waiting_keyframe
+              ? `<span class="badge dot warn">等待关键帧</span>`
+              : `<span class="badge dot err">未写入</span>`;
+        const view = c.viewers
+          ? `${c.viewers}${c.viewers_stalled ? ` <span class="badge dot warn">${c.viewers_stalled} 卡住</span>` : ""}`
+          : "—";
+        rows.push(`<tr>
+          <td>${i === 0 ? esc(c.name || c.id) : ""}${i === 0 ? `<div class="dim mono" style="font-size:11px">${esc(c.id)}</div>` : ""}
+              <div class="dim" style="font-size:11px">${esc((l.lens || "").split("#")[1] ? "镜头 " + (l.lens || "").split("#")[1] : "")}</div></td>
+          <td>${recState}${l.mode ? `<div class="dim" style="font-size:11px">${esc(l.mode)}</div>` : ""}</td>
+          <td class="mono">${esc(fmtAge(l.last_write_ms, now))}</td>
+          <td class="mono">${i === 0 && c.keyframe_age_ms >= 0 ? Math.round(c.keyframe_age_ms / 1000) + " s" : ""}</td>
+          <td class="num mono">${l.segments || 0}</td>
+          <td class="num mono">${l.dropped || 0}${l.segment_errors ? ` <span class="badge dot err">${l.segment_errors}</span>` : ""}</td>
+          <td class="num mono">${i === 0 ? view : ""}</td>
+          <td class="mono">${i === 0 ? (c.outage_ms > 0 ? Math.round(c.outage_ms / 1000) + " s" : c.down_ms > 0 ? Math.round(c.down_ms / 1000) + " s" : "—") : ""}</td>
+          <td>${i === 0 ? camBadges : ""}</td>
+        </tr>`);
+      });
+    }
+    list.innerHTML = `<div class="table-wrap"><table class="tbl tight">
+      <thead><tr><th>相机 / 镜头</th><th>状态</th><th>最近写入</th><th>关键帧</th><th class="num">段</th><th class="num">丢帧</th><th class="num">观看者</th><th>最近掉线</th><th>上游</th></tr></thead>
+      <tbody>${rows.join("")}</tbody></table></div>`;
   }
 
   // ---------------------------------------------------------------- disks

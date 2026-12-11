@@ -65,6 +65,12 @@ export async function api(path, opts = {}) {
     if (code === "totp_required" || code === "totp_invalid") {
       throw new ApiError((data && data.error) || "需要动态验证码", 401, code);
     }
+    // No token was sent, so this is a login attempt and not a dead session:
+    // answering "session expired" to somebody who just mistyped the password
+    // is false, and it hides the reason the server gave.
+    if (!t) {
+      throw new ApiError("用户名或密码不正确", 401, code || "unauthorized");
+    }
     // A request issued before a fresh login can land after it; only the token
     // that actually failed is allowed to clear the session.
     if (token() === t) {

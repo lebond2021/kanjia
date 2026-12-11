@@ -1,6 +1,9 @@
 package runtime
 
 import (
+	"bytes"
+	"context"
+	"image/jpeg"
 	"os"
 	"path/filepath"
 	"testing"
@@ -134,5 +137,72 @@ func TestReadStripRejectsStaleAndTinyFiles(t *testing.T) {
 	}
 	if _, ok := readStrip(path, spec); ok {
 		t.Error("a file older than the TTL should be rebuilt")
+	}
+}
+
+// A span the camera never recorded has no frames to sample. That is an empty
+// day, not a broken server: the page asks for the strip every time playback
+// opens, so a 500 here painted an error over a day that was simply empty.
+func TestStripWithoutFootageIsBlankNotAnError(t *testing.T) {
+	dir := t.TempDir()
+	spec := StripSpec{Lens: "l", FromMS: 0, ToMS: 86_400_000, Cols: 12}
+	r := &Runtime{}
+	r.cfg.Storage.CacheDir = dir
+	path := r.stripPath(spec)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(emptyMarker(path), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	st, err := r.ThumbStrip(context.Background(), spec)
+	if err != nil {
+		t.Fatalf("an empty span must not be an error: %v", err)
+	}
+	if st.Frames != 0 {
+		t.Errorf("frames = %d, want 0", st.Frames)
+	}
+	if !st.Cached {
+		t.Error("a remembered-empty span should not rebuild")
+	}
+	img, err := jpeg.Decode(bytes.NewReader(st.JPEG))
+	if err != nil {
+		t.Fatalf("blank strip is not a JPEG: %v", err)
+	}
+	if b := img.Bounds(); b.Dx() != 12*stripCellW || b.Dy() != stripCellH {
+		t.Errorf("blank strip is %dx%d, want %dx%d", b.Dx(), b.Dy(), 12*stripCellW, stripCellH)
+	}
+	if st.CellMS != 86_400_000/12 {
+		t.Errorf("cell_ms = %d, want %d", st.CellMS, 86_400_000/12)
+	}
+}
+
+// The emptiness marker must expire quickly: today's empty span stops being
+// empty as soon as the camera writes its first segment.
+func TestEmptyMarkerExpires(t *testing.T) {
+	dir := t.TempDir()
+	spec := StripSpec{Lens: "l", FromMS: 0, ToMS: 60_000, Cols: 4}
+	r := &Runtime{}
+	r.cfg.Storage.CacheDir = dir
+	path := r.stripPath(spec)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if emptyStripFresh(path) {
+		t.Error("a missing marker is not fresh")
+	}
+	if err := os.WriteFile(emptyMarker(path), []byte("x"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if !emptyStripFresh(path) {
+		t.Error("a fresh marker should be honoured")
+	}
+	old := time.Now().Add(-stripEmptyTTL - time.Second)
+	if err := os.Chtimes(emptyMarker(path), old, old); err != nil {
+		t.Fatal(err)
+	}
+	if emptyStripFresh(path) {
+		t.Error("an expired marker must be ignored so new footage is picked up")
 	}
 }
