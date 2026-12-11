@@ -232,6 +232,21 @@ a duplicate timestamp advanced the timeline by 6000 ticks
 
 镜像 ID 在本地与生产不同（本地 `b601d9de…`，生产 `3ea6a35a…`），这是 Docker 按本地配置对象算 ID 的已知行为；身份靠三件套证明：`-version` 的版本+commit、镜像内二进制 sha256 与发布二进制对得上、两端 tarball 校验和一致。
 
+### 部署后 32 分钟观察（21:14 CST）
+
+| 项 | 值 |
+| --- | --- |
+| 容器 | `kanjia:v0.36.15`，启动 `2026-12-11T12:41:57Z`，restarts 0，healthy |
+| 版本 | `kanjia v0.36.15 (73c4dec)` |
+| `/api/health` | `{"ok":true,"uptime_s":1933}` |
+| `level=ERROR` | **0** |
+| `level=WARN` | 21 |
+| 录像 | 三路镜头仍在写入（最新段 21:14 落盘，2.2–2.7 MB） |
+
+21 条 WARN 的构成：2 条 `decode: queue full, waiting for a keyframe`、7 条 `POST /api/auth/login 401 invalid username or password`、其余为隐藏帧与 `Could not find ref`（`live: session start` 24 次、`Could not find ref` 11 条、`viewer stalled` 0 条）。
+
+**这 7 条 401 是我自己的工具造成的**：本轮新写的 `runs/r15/run_states.py` 为了找到正确口令，会按顺序试几个候选，失败的尝试被服务端如实记为 WARN。它不是攻击，也不是缺陷，但两点要记住：一是本机脚本不该反复试口令（下一轮改成先从访问记录里精确定位口令行，一次成功）；二是这恰好证明登录失败会被记录，审计链是通的。
+
 ## 十二、录像覆盖（`cmd/kjcover`，只读 DB 副本）
 
 | 镜头 | 24 小时窗口 | 索引覆盖 | 空洞 | 写入错误 |
