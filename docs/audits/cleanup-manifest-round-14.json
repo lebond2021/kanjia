@@ -1,0 +1,39 @@
+{
+  "round": 14,
+  "measured_at": "2026-12-11T18:45:00+08:00",
+  "hosts": [
+    {
+      "host_role": "local",
+      "mount": "C:",
+      "categories": [
+        {"category": "runs_dir", "candidate": "runs/lab/data, runs/r14/assets/*.tar.gz, runs/r14/ui-lab-*", "protected": false, "deleted": true, "kept": false, "errors": [], "size_before_bytes": 7550929377, "size_after_bytes": 790508772, "released_bytes": 6760420605, "reason": "regenerable test recordings, image tarballs, intermediate lab screenshot dirs"},
+        {"category": "images", "candidate": "kanjia:v0.36.10,v0.36.11,v0.36.12,v0.36.12b,r14,r14b,r14c", "protected": false, "deleted": true, "kept": false, "errors": [], "size_before_bytes": 7843348480, "size_after_bytes": 1744830464, "released_bytes": 6098518016, "reason": "keep current v0.36.14 + rollback v0.36.13"},
+        {"category": "containers", "candidate": "kj-nvr,kj-rtsp,kj-pub1,kj-pub2", "protected": false, "deleted": true, "kept": false, "errors": [], "size_before_bytes": 0, "size_after_bytes": 0, "released_bytes": 0, "reason": "round-14 media lab"},
+        {"category": "networks", "candidate": "kj-lab", "protected": false, "deleted": true, "kept": false, "errors": [], "size_before_bytes": 0, "size_after_bytes": 0, "released_bytes": 0, "reason": "round-14 lab network"},
+        {"category": "build_cache", "candidate": "docker builder cache 29.93GB", "protected": true, "deleted": false, "kept": true, "errors": [], "size_before_bytes": 32137453568, "size_after_bytes": 32137453568, "released_bytes": 0, "reason": "shared with other projects, not attributable"},
+        {"category": "volumes", "candidate": "64 volumes / 44.77GB", "protected": true, "deleted": false, "kept": true, "errors": [], "size_before_bytes": 48078454784, "size_after_bytes": 48078454784, "released_bytes": 0, "reason": "other projects, registry only"}
+      ],
+      "verification": "no kj-* containers; runs/ 790MB; C: free 434.2GB"
+    },
+    {
+      "host_role": "production",
+      "mount": "/vol5/1000",
+      "categories": [
+        {"category": "images", "candidate": "kanjia v0.36.0..v0.36.11 + latest + v0.36.12", "protected": false, "deleted": true, "kept": false, "errors": [], "size_before_bytes": 6861930496, "size_after_bytes": 1199570944, "released_bytes": 5662359552, "reason": "keep current v0.36.14 + rollback v0.36.13"},
+        {"category": "deploy_tars", "candidate": "/vol5/1000/kanjia/images/*.tar.gz (8 files)", "protected": false, "deleted": true, "kept": false, "errors": [], "size_before_bytes": 1717986918, "size_after_bytes": 0, "released_bytes": 1717986918, "reason": "recoverable from GitHub releases"},
+        {"category": "db_backups", "candidate": "8 oldest of 10 VACUUM INTO backups", "protected": false, "deleted": true, "kept": false, "errors": [], "size_before_bytes": 94371840, "size_after_bytes": 24117248, "released_bytes": 70254592, "reason": "keep newest 2 verified backups"},
+        {"category": "tmp_uploads", "candidate": "/tmp/v03610..v03613.tar.gz", "protected": false, "deleted": true, "kept": false, "errors": [], "size_before_bytes": 856412569, "size_after_bytes": 0, "released_bytes": 856412569, "reason": "image already loaded and verified"},
+        {"category": "recordings", "candidate": "/vol5/1000/kanjia/data/recordings 184GB", "protected": true, "deleted": false, "kept": true, "errors": [], "size_before_bytes": 197568495616, "size_after_bytes": 197568495616, "released_bytes": 0, "reason": "real recordings, never deleted"},
+        {"category": "database", "candidate": "/vol5/1000/kanjia/data/kanjia.db", "protected": true, "deleted": false, "kept": true, "errors": [], "size_before_bytes": 12365824, "size_after_bytes": 12365824, "released_bytes": 0, "reason": "business data"},
+        {"category": "other_project_images", "candidate": "240 images / 24.45GB", "protected": true, "deleted": false, "kept": true, "errors": [], "size_before_bytes": 26256343040, "size_after_bytes": 26256343040, "released_bytes": 0, "reason": "not kanjia, registry only"}
+      ],
+      "verification": "kanjia v0.36.14 (d917a77) healthy restarts=0; three lenses writing; ERROR 0; images dir 0; backups 23MB; disk free 716GB"
+    }
+  ],
+  "totals": {
+    "released_bytes": 20989714404,
+    "released_note": "local 12.5GB + production 8.2GB; recordings and database untouched",
+    "recordings_growth_bytes": 0,
+    "recordings_growth_note": "not measured as a delta; 184GB before and after, recording continued during cleanup"
+  }
+}

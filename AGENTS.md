@@ -145,3 +145,9 @@ Kanjia 是一个自托管的 NVR：Go + SQLite + FFmpeg + ONNX，前端是无构
 - **`docker image inspect .Id` 不能跨守护进程比。** 同一份 `docker save` 的镜像在本地与生产 ID 不同（Round 13：`605309cbadab…` vs `2ab7b1165880…`），因为 ID 由本地配置对象算哈希。证明"生产跑的是这个 commit"要用三件套：`-version` 打印的版本+commit、镜像内 `/opt/kanjia/kanjiad` 的 sha256 与发布二进制对得上、传输两端 tarball 校验和一致。
 - **窄屏别给全局表格加最小宽度。** Round 12 为了"表格别挤成竖条"写了 `@media (max-width:560px){.tbl{min-width:520px}}`，结果 390 px 手机整页变成 549 px 宽、设置页被裁。最小宽度只能落在 `.table-wrap` 这类自己的滚动容器里；改完用 `scrollWidth - clientWidth` 实测，不要只看截图。
 - **生产截图打不开就查前端缓存与令牌注入，不要怀疑登录。** 生产采集用本机 Chrome + 注入令牌（`add_init_script`），不要在生产主机装浏览器；`overflow_px` 与版本号要在同一张截图记录里，否则跨版本对比没有意义。
+- **`await` 之后点击 `<a download>` 会被浏览器拦掉。** 用户手势在第一个 `await` 就用完了，Chrome 会忽略合成点击触发的下载（实测 Playwright 等 180 秒没有 download 事件）。要触发原生下载，用隐藏 iframe 导航，靠服务端的 `Content-Disposition: attachment` 落盘。
+- **窄屏溢出要看真实 DOM 结构，不要照猜选择器。** `.pb-side>div` 没命中，因为侧栏把每块包在 `<section>` 里，真正的滚动容器是 `.pb-side>section>div`。Round 14 因此在生产上连修两版才归零；改完必须用 `scrollWidth - clientWidth` 在生产实测。
+- **实验室的镜头数量比生产少，会把「内容撑宽」类缺陷藏起来。** 两路镜头的镜头条不溢出，三路就溢出（520 px）。这类缺陷只能靠生产 BEFORE 截图加生产复测发现，LAB 通过不算通过。
+- **`pack_image.py` 打印的 sha256 是 tar 层的，不是 `.gz` 的。** 传输校验要用宿主机对 `.gz` 计算的 sha256；两处数字不同不代表文件损坏。
+- **`pr.py run` 只能传脚本和文件，不能传 `--apply` 这类参数**（它会把参数当成待上传文件）。需要在生产上带参数执行时用 `runs/r14/sudo.py "命令"`。
+- **清理脚本先以非 root 跑会静默半成功。** 文件类删除成功、`docker rmi` 因 socket 权限失败，`set -e` 不会让脚本整体失败。清理后必须核对脚本 AFTER 段的镜像列表，不能只看退出码。
