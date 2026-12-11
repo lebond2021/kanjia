@@ -71,6 +71,51 @@ func TestTailHoleWithinOneSegmentIsIndexLag(t *testing.T) {
 	}
 }
 
+// A tail hole within one segment is labelled "index lag" because that is the
+// likeliest cause, but the label must never turn into coverage: if the recorder
+// really did stop 82 s ago, the number has to stay lower. This is the property
+// the Round 16 review asked for — the heuristic may explain a hole, it may not
+// erase one.
+func TestStoppedTailIsLabelledButNeverCountedAsCovered(t *testing.T) {
+	segs := []Segment{
+		{StartMS: 0, EndMS: 300_000, Closed: true},
+		{StartMS: 300_000, EndMS: 600_000, Closed: true},
+	}
+	// A live recorder would have an open segment here. Nothing: it stopped.
+	rep := Analyze("cam#1", 0, 682_000, segs, nil, Options{})
+	if rep.IndexedS != 600 {
+		t.Fatalf("indexed = %.0fs, want 600s: the 82s tail must not be counted", rep.IndexedS)
+	}
+	if rep.Coverage >= 1 {
+		t.Fatalf("coverage = %.4f, a stopped tail cannot be full coverage", rep.Coverage)
+	}
+	var tail *Gap
+	for i := range rep.Gaps {
+		if rep.Gaps[i].EndMS >= 682_000 {
+			tail = &rep.Gaps[i]
+		}
+	}
+	if tail == nil {
+		t.Fatal("the tail hole is missing from the report")
+	}
+	if tail.Reason != ReasonIndexLag {
+		t.Fatalf("tail reason = %q, want %q (candidate cause)", tail.Reason, ReasonIndexLag)
+	}
+}
+
+// The same hole with an open segment on disk is genuinely provisional, and the
+// report says so instead of calling it a gap.
+func TestOpenSegmentKeepsTheTailProvisional(t *testing.T) {
+	segs := []Segment{
+		{StartMS: 0, EndMS: 300_000, Closed: true},
+		{StartMS: 300_000, EndMS: 382_000, Closed: false},
+	}
+	rep := Analyze("cam#1", 0, 682_000, segs, nil, Options{})
+	if rep.OpenS < 80 || rep.OpenS > 84 {
+		t.Fatalf("open = %.0fs, want about 82s", rep.OpenS)
+	}
+}
+
 // A tail hole longer than a segment is a real stop and must keep its own reason.
 func TestTailHoleLongerThanASegmentIsARealGap(t *testing.T) {
 	segs := []Segment{
