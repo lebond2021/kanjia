@@ -20,6 +20,10 @@ func (p previewLive) PreviewJPEG(lens string) ([]byte, error) { return p.buf, p.
 // KJ-R13-001: "no frame yet" is not "no such lens". The settings preview polls
 // this endpoint, so a 404 during a normal restart turned into a permanently
 // broken image and a console error.
+//
+// KJ-R16-004: the "not ready" answer is 503 with Retry-After, not 425 — 425
+// means the client replayed TLS early data, which is a different thing and is
+// cached and retried differently.
 func TestPreviewDistinguishesNotReadyFromMissing(t *testing.T) {
 	cases := []struct {
 		name string
@@ -27,7 +31,7 @@ func TestPreviewDistinguishesNotReadyFromMissing(t *testing.T) {
 		want int
 	}{
 		{"a frame", previewLive{buf: []byte{0xff, 0xd8, 0xff}}, http.StatusOK},
-		{"no frame yet", previewLive{err: runtime.ErrPreviewNotReady}, http.StatusTooEarly},
+		{"no frame yet", previewLive{err: runtime.ErrPreviewNotReady}, http.StatusServiceUnavailable},
 		{"no such lens", previewLive{err: store.ErrNotFound}, http.StatusNotFound},
 	}
 	for _, tc := range cases {
@@ -39,7 +43,7 @@ func TestPreviewDistinguishesNotReadyFromMissing(t *testing.T) {
 			if resp.StatusCode != tc.want {
 				t.Fatalf("status = %d, want %d", resp.StatusCode, tc.want)
 			}
-			if tc.want == http.StatusTooEarly {
+			if tc.want == http.StatusServiceUnavailable {
 				if got := resp.Header.Get("Retry-After"); got != "1" {
 					t.Fatalf("Retry-After = %q, want 1", got)
 				}

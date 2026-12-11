@@ -14,11 +14,14 @@ import (
 // Three answers, three meanings (KJ-R13-001):
 //
 //	200 — here is a frame
-//	425 — the lens is fine, it just has no frame yet (retry shortly)
+//	503 + Retry-After — the lens exists but has no frame yet (retry shortly)
 //	404 — there is no such lens
 //
 // Collapsing the middle case into 404 made a normal restart look like a broken
-// camera in the settings preview and in the browser console.
+// camera in the settings preview and in the browser console. 425 Too Early was
+// the first attempt and was wrong: RFC 8470 defines it for replaying TLS early
+// data, not for "not ready yet", and caches and clients treat it accordingly
+// (KJ-R16-004). 503 with a machine-readable code is the honest answer.
 func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 	lens := r.URL.Query().Get("lens")
 	if lens == "" {
@@ -34,7 +37,7 @@ func (s *Server) handlePreview(w http.ResponseWriter, r *http.Request) {
 		switch {
 		case errors.Is(err, runtime.ErrPreviewNotReady):
 			w.Header().Set("Retry-After", "1")
-			writeJSON(w, http.StatusTooEarly, map[string]any{
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
 				"error":   "preview_not_ready",
 				"message": "这一路还没有解出画面，稍后再试",
 			})

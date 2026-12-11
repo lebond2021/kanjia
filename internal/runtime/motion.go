@@ -2,6 +2,7 @@ package runtime
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -634,6 +635,15 @@ func (r *Runtime) PreviewJPEG(lens string) ([]byte, error) {
 	}
 	r.mu.Unlock()
 	if m == nil {
+		// Two different situations used to collapse into 404: a lens that does
+		// not exist, and a lens that exists but has no motion decoder because it
+		// is not recording or detecting. Production showed the second as four
+		// 404s after every restart (KJ-R16-003).
+		if _, err := r.st.CameraSourceOfLens(context.Background(), lens); err == nil {
+			return nil, ErrPreviewNotReady
+		} else if !errors.Is(err, sql.ErrNoRows) {
+			return nil, store.ErrNotFound
+		}
 		return nil, store.ErrNotFound
 	}
 	snap := m.lastFrame.Load()

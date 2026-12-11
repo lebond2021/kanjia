@@ -525,28 +525,54 @@ export async function render(root) {
       drawZones();
     }
 
+    // Fetch the frame instead of assigning <img src>, because an <img> cannot
+    // tell "no frame yet" (503 preview_not_ready — retry) from "no such lens"
+    // (404 — retrying forever just spams the log). KJ-R16-004.
+    let shotAbort = null;
     function loadShot() {
       const id = body.querySelector("#zLens").value;
+      if (shotAbort) shotAbort.abort();
+      const ac = new AbortController();
+      shotAbort = ac;
       empty.style.display = "block";
       empty.textContent = "正在取当前画面…";
       shotInfo.textContent = "";
-      shot.onload = () => {
-        empty.style.display = "none";
-        shotInfo.textContent = `画面 ${shot.naturalWidth}×${shot.naturalHeight} · ${new Date().toLocaleTimeString()}`;
-        sizeCanvas();
-      };
-      shot.onerror = () => {
-        const n = Number(shot.dataset.tries || "0");
-        if (n < 2) {
-          shot.dataset.tries = String(n + 1);
-          setTimeout(() => { shot.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`); }, 1200);
-          return;
-        }
-        empty.textContent = "取不到画面：这个镜头现在没有解码（相机停用，或运动检测与 AI 都关了）";
+      const url = () => mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`);
+      const fail = (msg) => {
+        if (ac.signal.aborted) return;
+        empty.style.display = "block";
+        empty.textContent = msg;
         shot.removeAttribute("src");
         sizeCanvas();
       };
-      shot.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`);
+      const attempt = (n) => {
+        fetch(url(), { signal: ac.signal, cache: "no-store" })
+          .then(async (r) => {
+            if (r.status === 503 && n < 3) {
+              await new Promise((res) => setTimeout(res, 800 * (n + 1)));
+              return attempt(n + 1);
+            }
+            if (r.status === 404) return fail("取不到画面：这个镜头已经不存在，刷新页面再看");
+            if (r.status === 401) return fail("登录已过期，请重新登录");
+            if (!r.ok) return fail(`取不到画面（HTTP ${r.status}）`);
+            const blob = await r.blob();
+            if (ac.signal.aborted) return;
+            if (shot.dataset.objurl) URL.revokeObjectURL(shot.dataset.objurl);
+            const objurl = URL.createObjectURL(blob);
+            shot.dataset.objurl = objurl;
+            shot.onload = () => {
+              empty.style.display = "none";
+              shotInfo.textContent = `画面 ${shot.naturalWidth}×${shot.naturalHeight} · ${new Date().toLocaleTimeString()}`;
+              sizeCanvas();
+            };
+            shot.src = objurl;
+          })
+          .catch((e) => {
+            if (e && e.name === "AbortError") return;
+            fail("取不到画面：网络错误，稍后再试");
+          });
+      };
+      attempt(0);
     }
 
     // Pointer painting: the first cell decides whether the drag paints or
@@ -728,26 +754,51 @@ export async function render(root) {
       drawRules();
     }
 
+    // Same 503/404 split as the zone editor: only "not ready yet" is worth a
+    // retry, a missing lens or an expired session is final (KJ-R16-004).
+    let ruleAbort = null;
     function loadRuleShot() {
       const id = rLens.value;
+      if (ruleAbort) ruleAbort.abort();
+      const ac = new AbortController();
+      ruleAbort = ac;
       rEmpty.style.display = "block";
       rEmpty.textContent = "正在取当前画面…";
-      rImg.onload = () => {
-        rEmpty.style.display = "none";
-        sizeRuleCanvas();
-      };
-      rImg.onerror = () => {
-        const n = Number(rImg.dataset.tries || "0");
-        if (n < 2) {
-          rImg.dataset.tries = String(n + 1);
-          setTimeout(() => { rImg.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`); }, 1200);
-          return;
-        }
-        rEmpty.textContent = "取不到画面：这个镜头现在没有解码，先确认它的「检测」是开着的";
+      const url = () => mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`);
+      const fail = (msg) => {
+        if (ac.signal.aborted) return;
+        rEmpty.style.display = "block";
+        rEmpty.textContent = msg;
         rImg.removeAttribute("src");
         sizeRuleCanvas();
       };
-      rImg.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`);
+      const attempt = (n) => {
+        fetch(url(), { signal: ac.signal, cache: "no-store" })
+          .then(async (r) => {
+            if (r.status === 503 && n < 3) {
+              await new Promise((res) => setTimeout(res, 800 * (n + 1)));
+              return attempt(n + 1);
+            }
+            if (r.status === 404) return fail("取不到画面：这个镜头已经不存在，刷新页面再看");
+            if (r.status === 401) return fail("登录已过期，请重新登录");
+            if (!r.ok) return fail(`取不到画面（HTTP ${r.status}），先确认它的「检测」是开着的`);
+            const blob = await r.blob();
+            if (ac.signal.aborted) return;
+            if (rImg.dataset.objurl) URL.revokeObjectURL(rImg.dataset.objurl);
+            const objurl = URL.createObjectURL(blob);
+            rImg.dataset.objurl = objurl;
+            rImg.onload = () => {
+              rEmpty.style.display = "none";
+              sizeRuleCanvas();
+            };
+            rImg.src = objurl;
+          })
+          .catch((e) => {
+            if (e && e.name === "AbortError") return;
+            fail("取不到画面：网络错误，稍后再试");
+          });
+      };
+      attempt(0);
     }
 
     function setRuleMode(kind) {
