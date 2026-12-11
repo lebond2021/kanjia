@@ -1,0 +1,91 @@
+{
+  "version": "v0.36.17",
+  "commit": "5f9575f",
+  "tag": {
+    "name": "v0.36.17",
+    "object": "3dfcb88c219505bc125cfd392cbb6da186a73c8d",
+    "type": "annotated",
+    "target": "5f9575f"
+  },
+  "release": {
+    "url": "https://github.com/lebond2021/kanjia/releases/tag/v0.36.17",
+    "title": "v0.36.17 - 空闲镜头不再冒充错误",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-11T15:47:02Z"
+  },
+  "build": {
+    "time_local": "2026-12-11T23:44+08:00",
+    "platform": "linux/amd64",
+    "toolchain": "go1.26.12",
+    "cgo": true,
+    "flags": "-trimpath -ldflags \"-s -w -X kanjia/internal/version.Version=v0.36.17 -X kanjia/internal/version.Commit=5f9575f\"",
+    "builder_image": "golang:1.26-bookworm"
+  },
+  "assets": [
+    {
+      "name": "kanjiad-linux-amd64",
+      "bytes": 20925840,
+      "sha256": "e3ccf8af89619b9ccae94f1bb22969eaba06b60825d939b993304890eb82f700",
+      "github_digest": "sha256:e3ccf8af89619b9ccae94f1bb22969eaba06b60825d939b993304890eb82f700",
+      "platform": "linux/amd64",
+      "note": "standalone build; carries build vcs=git metadata (vcs.revision=5f9575f), so its hash differs from the in-image binary"
+    },
+    {
+      "name": "kanjiad-linux-amd64.sha256",
+      "bytes": 86,
+      "sha256": "a9f64c93f10da3455fea4cdac9673a4d16c76672c304299c2b37fc1c5adb8018",
+      "github_digest": "sha256:a9f64c93f10da3455fea4cdac9673a4d16c76672c304299c2b37fc1c5adb8018"
+    }
+  ],
+  "image": {
+    "tag": "kanjia:v0.36.17",
+    "build_args": { "VERSION": "v0.36.17", "COMMIT": "5f9575f" },
+    "dockerfile": "docker/Dockerfile",
+    "local_config_id": "sha256:4a21c41a5efaa5b70795f7ad2d5a7cfb8599d28b05b03fd06f4417ac41274b43",
+    "production_config_id": "not recorded separately for this build; production identity was proven by version string + in-image binary sha256 + tarball sha256",
+    "in_image_binary": {
+      "path": "/opt/kanjia/kanjiad",
+      "sha256": "97028b3fd6423d5019f8bade32c92ec1411417e00ffb91107fc1bfefc20ec33c",
+      "note": "built inside the image by docker/Dockerfile from a context without .git, so no vcs stamp; same source, flags and toolchain as the standalone build"
+    },
+    "tarball": {
+      "path": "runs/r16/assets/v0.36.17.tar.gz (removed on the host after the deploy was verified; restorable from the loaded image)",
+      "bytes": 214123377,
+      "sha256": "e2d11100a2275267c215001c8d078680dfd48af89d129a36867b7371f4169470"
+    }
+  },
+  "ci": {
+    "status": "BLOCKED",
+    "reason": "GitHub Actions is disabled for this account at the platform level",
+    "evidence": [
+      "gh workflow run ci --ref main -> HTTP 422: Actions has been disabled for this user.",
+      "gh api repos/lebond2021/kanjia/actions/permissions -> {\"enabled\":true,\"allowed_actions\":\"all\",...}",
+      "gh workflow list --all -> ci.yml, release.yml, android.yml all active",
+      "gh api repos/lebond2021/kanjia/actions/runs?per_page=5 --jq .total_count -> 0"
+    ],
+    "run_url": null,
+    "note": "no green CI is claimed; local build/vet/test/race/govulncheck evidence is independent evidence, not an online CI result"
+  },
+  "gates": {
+    "build": "OK",
+    "vet": "OK",
+    "test": "ok for every package (runtime 9.815s, httpapi 17.788s, store 8.200s, recorder 0.258s, coverage 0.004s)",
+    "race": "OK (recorder 1.281s, runtime 24.931s, coverage 1.015s, store 113.738s, httpapi 61.586s)",
+    "govulncheck": "v1.11.0, DB 2026-12-10, No vulnerabilities found (0 affecting, 3 in required modules not called)",
+    "js_syntax": "20 files, 0 problems",
+    "encoding": "804 files, 0 problems",
+    "secrets": "clean on every staged commit"
+  },
+  "deploy": {
+    "pre_guard": "13 PASS / 0 FAIL, backup kanjia-20261211-234806.db (prefix c060b161c2557cb0)",
+    "switched_at_local": "2026-12-11T23:49:06+08:00",
+    "post_guard": "20 PASS / 0 FAIL",
+    "post_deploy_logs": "ERROR=0, WARN=3 (decode concealment at startup), ffmpeg=3 x264=0, 9 fresh segments, disk 209G used / 720G free"
+  },
+  "compatibility": {
+    "database": "no schema change",
+    "api": "no change; /api/preview keeps the v0.36.16 503 + Retry-After: 1 + preview_not_ready contract",
+    "rollback": "previous image kanjia:v0.36.16 remains on the host and in production"
+  }
+}

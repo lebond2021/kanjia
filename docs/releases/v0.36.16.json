@@ -1,0 +1,72 @@
+{
+  "version": "v0.36.16",
+  "commit": "b7939059913015e08baa00bcd0a2c29eb52da940",
+  "commit_short": "b793905",
+  "tag_object": "e7bad658c16edcae1e1ad625a010eefd7f53f619",
+  "tag_pushed_commit": "b793905",
+  "released_at": "2026-12-11T23:22:00+08:00",
+  "release_url": "https://github.com/lebond2021/kanjia/releases/tag/v0.36.16",
+  "build": {
+    "platform": "linux/amd64",
+    "toolchain": "go1.26.12",
+    "cgo": true,
+    "flags": "-trimpath -ldflags \"-s -w -X kanjia/internal/version.Version=v0.36.16 -X kanjia/internal/version.Commit=b793905\"",
+    "vcs_stamp": "git b793905 vcs.time=2026-12-11T15:17:26Z modified=false"
+  },
+  "assets": [
+    {
+      "name": "kanjiad-linux-amd64",
+      "kind": "standalone binary",
+      "bytes": 20925840,
+      "sha256": "e906dc99ba06b59eb9bb0df0ef8c89eb2f120cf1cc85175077836088787f18a0",
+      "version_output": "kanjia v0.36.16 (b793905) linux/amd64 go1.26.12"
+    },
+    {
+      "name": "kanjiad-linux-amd64.sha256",
+      "kind": "checksum file",
+      "bytes": 86,
+      "sha256_of_file": "computed by the release itself"
+    }
+  ],
+  "image": {
+    "tag": "kanjia:v0.36.16",
+    "local_id": "sha256:c39d3c4e4199899a091a70658a39a198875a16410a96704aca1d7f384e82c5b8",
+    "manifest_digest_local": "sha256:c39d3c4e4199899a091a70658a39a198875a16410a96704aca1d7f384e82c5b8",
+    "build_args": { "VERSION": "v0.36.16", "COMMIT": "b793905" },
+    "in_image_binary": {
+      "path": "/opt/kanjia/kanjiad",
+      "sha256": "7f55a8bbdaa358a71868640a80aa1ed1307bd98f4c2640c840040fdb7fe3a9ac",
+      "version_output": "kanjia v0.36.16 (b793905) linux/amd64 go1.26.12"
+    },
+    "tarball": {
+      "name": "v0.36.16.tar.gz",
+      "bytes": 214123653,
+      "sha256": "6ad891ad2ac66a3c3aaf2bb6f3e69d4c5dba047c881c385005876923ceb78567",
+      "host_sha256_matched": true
+    },
+    "identity_note": "The standalone binary and the in-image binary are two separate builds of the same commit and differ byte for byte: the standalone build ran inside the git checkout so -buildvcs embedded vcs=git, vcs.revision=b793905, vcs.time=2026-12-11T15:17:26Z; the image build has no .git in its context and therefore carries no VCS stamp. Everything else (flags, toolchain, GOOS/GOARCH, CGO) is identical. Identity is proven by -version plus the in-image sha256, never by image ID across daemons."
+  },
+  "ci": {
+    "status": "BLOCKED",
+    "reason": "GitHub Actions is disabled for this account at the platform level",
+    "evidence": [
+      "gh workflow run ci --ref main -> HTTP 422: Actions has been disabled for this user.",
+      "gh workflow list --all -> 3 workflows, all active",
+      "gh api repos/lebond2021/kanjia/actions/permissions -> enabled=true, allowed_actions=all",
+      "gh api repos/lebond2021/kanjia/actions/runs -> total_count=0"
+    ],
+    "local_evidence": "build, vet, gofmt, full go test, race on the touched packages and govulncheck all ran locally; they are independent evidence and are not presented as a green CI run"
+  },
+  "deploy": {
+    "host": "production (REDACTED)",
+    "switched_at": "2026-12-11T23:30:22+08:00",
+    "previous_version": "v0.36.15",
+    "previous_image_id": "sha256:3ea6a35a8003fd2a91f5c5ef7d1735be3969e6bb9c6d3ba9b109e4f995aa5fcc",
+    "pre_guard": "13 PASS / 0 FAIL",
+    "post_guard": "20 PASS / 0 FAIL",
+    "post_version": "kanjia v0.36.16 (b793905) linux/amd64 go1.26.12",
+    "post_restarts": 0,
+    "backup": "/vol5/1000/kanjia/backups/kanjia-20261211-232925.db (prefix 90c9f3d6c684fefc)"
+  },
+  "compatibility": "no schema change; old database opens as-is; recorded segments are not rewritten; the only public API change is /api/preview answering 503 preview_not_ready instead of 425"
+}

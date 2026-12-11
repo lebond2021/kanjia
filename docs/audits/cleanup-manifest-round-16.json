@@ -1,0 +1,76 @@
+{
+  "round": 16,
+  "recorded_at": "2026-12-12T00:15:00+08:00",
+  "policy": {
+    "dry_run_first": true,
+    "exact_paths_or_ids": true,
+    "prune_commands_used": false,
+    "protected": [
+      "production database",
+      "real recordings",
+      "models and face library",
+      "user configuration",
+      "current and previous rollback image",
+      "two verified deploy backups",
+      "other projects' containers and volumes"
+    ]
+  },
+  "host": {
+    "role": "development machine",
+    "root": "C:/Users/nick/Documents/micamera/kanjia",
+    "phases": [
+      {"name": "BEFORE", "at": "2026-12-11T21:44:00+08:00", "runs_bytes": 934031166, "c_free_gb": 438.9},
+      {"name": "PRE_CLEANUP", "at": "2026-12-11T23:36:00+08:00", "runs_bytes": 2739015205, "c_free_gb": 420.0},
+      {"name": "AFTER_CLEANUP", "at": "2026-12-12T00:12:00+08:00", "runs_bytes": 823934236, "c_free_gb": 428.3}
+    ],
+    "deleted": [
+      {"category": "release staging", "path": "runs/r16/assets", "bytes": 235055418},
+      {"category": "superseded deliverable", "path": "runs/r16/assets/zip-stage + KANJIA-UI-ROUND-16-v0.36.16.zip", "bytes": 55915000},
+      {"category": "duplicate screenshots", "path": "runs/r16/ui-production-before|after, ui-verify-live", "bytes": 16087137},
+      {"category": "older loose screenshots", "path": "runs/r13, r14, r15", "bytes": 331521956},
+      {"category": "lab data and containers", "path": "runs/lab/data, containers kj-nvr/kj-rtsp/kj-pub1/kj-pub2, networks kj-lab/kj-e2e", "bytes": 626768418},
+      {"category": "database copies", "path": "runs/r15/kanjia-r15.db, runs/r16/kanjia-r16.db", "bytes": 24043520},
+      {"category": "temp files", "path": "%TEMP%/kj*", "bytes": 41508903},
+      {"category": "development images", "path": "kanjia:r16 r16b r16c r16d r16e v0.36.14 v0.36.15 v0.36.16", "bytes": null, "note": "image layers, ~4.0 GB, outside runs/"}
+    ],
+    "kept": [
+      {"path": "runs/r16/KANJIA-UI-ROUND-16-v0.36.18.zip", "bytes": 26575989, "reason": "main deliverable"},
+      {"path": "runs/r16/*.json, *.csv, *.txt", "reason": "evidence for the report tables"},
+      {"path": "runs/r12 ... runs/r15 round deliverables", "reason": "audit trail, small"},
+      {"path": "kanjia:v0.36.18, kanjia:v0.36.17", "reason": "current + previous rollback"}
+    ],
+    "freed_bytes": 279062665,
+    "net_vs_round_start_bytes": -110096930,
+    "notes": [
+      "runs/ fell 1,915,080,969 B from the round peak",
+      "runs/ is 110,096,930 B below the round start because this round added reports, the deliverable ZIP and evidence CSVs",
+      "C: free space fell 10.6 GB: four images built, three browser capture runs, three deploy packages; no whole-disk gain is claimed"
+    ]
+  },
+  "production": {
+    "role": "HOST, container kanjia, mount /vol5/1000",
+    "phases": [
+      {"name": "BEFORE", "at": "2026-12-11T21:47:00+08:00", "images": ["v0.36.15", "v0.36.14"], "backups": ["kanjia-20261211-174918.db", "kanjia-20261211-204043.db"], "tmp_tarballs": 0, "used_gb": 211, "free_gb": 718},
+      {"name": "PRE_CLEANUP", "at": "2026-12-12T00:03:00+08:00", "images": ["v0.36.18", "v0.36.17", "v0.36.16"], "backups": ["kanjia-20261211-174918.db", "kanjia-20261211-204043.db", "kanjia-20261211-232925.db", "kanjia-20261211-234806.db", "kanjia-20261212-000143.db"], "tmp_tarballs": 3, "used_gb": 211, "free_gb": 718},
+      {"name": "AFTER_CLEANUP", "at": "2026-12-12T00:11:00+08:00", "images": ["v0.36.18", "v0.36.17"], "backups": ["kanjia-20261211-234806.db", "kanjia-20261212-000143.db"], "tmp_tarballs": 0, "used_gb": 209, "free_gb": 720}
+    ],
+    "deleted": [
+      {"object": "kanjia:v0.36.16", "note": "current and rollback kept"},
+      {"object": "/tmp/v03616.tar.gz, v03617.tar.gz, v03618.tar.gz", "bytes": 642372426},
+      {"object": "kanjia-20261211-232925.db", "bytes": 12038144},
+      {"object": "older config backups", "note": "kept config-20261210.yaml only"}
+    ],
+    "freed_gb_measured": 2,
+    "recording_growth": "not measured separately this round; real recordings kept growing during cleanup, so cleanup freed at least 2 GB",
+    "verification": {
+      "version": "kanjia v0.36.18 (6b7d33f) linux/amd64 go1.26.12",
+      "container": "Up 8 minutes (healthy), restarts 0",
+      "health": 200,
+      "recording": "three record=1 lenses wrote a segment 0.9 min ago; 9 fresh mp4 in 10 min",
+      "ffmpeg": "3, x264 0",
+      "database": "readable, newest backup 12038144 B",
+      "rollback_image_present": true,
+      "log_window": "ERROR=0 WARN=3 (startup concealment)"
+    }
+  }
+}

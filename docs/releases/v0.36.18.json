@@ -1,0 +1,78 @@
+{
+  "version": "v0.36.18",
+  "commit": "6b7d33f",
+  "tag": {
+    "name": "v0.36.18",
+    "object": "c17ed5ff300e61d69c83c9bffe8e738bd90a3a8d",
+    "type": "annotated",
+    "target": "6b7d33f"
+  },
+  "release": {
+    "url": "https://github.com/lebond2021/kanjia/releases/tag/v0.36.18",
+    "title": "v0.36.18 - 直播必须真的有画面在动",
+    "draft": false,
+    "prerelease": false,
+    "published_at": "2026-12-11T16:00:44Z"
+  },
+  "build": {
+    "time_local": "2026-12-11T23:57+08:00",
+    "platform": "linux/amd64",
+    "toolchain": "go1.26.12",
+    "cgo": true,
+    "flags": "-trimpath -ldflags \"-s -w -X kanjia/internal/version.Version=v0.36.18 -X kanjia/internal/version.Commit=6b7d33f\"",
+    "builder_image": "golang:1.26-bookworm"
+  },
+  "assets": [
+    {
+      "name": "kanjiad-linux-amd64",
+      "bytes": 20929936,
+      "sha256": "7ab19ec95129555b590dcdd27a80b8c86006d8da19ba5ac41e14efabb51d16b6",
+      "github_digest": "sha256:7ab19ec95129555b590dcdd27a80b8c86006d8da19ba5ac41e14efabb51d16b6",
+      "platform": "linux/amd64"
+    },
+    {
+      "name": "kanjiad-linux-amd64.sha256",
+      "bytes": 86,
+      "sha256": "eb2ece204b8aac4486d82f1b338c7847adb34984f067ddc4a6052fc8a541ff1c",
+      "github_digest": "sha256:eb2ece204b8aac4486d82f1b338c7847adb34984f067ddc4a6052fc8a541ff1c"
+    }
+  ],
+  "image": {
+    "tag": "kanjia:v0.36.18",
+    "build_args": { "VERSION": "v0.36.18", "COMMIT": "6b7d33f" },
+    "dockerfile": "docker/Dockerfile",
+    "in_image_binary": {
+      "path": "/opt/kanjia/kanjiad",
+      "sha256": "e8e2ecf89da166bfbb1f446cbc47a367e169d70e90182115b9bdf8be460c1c04",
+      "note": "built inside the image from a context without .git, so it carries no vcs stamp; differs from the standalone binary by that metadata block only"
+    },
+    "tarball": {
+      "bytes": 214125396,
+      "sha256": "45effa763342bbbfab7fd2d4ecf1c53b3249cdfb87969baabef873b6351948dc"
+    }
+  },
+  "ci": {
+    "status": "BLOCKED",
+    "reason": "GitHub Actions disabled for this account at the platform level",
+    "evidence": "gh workflow run ci --ref main -> HTTP 422: Actions has been disabled for this user. (permissions enabled, 3 active workflows, 0 runs)",
+    "run_url": null
+  },
+  "gates": {
+    "build": "OK (docker golang:1.26-bookworm, same flags as the release)",
+    "js_syntax": "20 files, 0 problems",
+    "encoding": "811 files, 0 problems",
+    "secrets": "clean on the staged commit",
+    "note": "front-end only change: no Go package touched, so the Go test suite result from the v0.36.17 commit stands; no new Go test was required"
+  },
+  "deploy": {
+    "pre_guard": "13 PASS / 0 FAIL, backup kanjia-20261212-000143.db (prefix 44fcd6d7e37c0fd9)",
+    "switched_at_local": "2026-12-12T00:02:43+08:00",
+    "post_guard": "20 PASS / 0 FAIL",
+    "post_deploy_verification": "mobile live grid re-captured: every 直播 tile reports a decoded size (864x480 / 640x360) and megabytes; no tile shows 直播 above 0x0"
+  },
+  "compatibility": {
+    "database": "no change",
+    "api": "no change",
+    "rollback": "previous image kanjia:v0.36.17 remains on the host and in production"
+  }
+}

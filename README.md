@@ -2,7 +2,7 @@
 
 自托管的家庭 NVR：一个进程、一个二进制，接管米家与标准 RTSP 摄像头，负责连续录像、事件检测与回放。
 
-当前版本：**v0.36.15** · [发布记录](https://github.com/lebond2021/kanjia/releases)
+当前版本：**v0.36.18** · [发布记录](https://github.com/lebond2021/kanjia/releases)
 
 - **自托管**：配置、数据库、录像、模型都在自己的机器上，不经过第三方云。
 - **摄像头**：米家（MIoT / MISS / CS2）与标准 RTSP 摄像头共用一套镜头模型。
@@ -83,7 +83,7 @@
 ```yaml
 services:
   kanjia:
-    image: kanjia:v0.36.15
+    image: kanjia:v0.36.18
     ports: ["8600:8600"]
     volumes: ["/path/to/kanjia:/data"]
     restart: unless-stopped
@@ -117,6 +117,7 @@ services:
 ## 已知限制
 
 - RTSP 音频需要摄像头自带音轨；没有音轨的摄像头不会声明音轨。
+- RTSP 音画同步还没通过验收：现有合成源经 RTSP 一跳后每条连接带 41–578 ms 不等的接入偏移，不能作为基准，≤200 ms 判据仍是 NOT_RUN；生产是米家路线，不受这条影响。
 - 共享转码默认关闭，开启前需要自测。
 - 告警是窗口不是门限：录像停写 45 秒门限 + 30 秒巡检，实测 45–75 秒才报。
 - RTSP 声音的完整性取决于摄像头本身：合成推流器每分钟约 7.6 秒没有音频包，这类空洞会原样进录像。
