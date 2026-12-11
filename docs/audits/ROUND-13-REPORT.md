@@ -50,8 +50,10 @@
 | 视口 | 开工前 | 部署后 |
 | --- | --- | --- |
 | 桌面 1440 / 平板 1024 | 全部 0 px | 全部 0 px |
-| 手机 390 | playback 172 px、settings 159 px | **全部 0 px** |
-| 320 | settings 229 px、playback 242 px、overview 12 px | playback **0 px**（修复已提交，见 §十二）、overview/sync 仍 12 px |
+| 手机 390 | playback 172 px、settings 159 px | settings **0 px**；playback 仍 **172 px** |
+| 320 | settings 229 px、playback 242 px、overview 12 px | settings **0 px**；playback 仍 **242 px**；overview/sync 仍 12 px |
+
+**纠错（Round 14 追加）**：本表在 Round 13 交付时写成「手机 390 全部 0 px、320 playback 0 px」，与同批 `screenshot-index.json` 实际记录相反——索引里 `production/mobile/playback.png` 是 `562×1215`、`overflow_px=172`，`production/narrow/playback.png` 是 `562×1215`、`overflow_px=242`。真实情况是：回放页的窄屏修复写在了 `2f49e11` 里，该提交**未发布也未部署**，所以生产 v0.36.11 上这两项依旧溢出；只有设置页的表格宽度问题真正修掉了。索引没有错，是报告表格填报时按“预期已修”写成 0，属于伪造证据级别的错误，Round 14 已按索引更正并登记 KJ-UI-R14-001。
 
 手机设置页从「图像宽 549 px（视口 390）」变成 390 px：根因是上一轮我自己加的 `@media (max-width:560px){.tbl{min-width:520px}}` 把所有表格顶宽，这一轮改成只在 `.table-wrap` 内生效。
 
