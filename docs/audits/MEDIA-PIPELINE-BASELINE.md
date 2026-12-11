@@ -1,8 +1,8 @@
-# 媒体管线技术基线（Round 04 起，滚动修订至 v0.36.8）
+# 媒体管线技术基线（Round 04 起，滚动修订至 v0.36.9）
 
 本文是跑通之后的“现状说明书”：一条 RTSP/米家视频从摄像头上行到落成可播放文件，中间经过哪些组件、每个组件归谁所有、出问题时哪一层能被观测到。它不提出改造方案，只记录**读源码 + 本地媒体实验室实测**得到的事实，供后续录像可靠性阶段作为对照基线。
 
-- 修订：Round 04 建立（对应 v0.36.0-rc1），Round 06/07/08/09/10 各追加一次；**每段都标了它属于哪个版本**，不要把 Round 04 的旧事实当成今天的实现。当前代码基线 v0.36.8（commit `cdb9b52`，2026-12-11）。
+- 修订：Round 04 建立（对应 v0.36.0-rc1），Round 06/07/08/09/10/11 各追加一次；**每段都标了它属于哪个版本**，不要把 Round 04 的旧事实当成今天的实现。当前代码基线 v0.36.9（commit `ba9c374`，2026-12-11）。
 - 证据来源：源码（本文件引用到 `path:line`）、`docs/audits/round-04/media-callchain.md`（逐模块调用链，606 行）、`runs/r04/*.csv`（实验室基准）、`runs/r04/decode-ab-*.json`（编解码 A/B）、`runs/r09/*.json`（观看者成本与起播样本）、`runs/r10/*`（起播 A/B、AI 冻结、告警延迟、可播放性抽样）。
 - 实验室拓扑：`ffmpeg lavfi → MediaMTX 1.11.3 → Kanjia`，1/4/8 路，H.264 与 HEVC 交替，容器内网 `kj-lab`，不接触任何真实摄像头。
 
@@ -70,7 +70,10 @@ Round 04 之前，这就是运维看到的全部：一个“在线”的摄像�
 - **那 4 条错误的真正来源（v0.36.8 实测，取代上一段的"解析 SPS POC"修法）**：①`-fflags nobuffer` 关掉探测缓冲，从文件读 20 帧实测 **0 字节**输出，且该 flag 单独就产生 4 条；②丢弃接入点之前的前导帧（RASL 过滤器）同样断掉一条 4 帧的引用链，错误数不变还多丢能用的画面。现在的实现：ffmpeg 不带 `nobuffer`，不过滤任何前导帧，只在 `keepFrame` 里丢空帧，起播点打 `live: session starts at a keyframe`（`bytes/nals/open_gop/pre_join_frames`）。首字节 2.5–3.3 秒 → 1.7–2.0 秒。诚实边界：H.264 与 IDR 起播 0 条，**无 IDR 的开 GOP 流每个会话仍 4 条**（画面可用）。
 - **共享编码（v0.36.8，默认关闭）**：`internal/livetx` 一个编码器带多个观看者。共享键 = 镜头 + 源编码 + 目标高度 + 码率 + 帧率 + 低带宽档 + 音频参数，任一不同不共享；迟到者拿初始化段（ftyp+moov）+ 最近一个完整分片（moof+mdat），不必等下一个关键帧；每个观看者有界队列（默认 64），满了丢到最新分片，**不阻塞生产者**；最后一个观看者离开 5 秒后回收编码器；生产者异常退出让所有客户端拿到 `ErrProducerClosed`。开关 `stream.shared_transcode` / `KANJIA_LIVE_SHARED_TRANSCODE`，生产未启用。配对实测：2 观看者 −31%、3 观看者 −52%；单观看者那一跑是冷启动，未做冷热分离，不下结论。
 - **MISS 的"稳定"判据（v0.36.8）**：30 个视频帧且存活 ≥2 秒，音频帧不算；`incident_attempt` 与退避阶段分开计数，复位不清事故累计；`miss: connected` 记 `dial_ms`，断开记 `attempt/lived_ms/frames/retry_in/incident_attempt/video_frames/audio_frames`。
-- **录像时间戳不严格单调（v0.36.8 生产抽样，KJ-R10-003）**：6 段抽样里 4 段出现 `Application provided invalid, non monotonically increasing dts`，30 帧解码 rc=0。最可疑是上游 `-use_wallclock_as_timestamps 1` 与录制器重打时间戳叠加，未确认。
+- **"等下一个关键帧"还需要一个写侧下界（v0.36.9）**：`ViewerKeyframeWait` 只作用于 hub 队列，而 `live.go` 自己的 `videoSink`（深度 24，低带宽 90）会把背压吃掉并跳到下一个关键帧，hub 因此看不到丢弃、`behindSince` 永不置位——上一条的 15 秒界对 ffmpeg 消费者从未生效。新增 `liveStallBound = 15s`：超过 15 秒没有成功写入就以 `reason=starved` 结束，关键帧写入带 `context.WithTimeout`，两条分支都先 `cancel()`（否则延迟的 `cmd.Wait()` 会等一个不读数据的 ffmpeg，响应继续挂着）。实测：冻结观看者进程后 **16.13 秒**响应结束，修复前 40 秒仍在。共享路径的 `io.Copy` 同样无界，改为 `copyBoundedWithin`（32 KB 分块 + 15 秒界，`errWriteStalled`），另加 `deadlineWriter` 每次写设截止。
+- **共享编码器会说实话（v0.36.9）**：`livetx.Spawn` 返回 `(io.ReadCloser, bool, error)`，第二个值是"这个编码器真的带音频"，`Client.Audio(ctx)` 在首字节之前把答案交给 `liveShared`，因此 `X-Live-Audio` 不再靠猜。有音频时 `-map 0:v:0 -map 1:a:0 -c:a aac -b:a 64k -ar 48000 -ac 1`，音频从 `pipe:3`（ogg）喂入；无音频 `-an` 并如实告知。冷/热分离后：3 观看者共享一个编码器 −64.1%（59.26% vs 164.98%），2 观看者 +5.7%，单观看者 **+21.1%**，故开关默认仍关闭。
+- **DTS 警告是探针造成的（v0.36.9，取代上一条 KJ-R10-003 的猜测）**：12 段生产录像 `dts_dup/dts_back/pts_lt_dts` 全为 0、60 帧精确解码，`r_frame_rate=20/1` 而实际按到达时间戳约 14.88 fps。`-f null` 按 `r_frame_rate` 选输出时间基，把 14.88 fps 塞进 20 fps 重缩放，DTS 相撞；同一文件 `-c copy -video_track_timescale 90000` 导出 **0 警告**。检测方法从此固定为 `-c copy` 或 `framemd5`，不要再用 `-f null` 判断录像质量。
+- **数 ffmpeg 不要用 `docker top`，也不要用会匹配到自己的探针（v0.36.9 纠正）**：镜像内没有 `ps`，只能读 `/proc/<pid>/cmdline`；但扫描脚本自己的命令行里就含 `ffmpeg` 字样，会被算成一个进程——Round 10 的"10 个 ffmpeg、7 个 x264"就是这么来的。正确做法：只统计第一 argv 恰为 `ffmpeg` 的进程，并排除扫描器自身；无观看者时基线是 3 个动作解码器。
 
 
 ## 5. FFmpeg 进程清单

@@ -117,5 +117,9 @@ Kanjia 是一个自托管的 NVR：Go + SQLite + FFmpeg + ONNX，前端是无构
 - **不要用 `docker top` 数进程，用 `/proc`。** 镜像里没有 `ps` 时，逐个读 `/proc/[0-9]*/cmdline` 最可靠。Round 10 用它数出「10 个 ffmpeg、其中 7 个 libx264」，`docker top` 只会给出截断的命令行。
 - **ffmpeg 的 `-fflags nobuffer` 对起播有害，别加。** 实测：从文件读 20 帧得到 0 字节输出，且该 flag 单独就产生 4 条 `Could not find ref with POC`；去掉它首字节快 700–800 ms（KJ-R10-002）。
 - **HEVC 开 GOP 流的「4 条 POC 错误」不是 RASL 的错。** 连续解码 0 条，从 CRA 起播 0 条；只要把接入点之前的前导帧（或 RASL）丢掉，就会断掉一条 4 帧的引用链、稳定出现 4 条。过滤前导帧的代码已删除，`IsRASL` 注释写明「不要用它过滤实时流」。
+- **别用自己的探针数 ffmpeg。** 镜像里没有 `ps`，读 `/proc/<pid>/cmdline` 是对的；但扫描脚本自己的命令行里就含 `ffmpeg` 字样，会被算成一个进程——Round 10 的"10 个 ffmpeg、7 个 libx264"就是这么虚高的。只认第一 argv 恰为 `ffmpeg` 的进程，并排除 `$$`。
+- **判断录像时间戳用 `-c copy`，不要用 `-f null`。** `-f null` 按 `r_frame_rate`（20/1）选输出时间基，而帧按到达时间戳约 14.88 fps 到达，重缩放会把 DTS 挤在一起并打出 `non monotonically increasing dts`；同一文件 `-c copy -video_track_timescale 90000 -f mp4` 是 0 警告。KJ-R10-003 就是这么被误报的。
+- **模拟"慢观看者"不能用冻结共享编码器。** 一个生产者服务所有观看者，冻结它等于全体卡住。普通路径可以 `kill -STOP` 观看者自己的 ffmpeg；共享路径只能杀死生产者，或者用单元测试里的 `stuckWriter`。socket 级慢消费在回环环境里会被内核缓冲吃下 9–12 MB，根本测不出来。
+- **返回前记得 `cancel()`。** `live.go` 里冻结 ffmpeg 后即使打了 15 秒告警，延迟的 `cmd.Wait()` 仍会等它读完，响应继续挂着（实测 40 秒才关）。
 - **共享编码默认关闭。** `internal/livetx` 只在 `stream.shared_transcode: true`（或 `KANJIA_LIVE_SHARED_TRANSCODE=1`）时生效，生产未启用；要开先拿冷/热分离的配对数据。
 - **告警延迟不是门限值。** 45 秒门限 + 60 秒评估周期 = 45–105 秒窗口，实测摄像头侧 80.2 秒；文档只能写窗口，不能写「45 秒就报警」。

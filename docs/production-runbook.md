@@ -3,11 +3,15 @@
 适用对象：用 Docker 部署 Kanjia 的主机（`network_mode: host`，数据在宿主机绝对路径上）。
 本文不写主机地址、账号与口令；这些只在受控的凭据文件或环境变量里。
 
+
+> 2026-12-11 实测：`docker inspect kanjia` 的 `com.docker.compose.project.working_dir` 是 `/vol5/1000/kanjia/docker`——`.env` 与 `docker-compose.yml` 在 `docker/` 子目录里，不在 `/vol5/1000/kanjia/` 根下。升级脚本要在该目录里执行 `sed`/`cp`，否则会 `cp: cannot stat '.env'`。
+
 ## 一、部署形态
 
 ```
 /etc → 不涉及
-/vol5/1000/kanjia/
+/vol5/1000/kanjia/            # 数据与备份
+    docker/                   # compose 项目目录（.env 与 docker-compose.yml 在这里）
 ├── config.yaml                 # data_dir、录像目录、摄像头无关的全局配置
 ├── data/
 │   ├── kanjia.db (+ -wal/-shm) # SQLite，WAL 模式
