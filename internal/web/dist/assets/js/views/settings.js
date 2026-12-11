@@ -31,28 +31,30 @@ const COCO_EN = {
 };
 
 export async function render(root) {
+  // 十三个分区按五组排列：分组只改善查找，不增加一层点击——左侧仍然是
+  // 直接跳转的锚点列表（KJ-UI-R13-010 / 设置分组）。
   const NAV = [
-    { sec: "rec", label: "录像与存储", ic: "disk" },
-    { sec: "motion", label: "运动检测", ic: "events" },
+    { sec: "rec", label: "录像与存储", ic: "disk", g: "录像与存储" },
     { sec: "plan", label: "计划与保留", ic: "clock" },
+    { sec: "motion", label: "运动检测", ic: "events", g: "智能检测" },
     { sec: "ai", label: "AI 检测", ic: "search" },
     { sec: "face", label: "人脸识别", ic: "user" },
-    { sec: "stream", label: "播放与码流", ic: "play" },
+    { sec: "stream", label: "播放与码流", ic: "play", g: "媒体与集成" },
     { sec: "rtsp", label: "RTSP 取流", ic: "export" },
     { sec: "hook", label: "通知与 MQTT", ic: "alert" },
     { sec: "share", label: "共享与接入", ic: "live" },
-    { sec: "maint", label: "备份与诊断", ic: "disk" },
-    { sec: "xiaomi", label: "小米账号", ic: "user" },
+    { sec: "xiaomi", label: "小米账号", ic: "user", g: "设备与账户" },
     { sec: "acct", label: "账号与安全", ic: "user" },
+    { sec: "maint", label: "备份与诊断", ic: "disk", g: "系统维护" },
     { sec: "about", label: "关于", ic: "check" },
   ];
   root.innerHTML = `
     <div class="page-head">
-      <div><h2>设置</h2><p class="sub">改动即时保存到配置文件；越界的值会被拒绝并指出字段，不会静默归零。</p></div>
+      <div><h2>设置</h2><p class="sub">每个分区改完都要点该分区右下角的保存按钮才会生效；保存前会校验，越界的值会指出具体字段，不会静默归零。</p></div>
     </div>
     <div class="set">
       <nav class="set-nav" id="setNav" aria-label="设置分区">
-        ${NAV.map((n, i) => `<a data-sec="${n.sec}" class="${i === 0 ? "on" : ""}">${icon(n.ic)}<span>${n.label}</span></a>`).join("")}
+        ${NAV.map((n, i) => `${n.g ? `<div class="set-group">${esc(n.g)}</div>` : ""}<a data-sec="${n.sec}" class="${i === 0 ? "on" : ""}">${icon(n.ic)}<span>${n.label}</span></a>`).join("")}
       </nav>
       <div class="set-body" id="setBody"><div class="spin-row">加载中…</div></div>
     </div>`;
@@ -1781,11 +1783,17 @@ export async function render(root) {
     let info = {};
     try { info = await api("/api/system/info"); } catch {}
     const c = info.counts || {};
+    // /api/system/info 的 version 是对象（version/commit/go/os/arch），不是字符串；
+    // 直接插值会渲染成 [object Object]（Round 13 生产截图 KJ-UI-R13-004）。
+    const vi = info.version && typeof info.version === "object" ? info.version : { version: info.version || "" };
+    const verText = [vi.version, vi.commit && vi.commit !== "dev" ? `(${vi.commit})` : ""].filter(Boolean).join(" ");
+    const upSec = info.uptime_sec || 0;
+    const upText = upSec >= 3600 ? `${Math.floor(upSec / 3600)} 小时 ${Math.floor((upSec % 3600) / 60)} 分` : `${Math.floor(upSec / 60)} 分钟`;
     body.innerHTML = `<div class="card">
       <h3>关于</h3>
       <div class="kv">
-        <dt>版本</dt><dd class="mono">${esc(info.version || "")}</dd>
-        <dt>运行时长</dt><dd>${Math.floor((info.uptime_sec || 0) / 3600)} 小时</dd>
+        <dt>版本</dt><dd class="mono">${esc(verText)}</dd>
+        <dt>运行时长</dt><dd>${upText}</dd>
         <dt>数据目录</dt><dd class="mono-block">${esc(info.data_dir || "")}</dd>
         <dt>数据库</dt><dd class="mono-block">${esc(info.db_path || "")} · ${fmtB(info.db_bytes || 0)}</dd>
         <dt>统计</dt><dd>${c.cameras || 0} 相机 · ${c.lenses || 0} 镜头 · ${c.segments || 0} 段录像 · ${c.events || 0} 事件</dd>

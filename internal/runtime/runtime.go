@@ -265,6 +265,7 @@ func (r *Runtime) Start(ctx context.Context) error {
 		MaxSegmentBytes: int64(r.cfg.Storage.MaxSegmentMB) << 20,
 		Logger:          r.log,
 		Audio:           r.cfg.Storage.Audio,
+		AudioFor:        r.audioForLens,
 		// Refuse to create a segment on a different filesystem than the one the
 		// previous segments went to. Without this an unmounted volume silently
 		// redirects a day of video onto the host's system disk.
@@ -395,6 +396,27 @@ func (r *Runtime) stop() {
 }
 
 // Reload reconciles the running sessions with the database.
+// audioForLens decides whether a new segment of this lens should declare an
+// audio track. The switch is global but the capability is per camera: an RTSP
+// camera is pulled with -an (internal/source/rtspsource) and never delivers
+// audio, so declaring a track there wrote an empty Opus track into every
+// segment and players showed a silent stream that looked broken (KJ-R12-003).
+// An unknown lens keeps the global answer: guessing "no audio" would silently
+// drop the sound of a camera that works.
+func (r *Runtime) audioForLens(lens string) bool {
+	if !r.cfg.Storage.Audio {
+		return false
+	}
+	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Second)
+	defer cancel()
+	src, err := r.st.CameraSourceOfLens(ctx, lens)
+	if err != nil {
+		r.log.Warn("recorder: audio capability unknown, keeping the global switch", "lens", lens, "err", err)
+		return true
+	}
+	return src != store.CameraSourceRTSP
+}
+
 func (r *Runtime) Reload(ctx context.Context) error {
 	if r.hub == nil {
 		return nil

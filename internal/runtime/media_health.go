@@ -78,6 +78,10 @@ type LensHealth struct {
 	// field that says "recording right now" while the index still points at the
 	// previous, closed segment.
 	LastWriteMS int64  `json:"last_write_ms"`
+	// LastVideoMS is when a *picture* last reached the open segment. Audio keeps
+	// arriving after a camera loses its video, so LastWriteMS alone can call a
+	// blind camera "recording" - the UI must read this one (KJ-R12-003).
+	LastVideoMS int64  `json:"last_video_ms"`
 	WaitingKey  bool   `json:"waiting_keyframe"`
 	Mode        string `json:"mode"`
 	LastError   string `json:"last_error,omitempty"`
@@ -183,6 +187,7 @@ func (r *Runtime) MediaHealth(ctx context.Context) MediaHealthReport {
 					lh.Dropped = st.Dropped
 					lh.LastEndMS = st.LastEndMS
 					lh.LastWriteMS = st.LastWriteMS
+					lh.LastVideoMS = st.LastVideoMS
 					lh.WaitingKey = st.WaitingKey
 					lh.Mode = st.Mode
 					lh.LastError = st.LastError

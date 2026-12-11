@@ -133,7 +133,7 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;bor
 .stat .s{color:var(--faint);font-size:var(--fs-sm);margin-top:2px;
   font-variant-numeric:tabular-nums;min-height:1.4em}
 .grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--sp-4)}
-.grid-3{display:grid;grid-template-columns:repeat(auto-fit,minmax(260px,1fr));gap:var(--sp-4)}
+.grid-3{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:var(--sp-4)}
 .row{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
 .row.tight{gap:6px}
 .spacer{height:var(--sp-4)}
@@ -613,7 +613,10 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 .det-pick .select-sm{min-height:24px;padding:1px 20px 1px 6px;font-size:var(--fs-xs)}
 .lens-card{background:var(--surface-2);padding:var(--sp-3);display:flex;flex-direction:column;
   border-radius:var(--r-md);border:1px solid var(--line)}
-.lens-thumb{margin-top:var(--sp-2);border-radius:var(--r-sm);overflow:hidden;background:var(--black);aspect-ratio:16/9}
+/* A 16:9 still at full card width is 760px tall on a wide screen: one camera
+   pushed every control off-screen (Round 13 KJ-UI-R13-003). Cap the height and
+   crop instead of letting the picture own the page. */
+.lens-thumb{margin-top:var(--sp-2);border-radius:var(--r-sm);overflow:hidden;background:var(--black);aspect-ratio:16/9;max-height:200px}
 .lens-thumb img{width:100%;height:100%;object-fit:cover;display:block;cursor:zoom-in}
 .copy{background:none;border:0;color:var(--faint);cursor:pointer;padding:0 4px}
 .copy:hover{color:var(--info)}
@@ -644,6 +647,8 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   .pb-side #pbSummary{width:100%}
   .set{grid-template-columns:1fr}
   .set-nav{position:static;flex-direction:row;overflow-x:auto;gap:2px}
+  /* 横向滚动条里放不下分组标题，只留分区本身（KJ-UI-R13-010 的移动端形态） */
+  .set-group{display:none}
   /* a row of 100%-wide links pushes the whole strip past the viewport */
   .set-nav button,.set-nav a{white-space:nowrap;width:auto;flex:0 0 auto}
   .set-nav .on:before{left:8px;right:8px;top:auto;bottom:0;width:auto;height:2px}
@@ -654,6 +659,31 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   .form-grid .c3,.form-grid .c4,.form-grid .c5,.form-grid .c6{grid-column:span 12}
   .table-wrap.scroll{max-height:none}
 }
+/* 播放控制条：低频操作在窄屏收进"更多"，让时间轴留在首屏（KJ-UI-R13-005）。
+   桌面端 .pctl-more 用 display:contents 保持原来的单行排布。 */
+.pctl-more { display: contents; }
+.pctl-morebtn { display: none; }
+.exp-prog { display: flex; flex-direction: column; gap: 8px; }
+.exp-bar { height: 6px; border-radius: 999px; background: var(--surface-3); overflow: hidden; }
+.exp-bar > span { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s linear; }
+.exp-bar > span.indet { animation: expIndet 1.2s ease-in-out infinite; }
+@keyframes expIndet { 0% { opacity: .45 } 50% { opacity: 1 } 100% { opacity: .45 } }
+@media (max-width: 720px) {
+  .pctl { flex-wrap: wrap; }
+  .pctl-more { display: none; flex-basis: 100%; flex-wrap: wrap; gap: 6px; order: 9;
+    border-top: 1px solid var(--line); padding-top: 8px; margin-top: 2px; }
+  .pctl-more.open { display: flex; }
+  .pctl-morebtn { display: inline-flex; }
+}
+/* 设置左侧导航的分组标题：只做视觉分组，不加一层点击（KJ-UI-R13-010）。 */
+.set-group { margin: 14px 0 4px; padding: 0 10px; font-size: 11px; letter-spacing: .06em;
+  text-transform: none; color: var(--faint); }
+.set-group:first-child { margin-top: 2px; }
+@media (max-width: 900px) {
+  .set-group { margin: 10px 0 2px; }
+}
+/* 手机上没有空间时收起次要列，而不是把整页撑出横向滚动（KJ-UI-R13-001）。 */
+@media (max-width:560px){.col-wide{display:none}}
 @media (max-width:560px){
   .tabs a{padding:7px 9px;font-size:var(--fs-md)}
   .tabs a .ic{display:none}
@@ -676,9 +706,16 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   #ovRecent .ev-card:nth-child(n+5){display:none}
 }
 /* touch: hover-only affordances must stay reachable */
-/* A five-column table cannot shrink to 390px without breaking words in half;
-   let it scroll instead. */
-@media (max-width:560px){.tbl{min-width:520px}}
+/* A five-column table cannot shrink to 390px without breaking words in half.
+   Only tables that sit in a scroll container get the wide minimum: a page-level
+   min-width pushes the whole document sideways and hides the tab bar (measured
+   549px on a 390px phone in Round 13). Unwrapped tables wrap their words
+   instead, so the page itself never scrolls horizontally. */
+@media (max-width:560px){
+  .tbl{min-width:0}
+  .tbl th,.tbl td{overflow-wrap:anywhere}
+  .table-wrap .tbl,.tbl-wrap .tbl{min-width:520px;overflow-wrap:normal}
+}
 
 @media (hover:none){
   .tile .ctl{opacity:1;transform:none}
@@ -688,6 +725,14 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 }
 
 /* ============================== 14. phone shell ============================== */
+/* 更多 only exists on the phone bar; the desktop header shows every section. */
+.tabmore{display:none}
+.more-list{display:flex;flex-direction:column;gap:2px}
+.more-item{display:flex;flex-direction:column;gap:2px;padding:10px var(--sp-3);
+  border-radius:var(--r-sm);color:var(--text)}
+.more-item:hover{background:var(--surface-2);text-decoration:none}
+.more-item b{font-size:var(--fs-md)}
+.more-item span{color:var(--dim);font-size:var(--fs-sm)}
 /* Below 720px the top tab strip becomes a bottom bar: thumbs reach it, and the
    header keeps only the brand, the connection dot and logout. Everything else
    already collapses at 900/560, so this is purely about where the tabs live. */
@@ -700,18 +745,31 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
     background:var(--surface-1);backdrop-filter:none;-webkit-backdrop-filter:none}
   .brand{flex:1}
   .tabs{position:fixed;left:0;right:0;bottom:0;z-index:40;display:grid;
-    grid-template-columns:repeat(8,minmax(0,1fr));gap:0;overflow:visible;
+    grid-template-columns:repeat(5,minmax(0,1fr));gap:0;overflow:visible;
     padding:4px 2px calc(4px + env(safe-area-inset-bottom));
     background:var(--topbar-bg);backdrop-filter:blur(12px);border-top:1px solid var(--line);
     -webkit-mask-image:none;mask-image:none}
+  /* Eight entries at 390px were unreadable and the last one wrapped. Five stay
+     on the bar; the rest live behind 更多 (same routes, same deep links). */
+  .tabs a.secondary{display:none}
+  .tabmore{display:flex;flex-direction:column;align-items:center;justify-content:center;
+    gap:2px;padding:6px 0;min-height:46px;background:none;border:0;color:var(--dim);
+    font:inherit;font-size:11px;line-height:1.1;cursor:pointer}
+  .tabmore .ic{width:20px;height:20px;fill:currentColor;opacity:.8}
+  .tabmore[aria-expanded="true"]{color:var(--text)}
+  .tabmore[aria-expanded="true"] .ic{color:var(--ok);opacity:1}
   .tabs a{flex-direction:column;justify-content:center;gap:2px;padding:6px 0;
     border-radius:var(--r-sm);font-size:11px;line-height:1.1;min-height:46px}
   .tabs a .ic{display:block;width:20px;height:20px;opacity:.8}
   .tabs a.on{background:transparent;box-shadow:none;color:var(--text)}
   .tabs a.on .ic{color:var(--ok)}
   .tabs a span{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
-  .view{padding-bottom:calc(84px + env(safe-area-inset-bottom))}
-  .toasts{bottom:calc(76px + env(safe-area-inset-bottom))}
+  .view{padding-bottom:calc(112px + env(safe-area-inset-bottom))}
+  /* The background-playback pill sat on top of the tab bar and swallowed taps on
+     the primary navigation. Keep it above the bar, inside the safe area. */
+  .stream-pill{left:var(--sp-3);right:var(--sp-3);bottom:calc(64px + env(safe-area-inset-bottom));
+    max-width:none;justify-content:space-between}
+  .toasts{bottom:calc(104px + env(safe-area-inset-bottom))}
   #toasts{left:var(--sp-3);right:var(--sp-3)}
   .modal-card{max-height:calc(100dvh - 32px)}
   /* dialogs and the event detail panel are full-bleed on a phone */
@@ -740,7 +798,7 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 /* --- live streams that outlive the view ---------------------------------- */
 .stream-pill {
   position: fixed;
-  left: 16px;
+  right: 16px;
   bottom: 16px;
   z-index: 60;
   display: flex;

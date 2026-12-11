@@ -188,6 +188,32 @@ func scanLens(sc interface{ Scan(...any) error }) (Lens, error) {
 	return l, err
 }
 
+// CameraSourceOfLens returns the source of the camera a lens belongs to.
+//
+// The recorder asks this when it opens a segment: an RTSP camera is pulled with
+// -an and never delivers audio, so declaring an Opus track for it would write a
+// segment whose audio track has zero packets. Players then show a silent audio
+// stream and the UI looks broken (KJ-R12-003).
+func (s *Store) CameraSourceOfLens(ctx context.Context, lensID string) (string, error) {
+	rows, err := s.query(ctx,
+		`SELECT c.source FROM lenses l JOIN cameras c ON c.id = l.camera_id WHERE l.id = ?`, lensID)
+	if err != nil {
+		return "", fmt.Errorf("store: camera source of lens %s: %w", lensID, err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return "", fmt.Errorf("store: camera source of lens %s: %w", lensID, err)
+		}
+		return "", fmt.Errorf("store: camera source of lens %s: %w", lensID, sql.ErrNoRows)
+	}
+	var src string
+	if err := rows.Scan(&src); err != nil {
+		return "", fmt.Errorf("store: camera source of lens %s: %w", lensID, err)
+	}
+	return src, rows.Err()
+}
+
 // ListLenses returns the lenses of one camera (or all when cameraID is empty).
 func (s *Store) ListLenses(ctx context.Context, cameraID string) ([]Lens, error) {
 	q := `SELECT ` + lensCols + ` FROM lenses`

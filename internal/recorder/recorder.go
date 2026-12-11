@@ -115,6 +115,13 @@ type Options struct {
 	// valid, and deciding at open time keeps the header simple.
 	Audio bool
 
+	// AudioFor decides per lens whether a segment declares an audio track. It
+	// exists because Audio is a global switch while the capability is per
+	// camera: an RTSP camera is pulled with -an and never sends audio, so a
+	// global "on" wrote an Opus track with zero packets into every one of its
+	// segments (KJ-R12-003). Nil means "use Audio for every lens".
+	AudioFor func(lens string) bool
+
 	// MaxSegmentBytes is a hard ceiling on one file. Target is only checked at
 	// a keyframe, so a camera that stops emitting IDRs never rotates and one
 	// file grows until the disk is full; when the bytes pass this ceiling the
@@ -460,11 +467,19 @@ func (r *Recorder) Write(f media.Frame) error {
 	return nil
 }
 
+// audioWanted reports whether the next segment should declare an audio track.
+func (r *Recorder) audioWanted() bool {
+	if r.opt.AudioFor != nil {
+		return r.opt.AudioFor(r.lens)
+	}
+	return r.opt.Audio
+}
+
 // writeAudio appends one audio packet to the open segment. Audio never opens,
 // rotates or closes a segment: the video track decides where a file starts and
 // ends, and a packet that arrives between two segments is simply dropped.
 func (r *Recorder) writeAudio(f media.Frame) error {
-	if !r.opt.Audio || r.seg == nil {
+	if r.seg == nil || !r.seg.audioOn {
 		r.audioDropped++
 		return nil
 	}
@@ -634,7 +649,7 @@ func (r *Recorder) open(f media.Frame) error {
 	}
 
 	init := buildInit(f.Codec, width, height, conf, audioSpec{
-		On:       r.opt.Audio,
+		On:       r.audioWanted(),
 		Codec:    media.AudioOpus,
 		Rate:     defaultAudioRate,
 		Channels: 1,
@@ -655,7 +670,7 @@ func (r *Recorder) open(f media.Frame) error {
 		startMS:   f.PTS / 1000,
 		lastPTS:   f.PTS,
 		offset:    int64(len(init)),
-		audioOn:   r.opt.Audio,
+		audioOn:   r.audioWanted(),
 		audioRate: defaultAudioRate,
 	}
 	return nil

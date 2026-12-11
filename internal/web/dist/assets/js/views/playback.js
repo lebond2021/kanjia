@@ -1,9 +1,9 @@
 // views/playback.js — day timeline + seamless segment playback.
 
-import { api, mediaURL, download } from "../api.js";
+import { api, mediaURL, download, downloadStream } from "../api.js";
 import { S, lensList } from "../store.js";
 import { esc, fmtB, fmtDur, fmtHM, fmtHMS, labelOf, colorOf, dayStart, dayKey, pad, TYPE_LABEL } from "../util.js";
-import { confirmDialog, toast, empty, icon } from "../ui.js";
+import { confirmDialog, modal, toast, empty, icon } from "../ui.js";
 import { DualVideo, snapshot, supportsHEVC } from "../player.js";
 import { Timeline } from "../timeline.js";
 import { navigate } from "../router.js";
@@ -104,23 +104,24 @@ export async function render(root, query = {}) {
             <button class="btn sm" id="pbMute" title="声音（M）">${icon("volume")}静音</button>
             <button class="btn sm icon" id="pbBack" title="后退 10 秒" aria-label="后退 10 秒">${icon("stepback")}</button>
             <button class="btn sm icon" id="pbFwd" title="前进 10 秒" aria-label="前进 10 秒">${icon("stepfwd")}</button>
-            <button class="btn sm" id="pbFrameBack" title="上一帧（,）">‹帧</button>
-            <button class="btn sm" id="pbFrameFwd" title="下一帧（.）">帧›</button>
-            <span class="divider"></span>
-            <button class="btn sm" id="pbPrevSeg" title="上一段">${icon("prev")}上一段</button>
-            <button class="btn sm" id="pbNextSeg" title="下一段">下一段${icon("next")}</button>
             <span class="time" id="pbClock">--:--:--</span>
-            <span class="divider"></span>
             <select id="pbSpeed" title="播放速度">
               ${SPEEDS.map((s) => `<option value="${s}" ${s === 1 ? "selected" : ""}>${s}×</option>`).join("")}
             </select>
-            <select id="pbQual" title="回放画质">
-              ${QUALITIES.map((q) => `<option value="${q.h}" ${q.h === playHeight ? "selected" : ""}>${q.label}</option>`).join("")}
-            </select>
-            <button class="btn sm" id="pbLoop" title="循环当前段">${icon("refresh")}循环</button>
             <span class="grow"></span>
-            <button class="btn sm subtle" id="pbSnap" title="抓拍当前帧">${icon("snap")}抓拍</button>
-            <button class="btn sm subtle" id="pbSave" title="下载当前段">${icon("download")}下载</button>
+            <button class="btn sm subtle pctl-morebtn" id="pbMore" aria-expanded="false" aria-controls="pbMorePanel" title="更多播放操作">更多</button>
+            <span class="pctl-more" id="pbMorePanel">
+              <button class="btn sm" id="pbFrameBack" title="上一帧（,）">‹帧</button>
+              <button class="btn sm" id="pbFrameFwd" title="下一帧（.）">帧›</button>
+              <button class="btn sm" id="pbPrevSeg" title="上一段">${icon("prev")}上一段</button>
+              <button class="btn sm" id="pbNextSeg" title="下一段">下一段${icon("next")}</button>
+              <select id="pbQual" title="回放画质">
+                ${QUALITIES.map((q) => `<option value="${q.h}" ${q.h === playHeight ? "selected" : ""}>${q.label}</option>`).join("")}
+              </select>
+              <button class="btn sm" id="pbLoop" title="循环当前段">${icon("refresh")}循环</button>
+              <button class="btn sm subtle" id="pbSnap" title="抓拍当前帧">${icon("snap")}抓拍</button>
+              <button class="btn sm subtle" id="pbSave" title="下载当前段">${icon("download")}下载</button>
+            </span>
             <button class="btn sm subtle" id="pbExport" title="导出时间轴选区（未选则导出当天）">${icon("export")}导出</button>
             <button class="btn sm icon" id="pbFs" title="全屏" aria-label="全屏">${icon("expand")}</button>
           </div>
@@ -822,10 +823,57 @@ export async function render(root, query = {}) {
     const ok = await confirmDialog({ title: "导出录像", text, okText: "开始导出" });
     if (!ok) return;
     const stem = `kanjia-${lens.replace(/[^A-Za-z0-9]+/g, "-")}-${fmtHMS(from).replace(/:/g, "")}-${fmtHMS(to).replace(/:/g, "")}.mp4`;
+    const url = `/api/export?lens=${encodeURIComponent(lens)}&from=${from}&to=${to}`;
+    // 导出是流式响应，服务端不发 Content-Length（长度取决于有多少段真有画面），
+    // 所以这里只报"已接收多少"，不编造百分比。取消即 abort fetch，服务端写入失败
+    // 后会自己结束这次导出。
+    const ctl = new AbortController();
+    const m = modal({
+      title: "导出录像",
+      html: `<div class="exp-prog">
+        <div class="dim" id="expPhase">正在读取录像…</div>
+        <div class="exp-bar"><span id="expBar"></span></div>
+        <div class="mono fs-12" id="expBytes">已接收 0 B</div>
+        <div class="dim fs-12" style="margin-top:8px">共 ${plan.segments} 段 · 约 ${fmtB(plan.bytes)}${gaps ? ` · ${gaps} 处空隙` : ""}。文件会保存在浏览器默认下载目录。</div>
+      </div>`,
+      footer: `<button class="btn sm subtle" id="expCancel">取消导出</button>`,
+    });
+    let cancelled = false;
+    const stop = (why) => {
+      if (cancelled) return;
+      cancelled = true;
+      ctl.abort();
+      m.close();
+      if (why) toast(why, "warn");
+    };
+    m.foot.querySelector("#expCancel").onclick = () => stop("已取消导出");
     try {
-      await download(`/api/export?lens=${encodeURIComponent(lens)}&from=${from}&to=${to}`, stem);
-      toast("导出完成", "ok");
-    } catch (e) { toast(e.message, "err"); }
+      const got = await downloadStream(url, stem, {
+        signal: ctl.signal,
+        onProgress: (n, total) => {
+          const bar = m.body.querySelector("#expBar");
+          const lab = m.body.querySelector("#expBytes");
+          if (lab) lab.textContent = total ? `已接收 ${fmtB(n)} / ${fmtB(total)}` : `已接收 ${fmtB(n)}`;
+          if (bar && total) bar.style.width = `${Math.min(100, (n / total) * 100)}%`;
+          else if (bar) bar.style.width = "100%", bar.classList.add("indet");
+        },
+      });
+      if (cancelled) return;
+      m.body.querySelector("#expPhase").textContent = "已保存到下载目录";
+      m.foot.querySelector("#expCancel").textContent = "关闭";
+      m.foot.querySelector("#expCancel").onclick = () => m.close();
+      toast(`导出完成 ${fmtB(got)}`, "ok");
+    } catch (e) {
+      if (cancelled || e.name === "AbortError") return;
+      m.close();
+      toast(e.message || "导出失败", "err");
+    }
+  };
+  // 低频控制收进"更多"：手机上原来的控制条会折成四行，把时间轴挤到屏幕外，
+  // 而时间轴才是找录像时最常用的东西。桌面端这些按钮仍然全部可见。
+  $("pbMore").onclick = () => {
+    const open = $("pbMorePanel").classList.toggle("open");
+    $("pbMore").setAttribute("aria-expanded", open ? "true" : "false");
   };
   $("pbFs").onclick = () => {
     const stage = $("pbStage");

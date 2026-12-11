@@ -121,3 +121,39 @@ func TestAudioDroppedWhenDisabled(t *testing.T) {
 		t.Fatalf("audioDropped: got %d, want 1", r.audioDropped)
 	}
 }
+
+// AudioFor overrides the global switch per lens: an RTSP camera is pulled with
+// -an, so a segment of that lens must not declare an Opus track with zero
+// packets (KJ-R12-003).
+func TestAudioForSkipsTheTrackForALensWithoutSound(t *testing.T) {
+	opt := Options{
+		Root:  t.TempDir(),
+		Audio: true,
+		AudioFor: func(lens string) bool {
+			return lens != "rtsp#1"
+		},
+	}
+	opt.apply()
+
+	silent := NewRecorder(opt, "rtsp#1", "cam", "1")
+	silent.mode = ModeContinuous
+	if silent.audioWanted() {
+		t.Fatal("audioWanted: an RTSP lens asked for an audio track")
+	}
+
+	voiced := NewRecorder(opt, "mi#1", "cam", "1")
+	voiced.mode = ModeContinuous
+	if !voiced.audioWanted() {
+		t.Fatal("audioWanted: a camera with sound was denied its track")
+	}
+
+	// And a segment opened without a track refuses audio packets instead of
+	// writing them into a track the initialisation segment never declared.
+	silent.seg = &segment{audioOn: false}
+	if err := silent.Write(audioFrame(1_700_000_000_000_000, 40)); err != nil {
+		t.Fatalf("write audio: %v", err)
+	}
+	if silent.audioDropped != 1 {
+		t.Fatalf("audioDropped: got %d, want 1", silent.audioDropped)
+	}
+}

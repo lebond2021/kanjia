@@ -354,20 +354,8 @@ const track = m.body.querySelector("#ptzTrack");
         autoHeight = (entry.player && entry.player.height) || autoHeight;
         codecBadge.textContent = badgeText();
       }
-      if (state === "live") {
-        stateBadge.className = "badge ok dot";
-        stateBadge.textContent = "直播";
-        offline.classList.add("hide");
-        idle.classList.add("hide");
-      } else if (state === "reconnecting") {
-        stateBadge.className = "badge warn dot";
-        stateBadge.textContent = "重连中";
-        offline.classList.remove("hide");
-      } else {
-        stateBadge.className = "badge";
-        stateBadge.textContent = "连接中";
-        offline.classList.remove("hide");
-      }
+      // 状态文字交给 paintBadge：它看的是 <video> 的解码状态，而不是 HTTP 响应。
+      paintBadge({ stateBadge, offline }, { entry });
     };
     pool.attach(entry, stage, onState);
     entry.video.muted = muted;
@@ -386,9 +374,7 @@ const track = m.body.querySelector("#ptzTrack");
     }
 
     entry.video.addEventListener("playing", () => {
-      stateBadge.className = "badge ok dot";
-      stateBadge.textContent = "直播";
-      offline.classList.add("hide");
+      paintBadge({ stateBadge, offline }, { entry });
       idle.classList.add("hide");
     }, { once: true });
     node._lensIndex = i;
@@ -491,13 +477,43 @@ const track = m.body.querySelector("#ptzTrack");
   }
 
   // stats refresh
+  // 收到 HTTP 响应不等于看到画面。播放器一拿到响应就报 "live"，于是 0×0 的
+  // <video> 也能顶着绿色「直播」（Round 13 生产截图 KJ-UI-R13-006）。徽标一律
+  // 按解码状态判定，并区分「已收到数据但还没解码」。
+  function paintBadge(t, held) {
+    if (!t || !held) return;
+    const v = held.entry.video;
+    const player = held.entry.player;
+    const bytes = (player && player.bytes) || 0;
+    const state = player && player.state;
+    const w = (v && v.videoWidth) || 0;
+    let text = "连接中", cls = "badge";
+    if (state === "reconnecting") {
+      text = "重连中"; cls = "badge warn dot";
+    } else if (w > 0 && v.readyState >= 3) {
+      text = "直播"; cls = "badge ok dot";
+    } else if (w > 0) {
+      text = "缓冲中"; cls = "badge warn dot";
+    } else if (bytes > 0) {
+      text = "已收到数据，等待解码"; cls = "badge warn dot";
+    }
+    if (t.stateBadge.textContent !== text) {
+      t.stateBadge.className = cls;
+      t.stateBadge.textContent = text;
+    }
+    t.offline.classList.toggle("hide", state !== "reconnecting");
+  }
+
   const statsTimer = setInterval(() => {
     for (const [id, t] of tiles) {
       const held = entries.get(id);
       if (!held) continue;
       const s = held.entry.player.stats();
       const kb = held.entry.player.bytes / 1024;
-      t.resEl.textContent = `${s.width || 0}×${s.height || 0} · ${(kb / 1024).toFixed(1)} MB 已接收`;
+      t.resEl.textContent = held.entry.player.bytes > 0
+        ? `${s.width || 0}×${s.height || 0} · ${(kb / 1024).toFixed(1)} MB 已接收`
+        : "尚未收到数据";
+      paintBadge(t, held);
       const st = liveStats(t.camID);
       t.statsBadge.textContent = st && st.subs ? `订阅 ${st.subs} · 丢帧 ${st.drops}` : "";
     }

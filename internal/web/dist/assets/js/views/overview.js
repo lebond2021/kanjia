@@ -114,14 +114,29 @@ export async function render(root) {
   const bannerHTML = banners.map(([kind, text, to]) =>
     `<a class="banner ${kind}" href="#${to}">${icon(kind === "err" ? "alert" : "warn")}<span>${esc(text)}</span></a>`).join("");
 
+  // 六张卡片压成三张：相机、事件、存储（占用/剩余/可存天数合并在一张里）。
+  // 运行时长、版本、采样帧这类技术信息挪到页面底部的系统状态；首屏只回答
+  // "谁在录、录到哪、还剩多少"。
+  const storeBytes = store ? store.bytes : (stats ? stats.bytes : 0);
   const statCards = [
     { icon: "cameras", k: "相机 / 镜头", v: `${counts.cameras || 0} / ${counts.lenses || 0}`, s: `${running} 路在线`, to: "/cameras" },
     { icon: "events", k: "近 24 小时事件", v: `${evs.length}${evs.length >= 300 ? "+" : ""}`, s: `其中人 ${personCount} 次`, to: "/events" },
-    { icon: "disk", k: "录像占用", v: fmtB(store ? store.bytes : (stats ? stats.bytes : 0)), s: `${(store ? store.segments : (stats ? stats.count : 0))} 段 · 约 ${fmtB(perDay)}/天`, to: "/playback" },
-    { icon: "clock", k: "剩余空间", v: fmtB(free), s: daysLeft ? `约可录 ${Math.floor(daysLeft)} 天` : "—", to: "/settings?sec=rec" },
-    { icon: "check", k: "事件总数", v: String(counts.events || 0), s: `${(info.storage && info.storage.count) || 0} 个录像段`, to: "/events" },
-    { icon: "refresh", k: "运行时长", v: esc(upText), s: esc(verText), to: "/settings?sec=about" },
+    { icon: "disk", k: "录像存储", v: fmtB(storeBytes), s: `剩余 ${fmtB(free)} · ${daysLeft ? `约 ${Math.floor(daysLeft)} 天` : "按保留策略"}`, to: "/playback" },
   ];
+
+  // 在线不等于在录，音轨还在写也不等于画面还在写：状态一律按"最后一帧画面"
+  // 的年龄判定，和告警用的 45 秒门限一致（KJ-UI-R13-009）。
+  const recordingState = (lens) => {
+    if (!lens.record) return ["不录像", ""];
+    const h = healthLens(lens.id);
+    if (!h) return ["未知", "warn"];
+    if (!h.recording) return ["未启用", "warn"];
+    if (h.waiting_keyframe) return ["等待关键帧", "warn"];
+    const stamp = h.last_video_ms || h.last_write_ms || 0;
+    const age = stamp ? Date.now() - stamp : Infinity;
+    if (age <= 45e3) return ["录像中", "ok"];
+    return ["未写入画面", "err"];
+  };
 
   root.innerHTML = `
     <div class="page-head">
@@ -163,42 +178,24 @@ export async function render(root) {
       </div>
     </div>
 
-    <div class="section-title">${icon("check")}系统状态</div>
-    <div class="card">
-      <div class="grid-3">
-        ${health.map((h) => `<div class="hstat"><span class="k">${esc(h.k)}</span>
-          <span class="pill ${h.ok ? "ok" : "warn"}">${h.ok ? "正常" : "注意"}</span>
-          <span class="v">${esc(h.text)}</span></div>`).join("")}
-      </div>
-    </div>
-
-    <div class="section-title">${icon("cameras")}镜头状态 <span class="sub">点击进入实时画面</span></div>
+    <div class="section-title">${icon("cameras")}录像健康 <span class="sub">每一路现在到底有没有在写画面</span></div>
     <div class="card flush">
       <div class="table-wrap">
         <table class="tbl">
-          <thead><tr><th>镜头</th><th>状态</th><th class="num">已采样帧</th><th class="num">丢帧</th><th class="num">近 24h 事件</th><th>录制</th></tr></thead>
+          <thead><tr><th>镜头</th><th>连接</th><th>录像</th><th class="num col-wide">近 24h 事件</th></tr></thead>
           <tbody>
             ${lensList().map(({ id, name, cam, lens }) => {
               const st = liveStats(cam.id);
-              const ms = (info.motion || []).find((m) => m.lens === id);
               const up = st && st.running;
               const todayCount = evs.filter((e) => e.lens_id === id).length;
+              const [label, tone] = recordingState(lens);
               return `<tr data-open="${esc(id)}" class="clickable">
                 <td><b>${esc(name)}</b><div class="dim">${esc(cam.name)} · 通道 ${lens.channel}</div></td>
                 <td><span class="pill ${up ? "ok live" : "err"}">${up ? "在线" : "离线"}</span></td>
-                <td class="num mono">${ms ? (ms.frames || 0).toLocaleString("zh-CN") : "-"}</td>
-                <td class="num mono">${st ? st.drops || 0 : "-"}</td>
-                <td class="num">${todayCount}</td>
-                <td>${(() => {
-                  if (!lens.record) return `<span class="dim">不录</span>`;
-                  const h = healthLens(id);
-                  if (!h) return `<span class="dim">录制</span>`;
-                  const writing = h.recording && h.last_write_ms && Date.now() - h.last_write_ms < 90e3;
-                  const label = writing ? "录像中" : (h.recording ? "等待关键帧" : "未写入");
-                  return `<span class="pill ${writing ? "ok" : "warn"}">${label}</span>${lens.detect ? ` <span class="dim">检测</span>` : ""}`;
-                })()}</td>
+                <td><span class="pill ${tone}">${label}</span></td>
+                <td class="num col-wide">${todayCount}</td>
               </tr>`;
-            }).join("") || `<tr><td colspan="6">${empty("还没有相机")}</td></tr>`}
+            }).join("") || `<tr><td colspan="4">${empty("还没有相机")}</td></tr>`}
           </tbody>
         </table>
       </div>
@@ -210,6 +207,18 @@ export async function render(root) {
         <div class="ev-shot"><img loading="lazy" decoding="async" src="${mediaURL(`/api/events/${e.id}/thumb?w=480`)}" srcset="${mediaURL(`/api/events/${e.id}/thumb?w=480`)} 480w, ${mediaURL(`/api/events/${e.id}/thumb`)} 960w" sizes="(max-width: 720px) 45vw, 232px" alt="" onerror="this.parentNode.classList.add('missing')"><span class="ev-shot-ph">无快照</span></div>
         <div class="meta"><span><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}</span><span>${fmtHM(e.start_ms)}</span></div>
       </div>`).join("") || empty("最近 24 小时没有事件")}
+    </div>
+
+    <div class="section-title">${icon("check")}系统状态 <span class="sub">技术细节，排障时才需要看</span></div>
+    <div class="card">
+      <div class="grid-3">
+        ${health.map((h) => `<div class="hstat"><span class="k">${esc(h.k)}</span>
+          <span class="pill ${h.ok ? "ok" : "warn"}">${h.ok ? "正常" : "注意"}</span>
+          <span class="v">${esc(h.text)}</span></div>`).join("")}
+        <div class="hstat"><span class="k">版本</span>
+          <span class="pill ok">${esc(verText)}</span>
+          <span class="v">已运行 ${esc(upText)}</span></div>
+      </div>
     </div>`;
 
   drawChart(document.getElementById("ovChart"), evs);

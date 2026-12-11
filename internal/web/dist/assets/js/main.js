@@ -3,7 +3,7 @@
 import { api, setToken, setUnauthorizedHandler, token } from "./api.js";
 import { S, loadCameras, loadInfo, emit } from "./store.js";
 import { route, startRouter } from "./router.js";
-import { toast } from "./ui.js";
+import { toast, modal } from "./ui.js";
 import * as overview from "./views/overview.js";
 import * as live from "./views/live.js";
 import * as playback from "./views/playback.js";
@@ -160,6 +160,27 @@ $("logoutBtn").addEventListener("click", async () => {
   location.hash = "";
   showLogin();
 });
+
+// Phones keep five entries on the tab bar (概览/实时/回放/事件/更多). The rest are
+// the same routes behind one sheet, so bookmarks and deep links keep working and
+// nothing gains an extra tap that used to be one.
+const MORE_ITEMS = [
+  ["#/sync", "多镜头", "同一时间点对照回放多路画面"],
+  ["#/cameras", "相机", "设备、镜头与检测设置"],
+  ["#/ops", "运维", "审计日志、媒体状态与磁盘"],
+  ["#/settings", "设置", "录像、检测、账号与维护"],
+];
+
+function openMore() {
+  const btn = $("navMore");
+  const html = `<div class="more-list">${MORE_ITEMS.map(([href, title, desc]) =>
+    `<a class="more-item" href="${href}"><b>${title}</b><span>${desc}</span></a>`).join("")}</div>`;
+  const m = modal({ title: "更多", html, onClose: () => btn.setAttribute("aria-expanded", "false") });
+  btn.setAttribute("aria-expanded", "true");
+  m.root.querySelectorAll(".more-item").forEach((a) => a.addEventListener("click", () => m.close()));
+}
+
+$("navMore").addEventListener("click", openMore);
 
 route("/overview", overview.render);
 route("/live", live.render);

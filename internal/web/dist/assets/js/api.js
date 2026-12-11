@@ -100,3 +100,40 @@ export async function download(url, filename) {
   a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 4000);
 }
+
+// downloadStream is download with a byte counter and a cancel path.
+//
+// The export endpoint streams a fragmented MP4 and does not send
+// Content-Length (the length depends on how many segments have footage), so
+// there is no honest percentage: onProgress reports bytes received and
+// total === 0. Callers must show "已接收 N" rather than a fake progress bar.
+// Aborting the signal stops the fetch, which makes the server's write fail and
+// its export process exit — the temp work is per-request, so nothing leaks.
+export async function downloadStream(url, filename, { onProgress, signal } = {}) {
+  const t = token();
+  const res = await fetch(url, {
+    headers: t ? { Authorization: "Bearer " + t } : {},
+    signal,
+  });
+  if (!res.ok) throw new ApiError(`导出失败 HTTP ${res.status}`, res.status);
+  const total = Number(res.headers.get("Content-Length") || 0);
+  const reader = res.body.getReader();
+  const chunks = [];
+  let got = 0;
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+    got += value.byteLength;
+    if (onProgress) onProgress(got, total);
+  }
+  const blob = new Blob(chunks, { type: "video/mp4" });
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(blob);
+  a.download = filename;
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  return got;
+}
