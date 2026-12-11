@@ -107,14 +107,19 @@
 
 每轮必须采集真实运行界面的截图，不得用设计稿、静态假页或生成图代替。
 
-- 环境：隔离测试实例 + 合成媒体 + 匿名测试数据；必要时才用脱敏后的生产截图。
-- 视口：桌面 1440×900、平板 1024×768、手机 390×844。
+**Round 13 起：主截图必须来自生产。** 以往"默认在隔离实验室采集、必要时才用生产截图"的规定作废，改为：
+
+- 来源：远端真实生产主机上实际运行的 Kanjia，用本机真实 Chrome 通过既有合法账号登录访问；不在 NAS 上装浏览器，不绕过认证；无法合法登录时记录 BLOCKED，不得拿实验室图冒充。
+- 两阶段：开工前采 `ui-production-before/`（BEFORE，记录当时生产版本）；本轮部署后再采 `ui-production-after/`（AFTER，记录新版本与二进制身份，并确认浏览器没有用旧前端缓存）。
+- 实验室图只作异常与交互状态的补充，目录名与索引里必须标 `LAB`，不得与生产图混放。
+- 视口：桌面 1440×900、平板 1024×768、手机 390×844，另做 320px 宽度检查（记录每页 `scrollWidth - clientWidth`，>1px 即算溢出）。
 - 覆盖：主要页面、本轮新增入口、修改前后对照、关键交互状态、空/加载/失败状态、移动端主要页面。
-- 目录：`runs/r12/ui/`（后续轮次用对应编号），含 `screenshot-index.json`、`desktop/`、`tablet/`、`mobile/`、`interaction-states/`、`before-after/` 与缩略总览。
+- 目录：`runs/rNN/ui-production-before|after/`、`runs/rNN/ui-lab-*/`、`runs/rNN/ui-states/`，含 `screenshot-index.json`、`desktop/`、`tablet/`、`mobile/`、`narrow/`。
+- 交付：每轮打成一个 ZIP（`production/`、`before-after/`、`interaction-states/`、`laboratory/`、`contact-sheets/`、`screenshot-index.json`、`README.md`），交付前校验压缩包可打开、每张 PNG 可解码、索引与文件一一对应、没有空目录。
 - 文件名格式：`<视口>/<页面>-<状态>.png`，例如 `desktop/live-grid-normal.png`。
-- 索引字段：文件名、页面路径、功能、交互状态、视口、版本、关联问题 ID、需外部复审的关注点。
+- 索引字段：文件名、页面路径、功能、交互状态、视口、版本、来源（PRODUCTION/LAB）、关联问题 ID、需外部复审的关注点。
 - 原始 PNG 必须保留可读文字；总览图只用于定位。
-- 截图默认不进公开仓库，随交付包提供。
+- 截图默认不进公开仓库，随交付包提供；脱敏只模糊画面像素（人脸/家庭画面/口令/Token），不改布局与业务状态。
 
 ## 九、UI 问题登记
 

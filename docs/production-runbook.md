@@ -139,3 +139,27 @@ docker logs --since 2h kanjia 2>&1 \
   空洞归因为 `event_without_recording` / `write_error` / `before_retention` / `unexplained`；`-probe` 才代表“真能播”。
 - 人脸模型换了内容之后，旧特征进入 `legacy` 或 `changed`：前者需要管理员在设置页确认（`POST /api/faces/model/adopt`），后者已被隔离、需要 `POST /api/faces/rebuild` 才会重算。
 - 回扫队列：`GET /api/faces/status` 看 `queue`/`worker`；暂停/继续/取消分别是 `POST /api/faces/scan/{pause,resume,cancel}`。队列为空是正常状态，不代表 worker 没在跑（看 `worker.loop`）。
+
+## 八、UI 截图（Round 13 起每轮固定动作）
+
+规则来自项目所有者的明确要求：**每轮截图必须来自生产实际运行的版本**，实验室只能补充异常状态且必须标 LAB。
+
+- 采集方式：本机真实 Chrome（Playwright `channel="chrome"`）通过 `http://<生产地址>:8600/` 正常登录，管理员账号；不在 NAS 上装浏览器，不绕过认证。凭据从 `kanjia-access.txt` 读入环境变量，**不写入脚本、报告、日志或命令行**。
+- 两个阶段：部署前采一次 BEFORE，部署后采一次 AFTER，两次都记录当时的生产版本号；部署后确认页面用的是新前端（`/api/system/info` 的 `version` 与 `-version` 一致）。
+- 视口：桌面 1440×900、平板 1024×768、手机 390×844，另做 320 px 宽检查；每张记录 `overflow_px`（`scrollWidth - clientWidth`），0 才算通过。
+- 脱敏：只对人脸/家庭画面/口令/Token 做像素级模糊（`video, .ev-shot img, … { filter: blur(22px) }`），不改布局、不改业务状态。
+- 交付：`KANJIA-UI-ROUND-XX-<version>.zip`，含 `README.md`、`screenshot-index.json`、`production/{desktop,tablet,mobile}`、`before-after/`、`interaction-states/`、`laboratory/`、`contact-sheets/`；打包前校验每条索引都能在包里找到对应 PNG、每张 PNG 能解码。截图包不入公开仓库。
+
+## 九、镜像身份怎么证明
+
+`docker image inspect .Id` **不能跨 Docker 守护进程比较**：同一份 `docker save` 的镜像在两台机器上 ID 不同（Round 13 实测本地 `605309cbadab…`、生产 `2ab7b1165880…`），因为镜像 ID 由本地配置对象算哈希。
+
+要证明“生产跑的就是这个 commit”，用这三条同时对上：
+
+```bash
+docker run --rm <image> -version                  # kanjia vX.Y.Z (<commit>)
+docker run --rm --entrypoint sha256sum <image> /opt/kanjia/kanjiad   # 与发布二进制 sha256 比
+sha256sum <image>.tar.gz                          # 与传输前后两端的校验和一致
+```
+
+发布二进制（GitHub Release 资产）与镜像内二进制可能差几百字节（镜像构建不读 `.git`，没有 VCS 标记），这是正常的；差别应当在 200 字节以内，且 `-version` 打印的版本与 commit 必须一致。

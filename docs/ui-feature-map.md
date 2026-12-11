@@ -5,7 +5,7 @@
 
 - 维护方式：新增/修改功能时同时改这张表，不允许只改代码。
 - 状态词表见 §1，验证等级见 §2，缺失与重复入口见 §9。
-- 本版对应：`v0.36.10-dev`，前端 8 个路由 + 分享页，139 个 HTTP 路由。
+- 本版对应：`v0.36.11`（`d7a8e3e`），前端 8 个路由 + 分享页；截图来源为生产 BEFORE/AFTER 各 39 张（`runs/r13/ui-production-before|after`）。
 
 ## 1. 状态词表
 
@@ -167,40 +167,45 @@
 
 | 页面 | 状态 | 说明 |
 | --- | --- | --- |
-| 概览 | 可用 | 本轮修掉底部标签栏 8 项挤压 |
-| 实时 | 可用 | 单列宫格 |
-| 回放 | 可用 | 时间轴可拖，控制栏换行 |
-| 事件 | 可用 | 卡片列表 |
-| 相机 | 可用 | 表格加最小宽度后可横向滑动 |
-| 设置 | 可用 | 分区列表，表单单列 |
+| 概览 | 可用 | 首屏即录像健康表；320 px 仍有 12 px 溢出（KJ-UI-R13-014） |
+| 实时 | 可用 | 单列宫格；徽标按解码状态 |
+| 回放 | 可用 | 主控 + 「更多」；时间轴与播放键同屏 |
+| 事件 | 可用（待收口） | 卡片列表；筛选仍占首屏（KJ-UI-R13-011） |
+| 相机 | 可用 | 紧凑卡片；缩略图限高，不再默认起播放器 |
+| 设置 | 可用 | 五组标题 + 分区列表；表格只在容器内横向滚动 |
+| 运维 | 可用 | 三个标签：审计日志 / 媒体状态 / 磁盘 |
+| 导航 | 5 + 更多 | 底部：概览/实时/回放/事件/更多；其余进「更多」面板 |
 
-## 8. 本轮实际修改
+## 8. Round 13 实际修改
 
 | 问题 | 修改 | 截图 |
 | --- | --- | --- |
-| KJ-UI-R12-001 登录失败说「登录已失效」 | `api.js` 区分「没带 token 的 401」与「会话过期」 | `desktop/login-failed.png` |
-| KJ-UI-R12-003 系统状态值被截断 | `.hstat` 改为值独占一行 | `desktop/overview.png` |
-| KJ-UI-R12-004 卡片说可点却不可点 | 六个统计卡片加跳转 | 同上 |
-| KJ-UI-R12-005 导出弹窗时间显示 00:00:00 | 全天导出显示「全天 YYYY-MM-DD」 | `desktop/playback-export.png` |
-| KJ-UI-R12-009 弹窗跨路由残留 | 路由切换时清掉弹窗 | — |
-| KJ-UI-R12-010 移动端标签栏挤成两行 | 列数 7 → 8，正文底部留白加大 | `mobile/overview.png` |
-| KJ-UI-R12-011 回放时间轴被舞台挤到屏幕外 | 舞台最大高度按视口计算 | `desktop/playback.png` |
-| KJ-UI-R12-012 停录在概览看不见 | 概览新增停录/离线横幅 | `desktop/overview-record-gap.png` |
-| KJ-UI-R12-013 移动端镜头表挤成竖条 | 窄屏给表格最小宽度 | `mobile/cameras.png` |
-| KJ-UI-R12-016 告警埋在维护页第 5 张卡片 | 告警卡提到维护页首位，文案改成「45 秒没有写入画面」 | `desktop/settings-maint-record-gap.png` |
-| KJ-UI-R12-017 告警历史无入口 | 告警卡加「全部（含已恢复）」范围切换，显示恢复时间 | 同上 |
+| KJ-UI-R13-001 手机 549 px 宽 | 表格最小宽度只作用于 `.table-wrap`，窄屏隐藏次要列 | `ui-production-after/mobile/settings.png` |
+| KJ-UI-R13-002 浮层遮挡底部导航 | 浮层到底部右侧，手机上移到标签栏上方 | `ui-production-after/mobile/live-grid.png` |
+| KJ-UI-R13-003 相机页一个播放器占满屏 | 缩略图 `max-height:200px`、`grid-3` 用 `auto-fill` | `ui-production-after/desktop/cameras.png` |
+| KJ-UI-R13-004 关于页版本 `[object Object]` | 读 `version.Info` 的 `version`/`commit`；运行时长改小时+分 | `ui-production-after/desktop/settings-about.png` |
+| KJ-UI-R13-005 控制栏挤掉时间轴 | 主控常驻 + 低频进「更多」；手机默认收起 | `ui-production-after/desktop/playback.png`、`ui-states/desktop/playback-more-open.png` |
+| KJ-UI-R13-006 0×0 黑画面显示「直播」 | 徽标按 `videoWidth`/`readyState` 推导五种状态 | `ui-lab-after2/mobile/live-grid.png` |
+| KJ-UI-R13-007 底部 8 个入口 | 5 个主入口 + 「更多」面板，路由不变 | `ui-production-after/mobile/overview.png`、`ui-states/mobile/more-sheet.png` |
+| KJ-UI-R13-009 概览六张卡片 | 3 张卡片 + 录像健康表上移 + 系统状态下沉 | `ui-production-after/desktop/overview.png` |
+| KJ-UI-R13-010 设置说「即时保存」 | 文案改成「点该区右下角保存」；13 分区按五组加标题 | `ui-production-after/desktop/settings-rec.png` |
+| KJ-UI-R13-012 导出无进度无取消 | 弹窗写范围/段数/大小；导出中显示已接收并可取消 | `ui-states/desktop/export-plan.png`、`export-progress.png` |
+| KJ-R12-003 空音轨 | `recorder.Options.AudioFor` 按来源决定是否声明音轨 | — |
+| KJ-UI-R13-015 回放 320 px 溢出 | `.pb*{min-width:0}`、日期条自滚动（`2f49e11`，待发布） | `ui-lab-after2` + `runs/r13/narrow_check.py` |
 
 ## 9. 缺失与待设计
 
 | 项 | 状态 | 说明 |
 | --- | --- | --- |
-| 事件页 SSE 实时刷新 | 本轮实现 | `EventSource('/api/events/stream?t=…')`，失败回退手动刷新 |
-| 运维页「媒体」标签 | 本轮实现 | 复用 `/api/cameras/health`，不再新增页面 |
-| 共享转码开关 | 实验（默认关） | 设置→播放与码流里可见，标注实验 |
-| 主辅码流 | 未实现 | 本轮只做最小原型与设计说明 |
-| 告警通知历史（谁在何时收到） | 待设计 | 需要外部决策 |
-| 多用户与权限分级 | 未实现 | 目前单管理员 + 只读分享 |
-| 移动端原生手势（捏合缩放等） | 待设计 | 不擅自加 |
+| 事件页手机筛选收口 | 待设计（011） | 常用筛选留首屏，其余进统一入口并显示已选条件 |
+| 多镜头并入回放模式 | 待设计 | 保留独立路由与深链接，先出对照方案 |
+| 概览/多镜头 320 px 12 px | OPEN（014） | 已定位到卡片宽度，根因未定 |
+| RTSP 音频接入 | 未实现（KJ-R12-002） | 取流带 `-an`；设置页已注明只取画面 |
+| 主辅码流 | 未实现 | 独立专项，下一轮以后 |
+| 共享转码开关 | 实验（默认关） | 设置→播放与码流可见；共享音频端到端未验证 |
+| 告警当前/历史 | 可用 | 概览摘要 + 运维待收口；设置→维护保留通知配置 |
+| 31 处硬编码颜色 | OPEN（013） | 时间轴画布必要，其余随视觉收口增量处理 |
+| 移动端原生手势 | 待设计 | 不擅自加 |
 
 ## 10. 截图索引
 

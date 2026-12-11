@@ -142,3 +142,6 @@ Kanjia 是一个自托管的 NVR：Go + SQLite + FFmpeg + ONNX，前端是无构
 - **`medialab.py --shared` 会把开关写进实验室配置。** 应用读到环境变量后会持久化 `stream.shared_transcode: true`，下一轮不带 `--shared` 起跑仍然是共享模式，配对测量会静默失真（Round 12 的 D5 就这么来的）。做"独立"对照组前先改配置或数 x264 确认。
 - **`deploy_guard.py post` 读的是本机路径。** `pre --baseline <path>` 把基线写在本机（并在 `pre` 里打印路径），`post` 必须带同一个 `--baseline`；把基线传到宿主机 `/tmp` 没有用。
 - **`shots.py` 是"整轮重写索引"的。** 用 `--only` 补拍单页会把 `screenshot-index.json` 覆盖成只剩那一页；补拍后要么重建索引，要么先备份。
+- **`docker image inspect .Id` 不能跨守护进程比。** 同一份 `docker save` 的镜像在本地与生产 ID 不同（Round 13：`605309cbadab…` vs `2ab7b1165880…`），因为 ID 由本地配置对象算哈希。证明"生产跑的是这个 commit"要用三件套：`-version` 打印的版本+commit、镜像内 `/opt/kanjia/kanjiad` 的 sha256 与发布二进制对得上、传输两端 tarball 校验和一致。
+- **窄屏别给全局表格加最小宽度。** Round 12 为了"表格别挤成竖条"写了 `@media (max-width:560px){.tbl{min-width:520px}}`，结果 390 px 手机整页变成 549 px 宽、设置页被裁。最小宽度只能落在 `.table-wrap` 这类自己的滚动容器里；改完用 `scrollWidth - clientWidth` 实测，不要只看截图。
+- **生产截图打不开就查前端缓存与令牌注入，不要怀疑登录。** 生产采集用本机 Chrome + 注入令牌（`add_init_script`），不要在生产主机装浏览器；`overflow_px` 与版本号要在同一张截图记录里，否则跨版本对比没有意义。

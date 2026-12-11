@@ -1,8 +1,8 @@
-# 媒体管线技术基线（Round 04 起，滚动修订至 v0.36.9）
+# 媒体管线技术基线（Round 04 起，滚动修订至 v0.36.11）
 
 本文是跑通之后的“现状说明书”：一条 RTSP/米家视频从摄像头上行到落成可播放文件，中间经过哪些组件、每个组件归谁所有、出问题时哪一层能被观测到。它不提出改造方案，只记录**读源码 + 本地媒体实验室实测**得到的事实，供后续录像可靠性阶段作为对照基线。
 
-- 修订：Round 04 建立（对应 v0.36.0-rc1），Round 06/07/08/09/10/11 各追加一次；**每段都标了它属于哪个版本**，不要把 Round 04 的旧事实当成今天的实现。当前代码基线 v0.36.9（commit `ba9c374`，2026-12-11）。
+- 修订：Round 04 建立（对应 v0.36.0-rc1），Round 06/07/08/09/10/11/13 各追加一次；**每段都标了它属于哪个版本**，不要把 Round 04 的旧事实当成今天的实现。当前代码基线 v0.36.11（commit `d7a8e3e`，2026-12-11）。
 - 证据来源：源码（本文件引用到 `path:line`）、`docs/audits/round-04/media-callchain.md`（逐模块调用链，606 行）、`runs/r04/*.csv`（实验室基准）、`runs/r04/decode-ab-*.json`（编解码 A/B）、`runs/r09/*.json`（观看者成本与起播样本）、`runs/r10/*`（起播 A/B、AI 冻结、告警延迟、可播放性抽样）。
 - 实验室拓扑：`ffmpeg lavfi → MediaMTX 1.11.3 → Kanjia`，1/4/8 路，H.264 与 HEVC 交替，容器内网 `kj-lab`，不接触任何真实摄像头。
 
@@ -74,6 +74,7 @@ Round 04 之前，这就是运维看到的全部：一个“在线”的摄像�
 - **共享编码器会说实话（v0.36.9）**：`livetx.Spawn` 返回 `(io.ReadCloser, bool, error)`，第二个值是"这个编码器真的带音频"，`Client.Audio(ctx)` 在首字节之前把答案交给 `liveShared`，因此 `X-Live-Audio` 不再靠猜。有音频时 `-map 0:v:0 -map 1:a:0 -c:a aac -b:a 64k -ar 48000 -ac 1`，音频从 `pipe:3`（ogg）喂入；无音频 `-an` 并如实告知。冷/热分离后：3 观看者共享一个编码器 −64.1%（59.26% vs 164.98%），2 观看者 +5.7%，单观看者 **+21.1%**，故开关默认仍关闭。
 - **DTS 警告是探针造成的（v0.36.9，取代上一条 KJ-R10-003 的猜测）**：12 段生产录像 `dts_dup/dts_back/pts_lt_dts` 全为 0、60 帧精确解码，`r_frame_rate=20/1` 而实际按到达时间戳约 14.88 fps。`-f null` 按 `r_frame_rate` 选输出时间基，把 14.88 fps 塞进 20 fps 重缩放，DTS 相撞；同一文件 `-c copy -video_track_timescale 90000` 导出 **0 警告**。检测方法从此固定为 `-c copy` 或 `framemd5`，不要再用 `-f null` 判断录像质量。
 - **数 ffmpeg 不要用 `docker top`，也不要用会匹配到自己的探针（v0.36.9 纠正）**：镜像内没有 `ps`，只能读 `/proc/<pid>/cmdline`；但扫描脚本自己的命令行里就含 `ffmpeg` 字样，会被算成一个进程——Round 10 的"10 个 ffmpeg、7 个 x264"就是这么来的。正确做法：只统计第一 argv 恰为 `ffmpeg` 的进程，并排除扫描器自身；无观看者时基线是 3 个动作解码器。
+- **没有声音的源不该声明音轨（v0.36.11）**：`Recorder` 原来只有一个全局 `Options.Audio`，于是 RTSP 镜头（取流命令带 `-an`，`rtspsource.go:91`）的分段里也写着一条 opus 轨：实测 0 个包、声明时长 107 秒。现在 `Options.AudioFor func(lens string) bool` 按镜头来源判定（`store.CameraSourceOfLens`），RTSP → 不声明音轨，米家 → 跟随全局开关；查询失败时保留全局开关并打 `recorder: audio capability unknown`。`writeAudio` 也改成拒绝写入没有音轨的分段，避免"初始化段说没有、后面硬塞包"。历史分段不重写。**这条只影响"声明"，不代表 RTSP 能取到声音**——真正的音频直通仍登记为 KJ-R12-002。
 
 
 ## 5. FFmpeg 进程清单
