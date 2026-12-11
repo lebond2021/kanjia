@@ -678,9 +678,17 @@ func (r *Recorder) open(f media.Frame) error {
 }
 
 // clockWindowUS is how far apart the first audio and video timestamps of a
-// segment may be and still count as one clock. A shared clock differs by
-// milliseconds; separate origins differ by hours.
-const clockWindowUS = int64(5 * time.Second / time.Microsecond)
+// segment may be and still count as one clock.
+//
+// media.Frame.PTS is arrival time on the host clock for both tracks, so a shared
+// clock is the normal case and the window only has to reject a *foreign* origin
+// (a source that numbers audio from zero). It used to be 5 s, which was a guess
+// about pipeline delay rather than a statement about clock domains: a queue or a
+// decoder that hands audio over more than 5 s late would have been misread as a
+// different clock, and the whole track would silently restart at zero. The
+// observed offset is now reported per segment instead of being hidden by the
+// window (KJ-R16-001).
+const clockWindowUS = int64(30 * time.Second / time.Microsecond)
 
 // Close finalises the open segment, if any. Safe to call from any goroutine:
 // the camera pump, a disable request and a reconnect all reach this.
@@ -713,6 +721,21 @@ func (r *Recorder) closeLocked(reason string) {
 		// moment it happens: the index row alone cannot tell anyone later.
 		r.opt.Logger.Warn("recorder segment closed with an error",
 			"lens", r.lens, "path", info.Path, "reason", reason, "err", info.Error)
+	}
+	// KJ-R16-001: the residual A/V offset is a property of the pipeline, not of
+	// one bad segment. Report it per segment when it is large enough to matter,
+	// so "the sound starts late" becomes a number instead of a guess. Nothing is
+	// corrected here: rewriting the anchor would hide the delay.
+	if seg.audioOn && seg.aFrames > 0 {
+		switch {
+		case !seg.aAnchorKnown:
+			r.opt.Logger.Warn("recorder audio has its own clock origin, A/V offset unknown",
+				"lens", r.lens, "path", info.Path, "video_pts_us", seg.vStartPTS)
+		case seg.aAnchorUS > 250_000 || seg.aAnchorUS < -250_000:
+			r.opt.Logger.Info("recorder audio anchored off the video origin",
+				"lens", r.lens, "path", info.Path,
+				"offset_ms", seg.aAnchorUS/1000, "audio_packets", seg.aFrames)
+		}
 	}
 	if r.opt.OnSegment != nil {
 		r.opt.OnSegment(info)
@@ -786,9 +809,14 @@ type segment struct {
 	vStartPTS int64
 	// aSharesClock is decided by the segment's first audio packet: true when the
 	// audio timestamps live on the same clock as the video ones. aPlaced records
-	// that the track's origin has been set.
+	// that the track's origin has been set. aAnchorUS keeps the measured offset
+	// between the first audio packet and the video origin (negative: audio
+	// arrived before the first video frame), and aAnchorKnown says whether the
+	// two tracks were on one clock at all.
 	aSharesClock bool
 	aPlaced      bool
+	aAnchorUS    int64
+	aAnchorKnown bool
 
 	// temporary measurement fields (KJ-R14-002); removed before release
 }
@@ -912,6 +940,10 @@ func (s *segment) addAudio(f media.Frame) error {
 			return nil
 		}
 		s.aPlaced = true
+		s.aAnchorKnown = s.aSharesClock
+		if s.aSharesClock {
+			s.aAnchorUS = f.PTS - s.vStartPTS
+		}
 		if s.aSharesClock && f.PTS > s.vStartPTS {
 			s.aDTS = uint64(f.PTS-s.vStartPTS) * uint64(rate) / 1_000_000
 		}
