@@ -338,6 +338,47 @@ gh release create vX.Y.Z --title "kanjia vX.Y.Z" \
 - Release 资产表按「名称 / 字节 / sha256」三列写全；镜像未推送 registry 时，把镜像 tar 的 sha256 一并写进说明，tar 本体可留在生产主机。
 - 资产上传后回读一次：`gh release view vX.Y.Z --json assets`，核对字节数与 sha256 和本地文件一致。
 
+### 4.5.1 发布清单（release manifest）
+
+每次发布额外提交一份 `docs/releases/vX.Y.Z.json`，把「这一版到底发了什么」写成机器可核对的事实：
+
+```json
+{
+  "version": "v0.36.15",
+  "tag_commit": "<40 位 sha>",
+  "released_at": "2026-12-11T20:40:00+08:00",
+  "assets": [
+    {"name": "kanjiad-linux-amd64", "bytes": 20890000, "sha256": "..."},
+    {"name": "kanjiad-linux-amd64.sha256", "bytes": 96, "sha256": "..."}
+  ],
+  "image": {"tag": "kanjia:v0.36.15", "config_id": "sha256:...", "in_image_binary_sha256": "...", "tar_gz_bytes": 214000000, "tar_gz_sha256": "..."},
+  "ci": {"status": "BLOCKED", "reason": "Actions has been disabled for this user", "run_url": null},
+  "gates": {"local": "PASS", "race": "PASS", "govulncheck": "PASS", "encoding": "PASS", "secrets": "PASS"}
+}
+```
+
+规则：`assets` 必须与 `gh release view` 回读结果逐字节一致；`ci.status` 只写 `PASS` / `FAIL` / `BLOCKED`，写 `BLOCKED` 时 `reason` 必须是真实报错原文；镜像的 `config_id` 与 `tar_gz_sha256` 是两种不同身份，不能互相替代（见 §5.1）。
+
+### 4.5.2 本账号的 CI 现状（2026-12-11 实测）
+
+本仓库的 GitHub Actions 在账号层面被禁用，不是仓库配置问题：
+
+```
+$ gh workflow list --all
+ci.yml            active
+release.yml       active
+android.yml       active
+$ gh api repos/lebond2021/kanjia/actions/permissions
+{"enabled":true,"allowed_actions":"all", ...}
+$ gh api repos/lebond2021/kanjia/actions/runs?per_page=5 --jq .total_count
+0
+$ gh workflow run ci --ref main
+HTTP 422: Actions has been disabled for this user.
+```
+
+结论：**没有真实 CI 运行记录**，发布资产一律本地构建后手工上传，`release.yml` 从未执行过。每轮报告写 `CI BLOCKED` 并附上面这段证据，不要写「应该会绿」。等账号恢复后再验证 `release.yml` 能重建二进制。
+
+
 ### 4.6 部署前 guard
 
 ```bash

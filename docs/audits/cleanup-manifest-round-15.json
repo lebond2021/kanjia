@@ -1,0 +1,83 @@
+{
+  "round": 15,
+  "version": "v0.36.15",
+  "commit": "73c4dec",
+  "measured_at": "2026-12-11T21:02:00+08:00",
+  "phases": {
+    "before": {
+      "host": {
+        "runs_bytes": 6432797707,
+        "temp_kj_bytes": 8400824550,
+        "c_free_gb": 466.0,
+        "kanjia_images": ["kanjia:v0.36.15", "kanjia:r15g", "kanjia:r15f", "kanjia:r15e", "kanjia:r15d", "kanjia:r15", "kanjia:v0.36.14", "kanjia:v0.36.13"],
+        "kanjia_containers": ["kj-nvr", "kj-rtsp", "kj-pub1", "kj-pub2"]
+      },
+      "production": {
+        "data_dir_bytes": 209379655680,
+        "images": ["kanjia:v0.36.15", "kanjia:v0.36.14", "kanjia:v0.36.13"],
+        "tmp_tarballs_bytes": 428243973,
+        "tmp_db_copies": 6,
+        "backups": 3,
+        "disk_used": "211G",
+        "disk_avail": "718G"
+      }
+    },
+    "planned": {
+      "host": [
+        "runs/lab/data (synthetic recordings, 4.89 GB)",
+        "runs/r15 raw screenshots already inside the delivered ZIP",
+        "runs/r15/zip-work (regenerable composites)",
+        "runs/r15/assets/v0.36.15.tar.gz (uploaded and verified)",
+        "%TEMP%/kj* scratch directories from this project",
+        "dev images kanjia:r15, r15d, r15e, r15f, r15g and rollback-superseded v0.36.13"
+      ],
+      "production": [
+        "kanjia:v0.36.13 (superseded, rollback is v0.36.14)",
+        "/tmp/v03614.tar.gz and /tmp/v03615.tar.gz",
+        "/tmp/kj-r08..r15.db database copies",
+        "oldest database backup (keep two newest)"
+      ],
+      "not_deleted": [
+        "any real recording, person, face, event, annotation or configuration",
+        "kanjia:v0.36.15 (running) and kanjia:v0.36.14 (rollback)",
+        "the two newest database backups",
+        "containers, images and volumes belonging to other projects"
+      ]
+    },
+    "after": {
+      "host": {
+        "runs_bytes": 934026291,
+        "temp_kj_bytes": 0,
+        "c_free_gb": 429.3,
+        "kanjia_images": ["kanjia:v0.36.15", "kanjia:v0.36.14"],
+        "kanjia_containers": []
+      },
+      "production": {
+        "images": ["kanjia:v0.36.15", "kanjia:v0.36.14"],
+        "tmp_tarballs_bytes": 0,
+        "tmp_db_copies": 0,
+        "backups": 2,
+        "disk_used": "211G",
+        "disk_avail": "718G",
+        "running": "kanjia v0.36.15 (73c4dec), healthy, restarts 0"
+      }
+    }
+  },
+  "freed": {
+    "host_runs_bytes": 5498771416,
+    "host_temp_bytes": 8400824550,
+    "production_tmp_bytes": 428243973,
+    "production_images": 1
+  },
+  "verification": {
+    "business": "three recording lenses still writing; cameras 5, persons 3, faces 14, labels 3 unchanged",
+    "rollback": "kanjia:v0.36.14 present; backup kanjia-20261211-204043.db present",
+    "health": "/api/health ok, restarts 0, version kanjia v0.36.15 (73c4dec)"
+  },
+  "methods": [
+    "docker rmi by exact image ID, never docker system prune",
+    "database copies removed with rm on exact paths",
+    "backups pruned by mtime, keeping the two newest",
+    "no delete against any path containing recordings, persons, events or config"
+  ]
+}

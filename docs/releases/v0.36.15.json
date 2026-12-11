@@ -1,0 +1,56 @@
+{
+  "version": "v0.36.15",
+  "tag_commit": "73c4dec96dff99bf83ad44f1d7d2cadca07d2c16",
+  "released_at": "2026-12-11T20:38:00+08:00",
+  "release_url": "https://github.com/lebond2021/kanjia/releases/tag/v0.36.15",
+  "assets": [
+    {
+      "name": "kanjiad-linux-amd64",
+      "bytes": 20917648,
+      "sha256": "55bdc15f60055fd0cfc996fe6d237ca24588cda7a3c497682fca85cbc7f4841c"
+    },
+    {
+      "name": "kanjiad-linux-amd64.sha256",
+      "bytes": 86,
+      "sha256": "a4f2c438f082bcca715f3d66a2565ee5f2b9f2fbd614f9bcec608a11ae080d62"
+    }
+  ],
+  "image": {
+    "tag": "kanjia:v0.36.15",
+    "config_id_local": "sha256:b601d9dec4ab310d2cb4358c6a2128d28bd78e88bcfd59dbd6cd53dad5758e71",
+    "in_image_binary_sha256": "1e3133ed01be86a0a62b253d6ed5495125c630a8853687d13c063845bfac8c2b",
+    "tar_gz_bytes": 214122751,
+    "tar_gz_sha256": "b8905f5f95ff94a31ecf91f83fe4ead7313fed6b49ec35f9e4b9a95c946660b6",
+    "host_sha256_match": true
+  },
+  "ci": {
+    "status": "BLOCKED",
+    "reason": "HTTP 422: Actions has been disabled for this user.",
+    "run_url": null,
+    "checked_at": "2026-12-11T19:20:00+08:00",
+    "evidence": [
+      "gh workflow list --all -> ci.yml/release.yml/android.yml all active",
+      "gh api repos/lebond2021/kanjia/actions/permissions -> enabled=true, allowed_actions=all",
+      "gh api repos/lebond2021/kanjia/actions/runs -> total_count 0",
+      "gh workflow run ci --ref main -> HTTP 422 Actions has been disabled for this user."
+    ]
+  },
+  "gates": {
+    "local_build": "PASS",
+    "vet": "PASS",
+    "tests": "PASS (all packages ok, 0 FAIL)",
+    "race": "PASS (livetx 1.263s, hub 10.891s, runtime 23.220s, recorder 1.279s, rtspsource 1.038s)",
+    "teststall_build": "PASS",
+    "govulncheck": "PASS (0 affecting, 3 in modules not called)",
+    "encoding": "PASS (796 files)",
+    "secrets": "PASS (3514 items)",
+    "js_syntax": "PASS (20 files)"
+  },
+  "deploy": {
+    "started_at": "2026-12-11T20:41:55+08:00",
+    "pre_guard": "13 PASS / 0 FAIL",
+    "post_guard": "20 PASS / 0 FAIL",
+    "backup": "kanjia-20261211-204043.db (prefix cc8a56608dbd0d67)",
+    "previous_image": "v0.36.14 sha256:ce14fc80052d"
+  }
+}
