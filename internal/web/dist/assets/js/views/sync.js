@@ -42,6 +42,10 @@ export async function render(root, query = {}) {
     <div class="page-head">
       <div><h2>多镜头</h2><p class="sub">同一个时刻一起看：一条时间轴驱动所有画面，没录像的镜头会直接说明。</p></div>
       <div class="page-actions">
+        <div class="seg" id="syMode" role="group" aria-label="回放模式">
+          <button data-mode="single" aria-pressed="false">单镜头</button>
+          <button data-mode="multi" class="on" aria-pressed="true">多镜头</button>
+        </div>
         <span class="badge" id="syClock">--:--:--</span>
         <button class="btn sm subtle" id="syToday">${icon("refresh")}今天</button>
       </div>
@@ -339,6 +343,14 @@ export async function render(root, query = {}) {
   $("syPrevDay").onclick = () => { day = dayKey(dayStartMS() - 12 * 3600e3); $("syDate").value = day; loadDay(); };
   $("syNextDay").onclick = () => { day = dayKey(dayStartMS() + DAY_MS + 12 * 3600e3); $("syDate").value = day; loadDay(); };
   $("syToday").onclick = () => { day = dayKey(Date.now()); $("syDate").value = day; loadDay(); };
+  // KJ-UI-R17-003: the same 单镜头/多镜头 switch as the playback page, so the two
+  // views read as one feature. #/sync and #/playback both stay valid.
+  const modeSeg = $("syMode");
+  if (modeSeg) modeSeg.onclick = (e) => {
+    const b = e.target.closest("button[data-mode]");
+    if (!b || b.dataset.mode === "multi") return;
+    location.hash = "#/playback?day=" + encodeURIComponent(day);
+  };
 
   $("syCanvas").addEventListener("click", (e) => {
     const cv = e.currentTarget;

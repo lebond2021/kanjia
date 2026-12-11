@@ -26,6 +26,9 @@ export function render(root, query = {}) {
   let layout = solo ? 1 : Number(localStorage.getItem("kanjia_live_layout") || 0) || Math.min(4, Math.max(1, lenses.length));
   if (![1, 2, 4].includes(layout)) layout = 4;
   let muted = localStorage.getItem("kanjia_live_muted") !== "0";
+// Level-three numbers (size, bytes, subscriptions, drops) stay available but off
+// by default: KJ-UI-R17-002. Persisted so a diagnostic session survives a reload.
+let diag = localStorage.getItem("kanjia_live_diag") === "1";
   let mode = localStorage.getItem("kanjia_live_mode") === "carousel" ? "carousel" : "grid";
   let carouselSec = clampSec(localStorage.getItem("kanjia_live_carousel_sec"));
   let active = 0;
@@ -53,6 +56,7 @@ export function render(root, query = {}) {
       <button class="btn ghost sm" id="lvMonitor">${icon("expand")}监看</button>
       <button class="btn ghost sm" id="lvMute">${icon("volume")}${muted ? "全部静音" : "全部有声"}</button>
       <button class="btn ghost sm" id="lvReload">${icon("refresh")}重新连接</button>
+      <button class="btn ghost sm" id="lvDiag" aria-pressed="false" title="显示每一路的尺寸、累计字节、订阅与丢帧">诊断</button>
       <span class="grow"></span>
       <label class="toolbar-field"><span>画质</span>
         <select id="lvQuality">
@@ -529,12 +533,16 @@ const track = m.body.querySelector("#ptzTrack");
       // 统计行与徽标读同一份事实：优先元素实测尺寸，播放器统计只作补充。
       const vw = (held.entry.video && held.entry.video.videoWidth) || 0;
       const vh = (held.entry.video && held.entry.video.videoHeight) || 0;
-      t.resEl.textContent = held.entry.player.bytes > 0
+      // KJ-UI-R17-002: these numbers are level-three information. They are what
+      // proves a picture is really decoding, so they must stay reachable — but
+      // showing them under every tile made the default page read like a debug
+      // build. They appear only while 诊断 is on.
+      t.resEl.textContent = !diag ? "" : held.entry.player.bytes > 0
         ? `${vw || s.width || 0}×${vh || s.height || 0} · ${(kb / 1024).toFixed(1)} MB 已接收`
         : "尚未收到数据";
       paintBadge(t, held);
       const st = liveStats(t.camID);
-      t.statsBadge.textContent = st && st.subs ? `订阅 ${st.subs} · 丢帧 ${st.drops}` : "";
+      t.statsBadge.textContent = diag && st && st.subs ? `订阅 ${st.subs} · 丢帧 ${st.drops}` : "";
     }
   }, 2000);
 
@@ -559,6 +567,23 @@ const track = m.body.querySelector("#ptzTrack");
     entries.clear();
     mountTiles();
   };
+  // KJ-UI-R17-002: the diagnostic numbers are useful but were permanent; the
+  // default tile now shows only the name and the state badge.
+  const diagBtn = root.querySelector("#lvDiag");
+  const applyDiag = () => {
+    diagBtn.setAttribute("aria-pressed", diag ? "true" : "false");
+    diagBtn.classList.toggle("on", diag);
+    root.classList.toggle("live-diag", diag);
+    for (const t of tiles.values()) {
+      if (!diag) { t.resEl.textContent = ""; t.statsBadge.textContent = ""; }
+    }
+  };
+  diagBtn.onclick = () => {
+    diag = !diag;
+    localStorage.setItem("kanjia_live_diag", diag ? "1" : "0");
+    applyDiag();
+  };
+  applyDiag();
 
   function enterMonitor(m) {
     monitoring = true;

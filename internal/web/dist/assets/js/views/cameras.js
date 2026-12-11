@@ -26,6 +26,8 @@ export async function render(root) {
 
   const listEl = root.querySelector("#camList");
   let usage = new Map();
+  let health = new Map();
+  const openCams = new Set(); // which device details the operator expanded
 
   // The picker exists so adding a camera does not mean copying a did out of the
   // Mi Home app. The settings page links here with ?pick=1 when the account is
@@ -58,7 +60,15 @@ export async function render(root) {
       api("/api/recordings/stats?lens=" + encodeURIComponent(l.id))
         .then((u) => usage.set(l.id, u))
         .catch(() => {}))));
-    listEl.innerHTML = S.cams.map((c) => card(c, live.get(c.id))).join("");
+    // KJ-UI-R17-001: the default list answers "is this device healthy" without
+    // opening anything, so it needs the same per-lens health the overview uses
+    // (last written video), not just "a session exists".
+    health = new Map();
+    try {
+      const h = await api("/api/cameras/health");
+      for (const lh of (h && h.lenses) || []) health.set(lh.lens, lh);
+    } catch { /* health is decoration; the list still renders */ }
+    listEl.innerHTML = S.cams.map((c) => camRow(c, live.get(c.id))).join("");
     bind();
   }
 
@@ -155,47 +165,83 @@ export async function render(root) {
       <option value="off" ${v === false ? "selected" : ""}>关</option>`;
   }
 
-  function card(c, st) {
+  // KJ-UI-R17-001: the device list used to be one giant card per camera with the
+  // full configuration of every lens inline — 5 devices pushed the page to 3579 px
+  // on a 390 px phone and left a single-lens device spanning a whole desktop row.
+  // The default row now answers only: what is this device, is it reachable, and is
+  // each lens actually recording. Everything configurable lives in the detail that
+  // opens on demand, so no capability was removed, only relocated.
+  function lensHealth(l) {
+    if (!l.enabled) return { text: "已停用", tone: "warn" };
+    const h = health.get(l.id) || {};
+    if (!l.record) return { text: "未录像", tone: "" };
+    const last = Number(h.last_video_ms || 0);
+    if (!last) return { text: "等待画面", tone: "warn" };
+    const age = Date.now() - last;
+    if (age <= 45e3) return { text: "录像中", tone: "ok" };
+    return { text: "停写 " + fmtAgo(last), tone: "err" };
+  }
+
+  function camRow(c, st) {
     const state = st && st.running ? (st.subs ? "ok" : "idle") : "err";
     const stateText = state === "ok" ? "在线" : state === "idle" ? "已连接·无人看" : "离线";
-    const det = camDetect(c);
-    return `<div class="card cam-card" data-cam="${esc(c.id)}">
-      <div class="row">
-        <div>
-          <div class="row tight">
-            <h3 class="m0">${esc(c.name)}</h3>
-            <span class="badge ${state === "ok" ? "ok" : state === "idle" ? "" : "err"} dot">${stateText}</span>
-            ${c.enabled ? "" : '<span class="badge warn">已停用</span>'}
-            ${!c.host && c.source !== "rtsp" ? '<span class="badge warn" title="本机没有它的局域网地址，取流走云端中继">异地</span>' : ""}
-      ${c.transport === "wan" ? '<span class="badge" title="强制走小米云中继，不用局域网">外网</span>' : ""}
-      ${c.low_bandwidth ? '<span class="badge" title="向相机要它的小码流（480p），窄带也能看">省流</span>' : ""}
-          </div>
-          <div class="dim mono" style="font-size:12px;margin-top:4px">
-            ${esc(c.did)} · ${esc(c.model || "未知型号")} · ${c.channels} 通道${c.host ? " · " + esc(c.host) : ""}
-          </div>
+    const lenses = c.lenses || [];
+    const first = lenses.find((l) => l.enabled) || lenses[0] || null;
+    const thumb = first
+      ? `<img loading="lazy" alt="" src="${mediaURL("/api/preview?lens=" + encodeURIComponent(first.id))}" onerror="this.style.opacity=.12">`
+      : `<span class="cam-thumb-none">${icon("video-off")}</span>`;
+    const chips = lenses.map((l) => {
+      const hh = lensHealth(l);
+      return `<span class="lens-chip ${hh.tone}"><i class="dot ${hh.tone}"></i>${esc(l.name || "镜头 " + l.channel)} · ${esc(hh.text)}</span>`;
+    }).join("");
+    const recording = lenses.filter((l) => l.record && l.enabled).length;
+    return `<div class="cam-row" data-cam="${esc(c.id)}">
+      <button class="cam-thumb" data-cam-thumb title="看这一路的静态画面">${thumb}</button>
+      <div class="cam-main">
+        <div class="cam-title">
+          <b>${esc(c.name)}</b>
+          <span class="badge ${state === "ok" ? "ok" : state === "idle" ? "" : "err"} dot">${stateText}</span>
+          ${c.enabled ? "" : '<span class="badge warn">已停用</span>'}
+          ${!c.host && c.source !== "rtsp" ? '<span class="badge warn" title="本机没有它的局域网地址，取流走云端中继">异地</span>' : ""}
+          ${c.transport === "wan" ? '<span class="badge" title="强制走小米云中继，不用局域网">外网</span>' : ""}
+          ${c.low_bandwidth ? '<span class="badge" title="向相机要它的小码流（480p），窄带也能看">省流</span>' : ""}
         </div>
-        <span class="grow"></span>
-        <span class="det-pick" title="相机级开关，可被单个镜头覆盖">
-          <span class="faint fs-11">运动</span>
-          <select class="select-sm" data-cam-motion>${triOptions(det.motion)}</select>
-          <span class="faint fs-11 ml-2">AI</span>
-          <select class="select-sm" data-cam-ai>${triOptions(det.ai)}</select>
-        </span>
-        <label class="sw"><input type="checkbox" data-cam-enable ${c.enabled ? "checked" : ""}><span>启用</span></label>
+        <div class="cam-meta">${esc(c.model || "未知型号")} · ${lenses.length} 镜头${recording ? " · " + recording + " 路在录像" : ""}</div>
+        <div class="cam-lenses">${chips}</div>
+      </div>
+      <div class="cam-actions">
+        <label class="sw" title="停用后不取流、不录像"><input type="checkbox" data-cam-enable ${c.enabled ? "checked" : ""}><span>启用</span></label>
+        <button class="btn sm" data-cam-view>查看</button>
         <button class="btn sm" data-cam-edit>编辑</button>
+        <button class="btn sm ghost" data-cam-toggle aria-expanded="false">展开</button>
         <button class="btn sm danger" data-cam-del>删除</button>
       </div>
+      <div class="cam-detail" hidden>
+        ${camDetail(c, st)}
+      </div>
+    </div>`;
+  }
 
-      <div class="spacer"></div>
-      <div class="grid-3">
+  function camDetail(c, st) {
+    const det = camDetect(c);
+    return `<div class="cam-detail-body">
+      <div class="cam-det">
+        <span class="faint fs-11">相机级开关（可被单个镜头覆盖）</span>
+        <label class="det-pick">运动 <select class="select-sm" data-cam-motion>${triOptions(det.motion)}</select></label>
+        <label class="det-pick">AI <select class="select-sm" data-cam-ai>${triOptions(det.ai)}</select></label>
+        <span class="grow"></span>
+        <span class="dim mono fs-11">${esc(c.did)} · ${c.channels} 通道${c.host ? " · " + esc(c.host) : ""}</span>
+      </div>
+      <div class="grid-3 cam-lens-grid">
         ${(c.lenses || []).map((l) => lensTile(c, l, st)).join("")}
       </div>
-
-      ${st ? `<div class="spacer"></div>
-      <div class="dim mono fs-12">
-        会话代次 ${st.generation} · 订阅 ${st.subs} · 累计帧 ${st.frames} · 丢帧 ${st.drops} · 重连 ${st.reconnects}
-        ${st.last_error ? `<span class="badge err ml-2">${esc(st.last_error)}</span>` : ""}
-      </div>` : ""}
+      <details class="cam-diag">
+        <summary>会话与诊断</summary>
+        <div class="dim mono fs-12">${
+          st ? `会话代次 ${st.generation} · 订阅 ${st.subs} · 累计帧 ${st.frames} · 丢帧 ${st.drops} · 重连 ${st.reconnects}` +
+            (st.last_error ? ` <span class="badge err">${esc(st.last_error)}</span>` : "") : "还没有会话"}
+        </div>
+      </details>
     </div>`;
   }
 
@@ -234,6 +280,29 @@ export async function render(root) {
   }
 
   function bind() {
+    // Expanded devices stay expanded across a reload (toggling a switch reloads
+    // the list, and collapsing the section the operator was working in would be
+    // a regression against the old always-open card).
+    listEl.querySelectorAll("[data-cam-toggle]").forEach((n) => {
+      const row = n.closest("[data-cam]");
+      const detail = row.querySelector(".cam-detail");
+      const sync = (open) => {
+        detail.toggleAttribute("hidden", !open);
+        n.setAttribute("aria-expanded", String(open));
+        n.textContent = open ? "收起" : "展开";
+        if (open) openCams.add(row.dataset.cam); else openCams.delete(row.dataset.cam);
+      };
+      if (openCams.has(row.dataset.cam)) sync(true);
+      n.onclick = () => sync(detail.hasAttribute("hidden"));
+    });
+    listEl.querySelectorAll("[data-cam-view]").forEach((n) => {
+      n.onclick = () => {
+        const row = n.closest("[data-cam]");
+        const toggle = row.querySelector("[data-cam-toggle]");
+        if (row.querySelector(".cam-detail").hasAttribute("hidden")) toggle.click();
+        row.scrollIntoView({ block: "start", behavior: "smooth" });
+      };
+    });
     listEl.querySelectorAll("[data-cam-motion],[data-cam-ai]").forEach((n) => {
       n.onchange = async () => {
         const id = n.closest("[data-cam]").dataset.cam;

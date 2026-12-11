@@ -66,6 +66,10 @@ export async function render(root, query = {}) {
     <div class="page-head">
       <div><h2>回放</h2><p class="sub">按天回看；时间轴拖选一段可直接导出，空格播放，<kbd>,</kbd>/<kbd>.</kbd> 逐帧。</p></div>
       <div class="page-actions">
+        <div class="seg" id="pbMode" role="group" aria-label="回放模式">
+          <button data-mode="single" class="on" aria-pressed="true">单镜头</button>
+          <button data-mode="multi" aria-pressed="false">多镜头</button>
+        </div>
         <span class="badge" id="pbHeadDay">${esc(day)}</span>
         <button class="btn sm subtle" id="pbHeadToday">${icon("refresh")}回到今天</button>
       </div>
@@ -930,6 +934,16 @@ export async function render(root, query = {}) {
     $("pbDate").value = day;
     renderDays();
     loadDay();
+  };
+  // KJ-UI-R17-003: 同步回放 is a way of watching recordings, not a separate
+  // product. The mode switch lives in both pages, keeps the routes (#/playback,
+  // #/sync) and therefore every bookmark, and carries the day across so the
+  // operator does not land on today after choosing a date.
+  const modeSeg = $("pbMode");
+  if (modeSeg) modeSeg.onclick = (e) => {
+    const b = e.target.closest("button[data-mode]");
+    if (!b || b.dataset.mode === "single") return;
+    location.hash = "#/sync?day=" + encodeURIComponent(day);
   };
 
   function shiftDay(delta) {

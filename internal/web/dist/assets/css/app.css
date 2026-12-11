@@ -636,6 +636,38 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 .copy{background:none;border:0;color:var(--faint);cursor:pointer;padding:0 4px}
 .copy:hover{color:var(--info)}
 
+/* Compact device rows (KJ-UI-R17-001). The old .cam-card rendered every lens'
+   full configuration inline: five devices became a 3579px page on a 390px phone,
+   and a single-lens device stretched across a whole desktop row. The row now
+   carries identity + reachability + per-lens recording health; configuration
+   lives in .cam-detail, which opens on demand. */
+.cam-row{display:grid;grid-template-columns:72px minmax(0,1fr) auto;gap:var(--sp-3);
+  align-items:center;padding:var(--sp-3);border:1px solid var(--line);border-radius:var(--r-md);
+  background:var(--surface-1);margin-bottom:var(--sp-2)}
+.cam-thumb{width:72px;height:54px;padding:0;border:1px solid var(--line);border-radius:var(--r-sm);
+  overflow:hidden;background:var(--black);cursor:zoom-in;display:flex;align-items:center;justify-content:center}
+.cam-thumb img{width:100%;height:100%;object-fit:cover;display:block}
+.cam-thumb-none{color:var(--faint);display:flex}
+.cam-main{min-width:0}
+.cam-title{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.cam-title b{font-size:var(--fs-md)}
+.cam-meta{color:var(--faint);font-size:var(--fs-xs);margin-top:2px;overflow-wrap:anywhere}
+.cam-lenses{display:flex;gap:6px;flex-wrap:wrap;margin-top:6px}
+.lens-chip{display:inline-flex;align-items:center;gap:5px;padding:2px 8px;border-radius:999px;
+  border:1px solid var(--line-2);background:var(--surface-2);font-size:var(--fs-xs);white-space:nowrap}
+.lens-chip .dot{width:6px;height:6px;border-radius:50%;background:var(--faint);flex:none}
+.lens-chip.ok .dot{background:var(--ok)}
+.lens-chip.warn .dot{background:var(--warn)}
+.lens-chip.err .dot{background:var(--danger)}
+.lens-chip.err{color:var(--danger-soft);border-color:var(--danger-line)}
+.cam-actions{display:flex;align-items:center;gap:6px;flex-wrap:wrap;justify-content:flex-end}
+.cam-detail{grid-column:1/-1;border-top:1px solid var(--line);margin-top:var(--sp-2);padding-top:var(--sp-3)}
+.cam-det{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap;margin-bottom:var(--sp-2)}
+.cam-lens-grid{grid-template-columns:repeat(auto-fill,minmax(240px,1fr))}
+.cam-diag{margin-top:var(--sp-2)}
+.cam-diag summary{cursor:pointer;color:var(--faint);font-size:var(--fs-xs)}
+.cam-diag .dim{margin-top:4px}
+
 /* ============================== 13. responsive ============================== */
 @media (max-width:1200px){
   .pb{grid-template-columns:240px 1fr}
@@ -848,6 +880,19 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   .lens-health .tbl td:nth-child(2){grid-column:1;justify-self:start}
   .lens-health .tbl td:nth-child(3){grid-column:2;justify-self:end}
   .lens-health .tbl td.col-wide{display:none}
+}
+
+/* KJ-UI-R17-001: on a phone one device is one compact group — thumbnail and
+   identity on the first line, actions wrapping underneath. The detail, when
+   opened, is the only thing that can push the page. */
+@media (max-width:560px){
+  .cam-row{grid-template-columns:56px minmax(0,1fr);gap:var(--sp-2);padding:var(--sp-2) var(--sp-3)}
+  .cam-thumb{width:56px;height:42px}
+  .cam-actions{grid-column:1 / -1;justify-content:flex-start;gap:4px}
+  .cam-actions .btn{padding:2px 8px;min-height:28px}
+  .cam-lens-grid{grid-template-columns:1fr}
+  .cam-det{align-items:flex-start}
+  .cam-det .dim{width:100%}
 }
 
 .sel-sm {
