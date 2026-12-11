@@ -40,6 +40,13 @@ func main() {
 		probe   = flag.Bool("probe", false, "run ffprobe on every segment to measure playable time")
 		ffprobe = flag.String("ffprobe", "ffprobe", "ffprobe binary used by -probe")
 		minGap  = flag.Int64("min-gap-ms", 2000, "holes shorter than this are reported as short")
+		// -snapshot-at is the moment the database file was copied. Without it a
+		// copy taken at 10:24 and read with -to now will report the last few
+		// minutes as an outage that never happened.
+		snapshotAt = flag.String("snapshot-at", "", "when the database copy was taken (RFC3339 or unix); the window after it is reported as unknown")
+		// -restart-at takes the service restart times so their holes are not
+		// blamed on the cameras. Comma separated, same formats as -from.
+		restartAt = flag.String("restart-at", "", "service restart times, comma separated (RFC3339 or unix)")
 	)
 	flag.Parse()
 
@@ -65,6 +72,27 @@ func main() {
 	if fromMS >= toMS {
 		fail("the window is empty: from=%d to=%d", fromMS, toMS)
 	}
+	opt := coverage.Options{MinGapMS: *minGap}
+	if *snapshotAt != "" {
+		v, err := coverage.ParseWindow(*snapshotAt)
+		if err != nil {
+			fail("-snapshot-at: %v", err)
+		}
+		opt.SnapshotMS = v
+	}
+	if *restartAt != "" {
+		for _, part := range strings.Split(*restartAt, ",") {
+			part = strings.TrimSpace(part)
+			if part == "" {
+				continue
+			}
+			v, err := coverage.ParseWindow(part)
+			if err != nil {
+				fail("-restart-at %q: %v", part, err)
+			}
+			opt.Restarts = append(opt.Restarts, v)
+		}
+	}
 
 	db, err := openReadOnly(*dbPath)
 	if err != nil {
@@ -72,7 +100,7 @@ func main() {
 	}
 	defer db.Close()
 
-	reports, paths, err := analyze(context.Background(), db, *lens, fromMS, toMS, coverage.Options{MinGapMS: *minGap})
+	reports, paths, err := analyze(context.Background(), db, *lens, fromMS, toMS, opt)
 	if err != nil {
 		fail("%v", err)
 	}
@@ -130,15 +158,16 @@ func openReadOnly(path string) (*sql.DB, error) {
 }
 
 type row struct {
-	lens  string
-	start int64
-	end   int64
-	path  string
-	err   string
+	lens   string
+	start  int64
+	end    int64
+	path   string
+	err    string
+	closed int
 }
 
 func analyze(ctx context.Context, db *sql.DB, lens string, fromMS, toMS int64, opt coverage.Options) ([]coverage.Report, map[string][]string, error) {
-	q := `SELECT lens_id, start_ms, end_ms, path, COALESCE(error,'') FROM segments
+	q := `SELECT lens_id, start_ms, end_ms, path, COALESCE(error,''), COALESCE(closed,0) FROM segments
 	      WHERE start_ms < ? AND end_ms > ?`
 	args := []any{toMS, fromMS}
 	if lens != "" {
@@ -157,11 +186,11 @@ func analyze(ctx context.Context, db *sql.DB, lens string, fromMS, toMS int64, o
 	paths := map[string][]string{}
 	for rows.Next() {
 		var r row
-		if err := rows.Scan(&r.lens, &r.start, &r.end, &r.path, &r.err); err != nil {
+		if err := rows.Scan(&r.lens, &r.start, &r.end, &r.path, &r.err, &r.closed); err != nil {
 			return nil, nil, err
 		}
 		byLens[r.lens] = append(byLens[r.lens], coverage.Segment{
-			StartMS: r.start, EndMS: r.end, Path: r.path, Error: r.err,
+			StartMS: r.start, EndMS: r.end, Path: r.path, Error: r.err, Closed: r.closed != 0,
 		})
 		paths[r.lens] = append(paths[r.lens], r.path)
 	}
@@ -238,8 +267,15 @@ func printTable(reports []coverage.Report) {
 		fmt.Printf("%s  %s → %s\n", r.LensID,
 			time.UnixMilli(r.FromMS).Format("2006-01-02 15:04:05"),
 			time.UnixMilli(r.ToMS).Format("15:04:05"))
-		fmt.Printf("  window %.0fs  indexed %.0fs (%.1f%%)  gaps %d (%.0fs, longest %.0fs)  segments %d  write_errors %d\n",
-			r.WindowS, r.IndexedS, r.Coverage*100, len(r.Gaps), r.GapS, r.LongestS, r.Segments, r.WriteErrors)
+		fmt.Printf("  window %.0fs  indexed %.0fs (%.1f%% of %.0fs judged)  gaps %d (%.0fs, longest %.0fs)  segments %d  write_errors %d\n",
+			r.WindowS, r.IndexedS, r.Coverage*100, r.JudgedS, len(r.Gaps), r.GapS, r.LongestS, r.Segments, r.WriteErrors)
+		if r.UnknownS > 0 {
+			fmt.Printf("  unknown %.0fs after the snapshot (not counted as a gap)\n", r.UnknownS)
+		}
+		if r.OpenSegmentMS > 0 {
+			fmt.Printf("  open segment since %s, %.0fs indexed so far (provisional)\n",
+				time.UnixMilli(r.OpenSegmentMS).Format("01-02 15:04:05"), r.OpenS)
+		}
 		if r.ProbedS > 0 || r.Unplayable > 0 {
 			fmt.Printf("  probed %.0fs  unplayable %d\n", r.ProbedS, r.Unplayable)
 		}

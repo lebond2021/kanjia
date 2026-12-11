@@ -7,6 +7,103 @@ import (
 
 func seg(a, b int64) Segment { return Segment{StartMS: a, EndMS: b} }
 
+// A database copy stops at the moment it was taken. Reading it later with a
+// window that runs to "now" must not turn the copy boundary into an outage.
+func TestSnapshotTailIsUnknownNotAGap(t *testing.T) {
+	segs := []Segment{{StartMS: 0, EndMS: 2_400_000, Closed: true}}
+	rep := Analyze("cam#1", 0, 3_600_000, segs, nil, Options{SnapshotMS: 3_000_000})
+	if rep.UnknownS != 600 {
+		t.Fatalf("unknown = %.0fs, want 600s", rep.UnknownS)
+	}
+	if rep.JudgedS != 3000 {
+		t.Fatalf("judged = %.0fs, want 3000s", rep.JudgedS)
+	}
+	if rep.Coverage != 0.8 {
+		t.Fatalf("coverage = %.2f, want 0.80 of the judged window", rep.Coverage)
+	}
+	if len(rep.Gaps) != 1 || rep.Gaps[0].EndMS != 3_000_000 {
+		t.Fatalf("gaps = %+v, want one gap that ends at the snapshot", rep.Gaps)
+	}
+	for _, g := range rep.Gaps {
+		if g.Reason == ReasonSnapshotTail {
+			t.Fatalf("the copy boundary was classified as %q", g.Reason)
+		}
+	}
+}
+
+// Without a snapshot time the caller is saying the database is current, so the
+// whole window is judged and the old behaviour must not change.
+func TestWithoutASnapshotTheWholeWindowIsJudged(t *testing.T) {
+	rep := Analyze("cam#1", 0, 3_600_000, []Segment{{StartMS: 0, EndMS: 2_400_000, Closed: true}}, nil, Options{})
+	if rep.UnknownS != 0 || rep.JudgedS != 3600 {
+		t.Fatalf("unknown = %.0f judged = %.0f, want 0 and 3600", rep.UnknownS, rep.JudgedS)
+	}
+	if rep.Coverage != 2400.0/3600.0 {
+		t.Fatalf("coverage = %.3f, want %.3f", rep.Coverage, 2400.0/3600.0)
+	}
+}
+
+// The segment being written right now is real footage, but its end is only the
+// last flush; the report says so instead of presenting it as finished.
+func TestOpenSegmentIsReportedProvisional(t *testing.T) {
+	rep := Analyze("cam#1", 0, 10_000, []Segment{{StartMS: 0, EndMS: 6000, Closed: false}}, nil, Options{})
+	if rep.OpenSegmentMS != 0 || rep.OpenS != 6 {
+		t.Fatalf("open segment = %d (%.0fs), want 0 (6s)", rep.OpenSegmentMS, rep.OpenS)
+	}
+}
+
+// The recorder indexes a segment when it closes, so a live system always has a
+// tail hole of up to one segment length. Calling that a stop would report an
+// outage every five minutes.
+func TestTailHoleWithinOneSegmentIsIndexLag(t *testing.T) {
+	segs := []Segment{
+		{StartMS: 0, EndMS: 300_000, Closed: true},
+		{StartMS: 300_000, EndMS: 600_000, Closed: true},
+	}
+	// 82 s after the last closed segment: the one being written has no row yet.
+	rep := Analyze("cam#1", 0, 682_000, segs, nil, Options{})
+	last := rep.Gaps[len(rep.Gaps)-1]
+	if last.Reason != ReasonIndexLag {
+		t.Fatalf("tail reason = %q, want %q", last.Reason, ReasonIndexLag)
+	}
+	if rep.LagS != 82 {
+		t.Fatalf("lag = %.0fs, want 82s", rep.LagS)
+	}
+}
+
+// A tail hole longer than a segment is a real stop and must keep its own reason.
+func TestTailHoleLongerThanASegmentIsARealGap(t *testing.T) {
+	segs := []Segment{
+		{StartMS: 0, EndMS: 300_000, Closed: true},
+		{StartMS: 300_000, EndMS: 600_000, Closed: true},
+	}
+	rep := Analyze("cam#1", 0, 1_800_000, segs, nil, Options{})
+	last := rep.Gaps[len(rep.Gaps)-1]
+	if last.Reason == ReasonIndexLag {
+		t.Fatalf("a 20 minute hole was excused as index lag")
+	}
+	if rep.LagS != 0 {
+		t.Fatalf("lag = %.0fs, want 0", rep.LagS)
+	}
+}
+
+// The process that writes the footage cannot record while it is restarting, and
+// a deploy is not a camera fault.
+func TestGapAroundARestartIsAttributedToTheRestart(t *testing.T) {
+	segs := []Segment{
+		{StartMS: 0, EndMS: 300_000, Closed: true},
+		{StartMS: 305_000, EndMS: 600_000, Closed: true},
+	}
+	events := []Interval{{StartMS: 299_000, EndMS: 306_000}}
+	rep := Analyze("cam#1", 0, 600_000, segs, events, Options{Restarts: []int64{302_000}})
+	if len(rep.Gaps) != 1 {
+		t.Fatalf("gaps = %+v, want 1", rep.Gaps)
+	}
+	if rep.Gaps[0].Reason != ReasonDeployRestart {
+		t.Fatalf("reason = %q, want %q", rep.Gaps[0].Reason, ReasonDeployRestart)
+	}
+}
+
 func TestMergeJoinsOverlappingSegments(t *testing.T) {
 	got := Merge([]Segment{seg(3000, 4000), seg(0, 1000), seg(500, 2000), seg(6000, 6000)})
 	if len(got) != 2 {
