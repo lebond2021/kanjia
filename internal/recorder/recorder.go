@@ -672,9 +672,15 @@ func (r *Recorder) open(f media.Frame) error {
 		offset:    int64(len(init)),
 		audioOn:   r.audioWanted(),
 		audioRate: defaultAudioRate,
+		vStartPTS: f.PTS,
 	}
 	return nil
 }
+
+// clockWindowUS is how far apart the first audio and video timestamps of a
+// segment may be and still count as one clock. A shared clock differs by
+// milliseconds; separate origins differ by hours.
+const clockWindowUS = int64(5 * time.Second / time.Microsecond)
 
 // Close finalises the open segment, if any. Safe to call from any goroutine:
 // the camera pump, a disable request and a reconnect all reach this.
@@ -771,6 +777,18 @@ type segment struct {
 	aLastPTS   int64
 	aFrames    int
 	aBytes     int64
+
+	// vStartPTS is the source PTS of the segment's first video frame. Audio is
+	// placed on the video timeline relative to it; without that, each track was
+	// rebased to zero independently and whatever the audio queue held at the
+	// segment boundary became a permanent offset for the whole segment
+	// (measured 1.3-2.5 s, different every segment, KJ-R16-001).
+	vStartPTS int64
+	// aSharesClock is decided by the segment's first audio packet: true when the
+	// audio timestamps live on the same clock as the video ones. aPlaced records
+	// that the track's origin has been set.
+	aSharesClock bool
+	aPlaced      bool
 
 	// temporary measurement fields (KJ-R14-002); removed before release
 }
@@ -875,9 +893,34 @@ func (s *segment) addAudio(f media.Frame) error {
 		s.audioCodec = f.ACodec
 	}
 
+	// Place the track on the video timeline once, then advance by packet
+	// duration. Using the source PTS for every packet is not possible: the RTSP
+	// puller hands several packets the same timestamp (measured: 3004 packets,
+	// first three all at 0.553438 s), and mapping each one independently put
+	// them on top of each other, which decodes as silence.
+	//
+	// The first packet decides whether the two tracks share a clock. Some
+	// sources give audio its own origin (PTS from zero while video carries
+	// wall-clock microseconds); comparing those would drop the whole track.
+	lead := int64(dur) * 1_000_000 / int64(rate)
+	if !s.aPlaced {
+		s.aSharesClock = s.vStartPTS > 0 && f.PTS > 0 &&
+			f.PTS > s.vStartPTS-clockWindowUS && f.PTS < s.vStartPTS+clockWindowUS
+		if s.aSharesClock && f.PTS+lead <= s.vStartPTS {
+			// Still the previous segment's sound: the audio queue can hold
+			// seconds of it at a boundary.
+			return nil
+		}
+		s.aPlaced = true
+		if s.aSharesClock && f.PTS > s.vStartPTS {
+			s.aDTS = uint64(f.PTS-s.vStartPTS) * uint64(rate) / 1_000_000
+		}
+	}
+	dts := s.aDTS
+
 	s.seq++
 	mv := iso.NewMovie(1024 + len(f.Data))
-	mv.WriteMovieFragment(s.seq, 2, dur, uint32(len(f.Data)), iso.SampleAudio, s.aDTS, 0)
+	mv.WriteMovieFragment(s.seq, 2, dur, uint32(len(f.Data)), iso.SampleAudio, dts, 0)
 	mv.WriteData(f.Data)
 	buf := mv.Bytes()
 
@@ -885,7 +928,7 @@ func (s *segment) addAudio(f media.Frame) error {
 		return err
 	}
 	s.offset += int64(len(buf))
-	s.aDTS += uint64(dur)
+	s.aDTS = dts + uint64(dur)
 	s.aLastPTS = f.PTS
 	s.aFrames++
 	s.aBytes += int64(len(f.Data))
