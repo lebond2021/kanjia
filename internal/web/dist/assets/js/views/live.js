@@ -480,17 +480,33 @@ const track = m.body.querySelector("#ptzTrack");
   // 收到 HTTP 响应不等于看到画面。播放器一拿到响应就报 "live"，于是 0×0 的
   // <video> 也能顶着绿色「直播」（Round 13 生产截图 KJ-UI-R13-006）。徽标一律
   // 按解码状态判定，并区分「已收到数据但还没解码」。
+  //
+  // 只看 videoWidth 还不够：切换镜头或换质量后，元素上还留着上一段的尺寸，
+  // 于是绿色「直播」能顶在 0×0 的统计行上（Round 16 生产截图 KJ-R16-017）。
+  // 现在要求「上一拍之后确实有新帧或 currentTime 前进」，画面停住就退回缓冲中。
+  function frameMark(v) {
+    let frames = 0;
+    try {
+      frames = v.getVideoPlaybackQuality ? v.getVideoPlaybackQuality().totalVideoFrames : 0;
+    } catch { frames = 0; }
+    return { frames, ct: v.currentTime || 0, w: v.videoWidth || 0, h: v.videoHeight || 0 };
+  }
+
   function paintBadge(t, held) {
     if (!t || !held) return;
     const v = held.entry.video;
     const player = held.entry.player;
     const bytes = (player && player.bytes) || 0;
     const state = player && player.state;
-    const w = (v && v.videoWidth) || 0;
+    const now = frameMark(v);
+    const prev = held.mark;
+    held.mark = now;
+    const progressed = !!prev && (now.frames > prev.frames || now.ct > prev.ct + 0.05);
+    const w = now.w;
     let text = "连接中", cls = "badge";
     if (state === "reconnecting") {
       text = "重连中"; cls = "badge warn dot";
-    } else if (w > 0 && v.readyState >= 3) {
+    } else if (w > 0 && v.readyState >= 3 && progressed) {
       text = "直播"; cls = "badge ok dot";
     } else if (w > 0) {
       text = "缓冲中"; cls = "badge warn dot";
@@ -510,8 +526,11 @@ const track = m.body.querySelector("#ptzTrack");
       if (!held) continue;
       const s = held.entry.player.stats();
       const kb = held.entry.player.bytes / 1024;
+      // 统计行与徽标读同一份事实：优先元素实测尺寸，播放器统计只作补充。
+      const vw = (held.entry.video && held.entry.video.videoWidth) || 0;
+      const vh = (held.entry.video && held.entry.video.videoHeight) || 0;
       t.resEl.textContent = held.entry.player.bytes > 0
-        ? `${s.width || 0}×${s.height || 0} · ${(kb / 1024).toFixed(1)} MB 已接收`
+        ? `${vw || s.width || 0}×${vh || s.height || 0} · ${(kb / 1024).toFixed(1)} MB 已接收`
         : "尚未收到数据";
       paintBadge(t, held);
       const st = liveStats(t.camID);
