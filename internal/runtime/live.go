@@ -16,6 +16,16 @@ import (
 	"kanjia/internal/store"
 )
 
+// liveStallBound bounds how long one viewer may sit with nothing delivered.
+//
+// It mirrors the hub's ViewerKeyframeWait, but it has to live here as well: this
+// loop skips to the next keyframe on its own instead of letting the hub queue
+// overflow, so the hub cannot tell that this viewer stopped reading. A bound at
+// the consumer is the only place that covers a client which never recovers by
+// itself - an open response with no bytes is a black screen that no headless
+// player can distinguish from a dead camera.
+const liveStallBound = 15 * time.Second
+
 // LiveOptions tunes one live stream request.
 type LiveOptions struct {
 	// Codec forces an output codec. Empty means "pass the source through";
@@ -281,6 +291,13 @@ wait:
 	// Feed frames until the viewer leaves.
 	skipping := false
 	skipped := 0
+	// lastWrite is the last time a frame actually reached the encoder. It is the
+	// only honest progress signal here: this loop absorbs its own backpressure
+	// (sink.try + skip to the next keyframe), so the hub never sees the drops and
+	// its ViewerKeyframeWait can never fire for an ffmpeg-backed viewer. Without a
+	// bound of its own this session would sit on an open response writing nothing
+	// - a black screen no client can tell from a dead camera.
+	lastWrite := time.Now()
 	defer func() {
 		if skipped > 0 {
 			r.log.Info("live: skipped frames to catch up", "lens", lens, "frames", skipped)
@@ -357,11 +374,28 @@ wait:
 				// Dropping single frames would leave dangling references, so
 				// wait for an IDR before joining again.
 				if !ev.Frame.Keyframe {
+					if waited := time.Since(lastWrite); waited > liveStallBound {
+						// Nothing has reached the encoder for the whole bound:
+						// the client is not reading. End the stream so it
+						// reconnects on a fresh keyframe instead of holding an
+						// open response that will never carry a picture.
+						r.log.Warn("live: viewer stalled, closing the stream",
+							"lens", lens, "waited", waited.Round(time.Millisecond).String(),
+							"bytes", sent.Load())
+						// Kill the encoder before returning: cmd.Wait below
+						// would otherwise wait for a process that is not
+						// reading, and the response would stay open - which is
+						// the exact black screen this bound exists to end.
+						cancel()
+						endReason = "starved"
+						return nil
+					}
 					continue
 				}
 				skipping = false
 			}
 			if sink.try(ev.Frame.Data) {
+				lastWrite = time.Now()
 				continue
 			}
 			if !ev.Frame.Keyframe {
@@ -370,11 +404,24 @@ wait:
 				continue
 			}
 			// Queue is full but this is an IDR: it is the only frame that can
-			// resync the decoder, so wait for room instead of skipping it.
-			if err := sink.put(ctx, ev.Frame.Data); err != nil {
-				endReason = "client"
+			// resync the decoder, so wait for room instead of skipping it. The
+			// wait is bounded for the same reason as the skip above.
+			putCtx, putCancel := context.WithTimeout(ctx, liveStallBound)
+			err := sink.put(putCtx, ev.Frame.Data)
+			putCancel()
+			if err != nil {
+				if errors.Is(err, context.DeadlineExceeded) {
+					r.log.Warn("live: viewer stalled, closing the stream",
+						"lens", lens, "waited", liveStallBound.String(),
+						"bytes", sent.Load())
+					cancel()
+					endReason = "starved"
+				} else {
+					endReason = "client"
+				}
 				return nil
 			}
+			lastWrite = time.Now()
 		case <-copyDone:
 			endReason = "ffmpeg"
 			return nil

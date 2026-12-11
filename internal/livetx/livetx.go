@@ -46,10 +46,17 @@ func (p Params) Key() string {
 	return fmt.Sprintf("%s|%s|%d|%s|%d|%t|%t", p.Lens, p.SrcCodec, p.Height, p.Rate, p.FPS, p.Audio, p.LowBand)
 }
 
-// Spawn starts one encoder for p and returns its standard output. The runtime
-// supplies this: the encoder has to be fed from a hub subscription, which is
-// runtime knowledge, while the fan-out below is not.
-type Spawn func(ctx context.Context, p Params) (io.ReadCloser, error)
+// Spawn starts one encoder for p and returns its standard output plus whether
+// the encoder really carries audio. The runtime supplies this: the encoder has
+// to be fed from a hub subscription, which is runtime knowledge, while the
+// fan-out below is not.
+//
+// The audio answer cannot be known before the source is attached (a lens with no
+// microphone has no audio), and it is not the same question as p.Audio, which
+// only says the viewer asked for sound. Clients learn the answer through
+// Client.Audio before they write their first byte, so the HTTP layer can send
+// X-Live-Audio honestly.
+type Spawn func(ctx context.Context, p Params) (io.ReadCloser, bool, error)
 
 // Options tunes a Hub. The zero value is usable: Idle and Queue fall back to
 // defaults and Logger to a discard handler.
@@ -71,6 +78,16 @@ const (
 
 // ErrProducerClosed is returned to a client whose encoder went away.
 var ErrProducerClosed = errors.New("livetx: the shared encoder stopped")
+
+// errSpawnTimeout is what a client gets when the encoder neither started nor
+// failed inside spawnWait. It exists so a viewer can never wait forever on a
+// producer that is stuck before its first byte.
+var errSpawnTimeout = errors.New("livetx: the shared encoder did not start in time")
+
+// spawnWait bounds how long a client waits for the producer's spawn result. An
+// encoder normally starts in tens of milliseconds; the speech comes from the
+// audio decision, which may need up to half a second of source media.
+const spawnWait = 6 * time.Second
 
 // Hub owns the producers of one process.
 type Hub struct {
@@ -187,6 +204,34 @@ func (c *Client) Err() error {
 	return c.err
 }
 
+// Audio reports whether this client's stream carries sound. It waits for the
+// encoder's spawn result, which is the only honest source for that answer: a
+// viewer that asked for audio on a lens without a microphone must be told "no"
+// before the HTTP headers go out, or its first MSE append is rejected.
+func (c *Client) Audio(ctx context.Context) (bool, error) {
+	timer := time.NewTimer(spawnWait)
+	defer timer.Stop()
+	select {
+	case <-c.prod.spawned:
+		// A producer that is already gone cannot answer "does it have audio";
+		// the wrapped reason tells the viewer why instead of pretending the
+		// stream is simply silent.
+		if err := c.Err(); err != nil {
+			return false, err
+		}
+		c.prod.mu.Lock()
+		audio := c.prod.audio
+		c.prod.mu.Unlock()
+		return audio, nil
+	case <-ctx.Done():
+		return false, ctx.Err()
+	case <-c.closed:
+		return false, io.EOF
+	case <-timer.C:
+		return false, errSpawnTimeout
+	}
+}
+
 // Read returns the next bytes of the fragmented MP4 stream. It blocks until a
 // fragment is available, the client is closed, or the producer stops.
 func (c *Client) Read(p []byte) (int, error) {
@@ -228,6 +273,12 @@ type producer struct {
 	ctx    context.Context
 	stopFn context.CancelFunc
 
+	// spawned is closed once Spawn has returned, successfully or not, so a
+	// client can ask "does this encoder carry audio?" without racing the
+	// goroutine that is starting it.
+	spawned chan struct{}
+	audio   bool
+
 	mu      sync.Mutex
 	clients map[*Client]struct{}
 	init    []byte
@@ -249,6 +300,7 @@ func newProducer(p Params, opt Options) *producer {
 		ctx:     ctx,
 		stopFn:  cancel,
 		clients: make(map[*Client]struct{}),
+		spawned: make(chan struct{}),
 	}
 }
 
@@ -263,16 +315,28 @@ func (p *producer) clientCount() int {
 }
 
 func (p *producer) run() {
-	out, err := p.opt.Spawn(p.ctx, p.p)
+	out, audio, err := p.opt.Spawn(p.ctx, p.p)
+	// Publish the audio answer and release every client waiting for it, on the
+	// failure path too: a client that waits for a dead encoder is a black screen
+	// with no end.
+	p.mu.Lock()
+	p.audio = audio
+	p.mu.Unlock()
 	if err != nil {
+		// Release the waiters only after the clients have been failed: a client
+		// that wakes on spawned and then reads its own error must find one, or it
+		// would report "video only" for an encoder that never existed.
 		p.opt.Logger.Warn("livetx: encoder did not start", "lens", p.p.Lens, "err", err)
 		p.stop(fmt.Errorf("%w: %v", ErrProducerClosed, err))
+		close(p.spawned)
 		return
 	}
+	close(p.spawned)
 	defer out.Close()
 
 	p.opt.Logger.Info("livetx: shared encoder started", "lens", p.p.Lens,
-		"height", p.p.Height, "rate", p.p.Rate, "fps", p.p.FPS, "key", p.key)
+		"height", p.p.Height, "rate", p.p.Rate, "fps", p.p.FPS,
+		"audio", audio, "key", p.key)
 
 	sc := &boxScanner{}
 	buf := make([]byte, 64<<10)
@@ -391,6 +455,13 @@ func (p *producer) addClient(ctx context.Context) (*Client, error) {
 // cannot keep up loses whole fragments and then catches up at the next one: the
 // alternative is one slow phone stalling every other viewer.
 func (c *Client) offer(buf []byte) {
+	// A producer that stops between the snapshot and this call has already
+	// closed the channel; sending then would panic the encoder goroutine.
+	select {
+	case <-c.closed:
+		return
+	default:
+	}
 	select {
 	case c.ch <- buf:
 		return

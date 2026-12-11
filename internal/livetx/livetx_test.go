@@ -29,7 +29,7 @@ type scripted struct {
 }
 
 func (s *scripted) spawn(boxes ...[]byte) Spawn {
-	return func(ctx context.Context, p Params) (io.ReadCloser, error) {
+	return func(ctx context.Context, p Params) (io.ReadCloser, bool, error) {
 		s.mu.Lock()
 		s.calls++
 		s.mu.Unlock()
@@ -46,7 +46,7 @@ func (s *scripted) spawn(boxes ...[]byte) Spawn {
 			}
 			pw.Close()
 		}()
-		return pr, nil
+		return pr, false, nil
 	}
 }
 
@@ -199,7 +199,7 @@ func TestASlowViewerDoesNotStallTheProducer(t *testing.T) {
 	frag := append(box("moof", []byte("m")), box("mdat", []byte("d"))...)
 	emit := make(chan int, 8)
 	release := make(chan struct{})
-	h := New(Options{Queue: 2, Idle: time.Second, Spawn: func(ctx context.Context, p Params) (io.ReadCloser, error) {
+	h := New(Options{Queue: 2, Idle: time.Second, Spawn: func(ctx context.Context, p Params) (io.ReadCloser, bool, error) {
 		pr, pw := io.Pipe()
 		go func() {
 			pw.Write(init)
@@ -211,7 +211,7 @@ func TestASlowViewerDoesNotStallTheProducer(t *testing.T) {
 			<-release
 			pw.Close()
 		}()
-		return pr, nil
+		return pr, false, nil
 	}})
 	defer h.Close()
 	defer close(release)
@@ -276,13 +276,13 @@ func waitForEnd(t *testing.T, c *Client, d time.Duration) error {
 // silent black screen.
 func TestProducerFailureReachesEveryViewer(t *testing.T) {
 	init := box("ftyp", []byte("isom"))
-	h := New(Options{Idle: time.Second, Spawn: func(ctx context.Context, p Params) (io.ReadCloser, error) {
+	h := New(Options{Idle: time.Second, Spawn: func(ctx context.Context, p Params) (io.ReadCloser, bool, error) {
 		pr, pw := io.Pipe()
 		go func() {
 			pw.Write(init)
 			pw.CloseWithError(errors.New("ffmpeg died"))
 		}()
-		return pr, nil
+		return pr, false, nil
 	}})
 	defer h.Close()
 
@@ -392,5 +392,88 @@ func TestNoSpawnNoClient(t *testing.T) {
 	h := New(Options{})
 	if _, err := h.Acquire(context.Background(), Params{Lens: "cam#1"}); err == nil {
 		t.Fatal("acquire succeeded without a spawn function")
+	}
+}
+
+// audioSpawn is a Spawn that answers the audio question the way the runtime
+// does: only after the source has been attached.
+func audioSpawn(audio bool, init []byte) Spawn {
+	return func(ctx context.Context, p Params) (io.ReadCloser, bool, error) {
+		pr, pw := io.Pipe()
+		go func() {
+			pw.Write(init)
+			<-ctx.Done()
+			pw.Close()
+		}()
+		return pr, audio, nil
+	}
+}
+
+// TestAViewerLearnsWhetherTheShareCarriesSound is the contract that keeps the
+// shared path from silently dropping audio: the HTTP layer needs the answer
+// before it writes X-Live-Audio, so a shared viewer must be able to ask.
+func TestAViewerLearnsWhetherTheShareCarriesSound(t *testing.T) {
+	init := box("ftyp", []byte("isom"))
+	h := New(Options{Idle: time.Second, Spawn: audioSpawn(true, init)})
+	defer h.Close()
+
+	ctx := context.Background()
+	p := Params{Lens: "cam#1", Height: 720, Rate: "1200k", FPS: 25, Audio: true}
+	first, err := h.Acquire(ctx, p)
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer first.Close()
+	if audio, err := first.Audio(ctx); err != nil || !audio {
+		t.Fatalf("first viewer audio = %v, err = %v, want true", audio, err)
+	}
+
+	// A viewer that joins an existing encoder must get the same answer from the
+	// running producer, not a fresh guess.
+	late, err := h.Acquire(ctx, p)
+	if err != nil {
+		t.Fatalf("acquire late: %v", err)
+	}
+	defer late.Close()
+	if audio, err := late.Audio(ctx); err != nil || !audio {
+		t.Fatalf("late viewer audio = %v, err = %v, want true", audio, err)
+	}
+}
+
+// TestAVideoOnlyShareSaysSo covers the lens without a microphone: the viewer
+// asked for audio, the source has none, and saying "yes" would make the player
+// reject its first append.
+func TestAVideoOnlyShareSaysSo(t *testing.T) {
+	init := box("ftyp", []byte("isom"))
+	h := New(Options{Idle: time.Second, Spawn: audioSpawn(false, init)})
+	defer h.Close()
+
+	ctx := context.Background()
+	c, err := h.Acquire(ctx, Params{Lens: "cam#1", Height: 720, Rate: "1200k", FPS: 25, Audio: true})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer c.Close()
+	if audio, err := c.Audio(ctx); err != nil || audio {
+		t.Fatalf("audio = %v, err = %v, want false", audio, err)
+	}
+}
+
+// TestAudioQuestionEndsWhenTheEncoderDies keeps a failed encoder from leaving
+// viewers blocked: the answer must arrive as an error, not as a wait.
+func TestAudioQuestionEndsWhenTheEncoderDies(t *testing.T) {
+	h := New(Options{Idle: time.Second, Spawn: func(ctx context.Context, p Params) (io.ReadCloser, bool, error) {
+		return nil, false, errors.New("ffmpeg did not start")
+	}})
+	defer h.Close()
+
+	ctx := context.Background()
+	c, err := h.Acquire(ctx, Params{Lens: "cam#1", Height: 720, Rate: "1200k", FPS: 25, Audio: true})
+	if err != nil {
+		t.Fatalf("acquire: %v", err)
+	}
+	defer c.Close()
+	if _, err := c.Audio(ctx); err == nil {
+		t.Fatal("audio question succeeded for an encoder that never started")
 	}
 }

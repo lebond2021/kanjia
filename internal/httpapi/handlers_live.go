@@ -4,9 +4,33 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 
 	"kanjia/internal/runtime"
 )
+
+// liveWriteBound is how long one response write may stay unanswered before the
+// stream is ended. It bounds the socket, not the media: a viewer that keeps
+// accepting bytes is never touched, however slow it is. Without it a client
+// that stops reading holds an open response forever - the shared path blocks in
+// io.Copy and the per-viewer path blocks in ffmpeg's stdout copy, neither of
+// which can end on its own.
+const liveWriteBound = 15 * time.Second
+
+// deadlineWriter refreshes a write deadline before every write, so the bound
+// above measures "no bytes accepted", not "total stream duration".
+type deadlineWriter struct {
+	w  http.ResponseWriter
+	rc *http.ResponseController
+	d  time.Duration
+}
+
+func (d *deadlineWriter) Write(p []byte) (int, error) {
+	// ErrNotSupported is fine (HTTP/2): the connection then simply relies on
+	// the runtime-side bound.
+	_ = d.rc.SetWriteDeadline(time.Now().Add(d.d))
+	return d.w.Write(p)
+}
 
 // handleLiveMP4 streams one lens as fragmented MP4. Unless ?codec=h264 is asked
 // for, the stream is remuxed instead of transcoded, so a viewer costs almost
@@ -64,7 +88,9 @@ func (s *Server) handleLiveMP4(w http.ResponseWriter, r *http.Request) {
 			w.Header().Set("X-Live-Lane", "low")
 		}
 	}
-	if err := s.d.Live.LiveMP4(r.Context(), lens, w, opt); err != nil && r.Context().Err() == nil {
+	if err := s.d.Live.LiveMP4(r.Context(), lens,
+		&deadlineWriter{w: w, rc: http.NewResponseController(w), d: liveWriteBound},
+		opt); err != nil && r.Context().Err() == nil {
 		s.d.Log.Debug("live stream ended", "lens", lens, "err", err)
 	}
 }

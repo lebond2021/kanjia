@@ -232,7 +232,8 @@ func (r *Runtime) Start(ctx context.Context) error {
 		// The spawn function needs the hub, so the shared encoder hub is built
 		// after it. It is off by default; when off, nothing in this file runs.
 		r.tx = livetx.New(livetx.Options{Spawn: r.spawnSharedEncoder, Logger: r.log})
-		r.log.Info("live: shared transcode enabled (prototype, video only)")
+		r.log.Info("live: shared transcode enabled", "audio", r.cfg.Storage.Audio,
+			"hint", "compatible viewers of one lens share a single encoder; incompatible requests stay independent")
 	}
 	if r.cfg.AI.Enabled {
 		opt := r.aiConfig()
