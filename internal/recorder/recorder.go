@@ -825,9 +825,12 @@ func (s *segment) appendFrame(f media.Frame) error {
 	return nil
 }
 
-// addAudio writes one audio packet as its own moof+mdat on track 2. Duration
-// comes from the arrival gap, with a 20 ms default: the Xiaomi cameras send
-// 20 ms Opus packets, and a packet's own header does not carry a timestamp.
+// addAudio writes one audio packet as its own moof+mdat on track 2.
+//
+// Duration: an RTSP pull reads it from the Opus TOC (f.Samples), which is
+// exact. The Xiaomi path has no such field — those packets carry neither a
+// timestamp nor a sample count — so the arrival gap is used with a 20 ms
+// default, clamped so one late packet cannot claim a second of sound.
 func (s *segment) addAudio(f media.Frame) error {
 	if !s.audioOn {
 		return nil
@@ -837,7 +840,13 @@ func (s *segment) addAudio(f media.Frame) error {
 		rate = defaultAudioRate
 	}
 	dur := uint32(rate / 50) // 20 ms
-	if s.aLastPTS > 0 {
+	switch {
+	case f.Samples > 0:
+		d := uint32(f.Samples)
+		if d >= uint32(rate/200) && d <= uint32(rate) {
+			dur = d
+		}
+	case s.aLastPTS > 0:
 		if delta := f.PTS - s.aLastPTS; delta > 0 {
 			d := uint32(delta * int64(rate) / 1_000_000)
 			if d >= uint32(rate/200) && d <= uint32(rate) {

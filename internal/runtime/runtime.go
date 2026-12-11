@@ -77,6 +77,12 @@ type Runtime struct {
 	// asked for by name.
 	tx *livetx.Hub
 
+	// audioCap remembers what each lens really delivers, learned from the
+	// source itself (an RTSP camera only proves it has sound by sending a
+	// packet). Guarded by audioMu: sources write it from their own goroutine.
+	audioMu  sync.Mutex
+	audioCap map[string]bool
+
 	ptzMu sync.Mutex
 	ptz   *miotspec.Session
 
@@ -187,6 +193,7 @@ type cameraRun struct {
 func New(cfg config.Config, st *store.Store, log *slog.Logger) *Runtime {
 	return &Runtime{cfg: cfg, st: st, log: log, cams: make(map[string]*cameraRun),
 		camStatus: make(map[string]int), bus: newEventBus(),
+		audioCap:   make(map[string]bool),
 		httpClient: &http.Client{Timeout: 10 * time.Second}}
 }
 
@@ -395,28 +402,96 @@ func (r *Runtime) stop() {
 	}
 }
 
-// Reload reconciles the running sessions with the database.
-// audioForLens decides whether a new segment of this lens should declare an
-// audio track. The switch is global but the capability is per camera: an RTSP
-// camera is pulled with -an (internal/source/rtspsource) and never delivers
-// audio, so declaring a track there wrote an empty Opus track into every
-// segment and players showed a silent stream that looked broken (KJ-R12-003).
-// An unknown lens keeps the global answer: guessing "no audio" would silently
-// drop the sound of a camera that works.
+// audioForLens answers "should this lens write an audio track". The switch in
+// the config is the ceiling; what the camera really sends decides below it.
+//
+// RTSP used to be a flat "no" because the pull ran with -an. It now asks for the
+// track, so the answer starts as "not yet" and flips to true the moment a real
+// packet arrives (audioReporter). A camera that never sends sound therefore
+// never gets a declared-but-empty track — the failure mode KJ-R12-003, where a
+// player shows a silent audio stream for a video-only camera.
 func (r *Runtime) audioForLens(lens string) bool {
 	if !r.cfg.Storage.Audio {
 		return false
 	}
+	r.audioMu.Lock()
+	known, cap := r.audioCap[lens]
+	r.audioMu.Unlock()
+	if known {
+		return cap
+	}
 	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Second)
 	defer cancel()
+	// What the camera told us in an earlier run outranks the source kind: a
+	// restart used to start every RTSP lens silent until the first packet
+	// arrived, which left the first segment after a restart without sound.
+	if v, err := r.st.CameraAudioOfLens(ctx, lens); err == nil {
+		switch v {
+		case store.AudioYes:
+			r.rememberAudio(lens, true)
+			return true
+		case store.AudioNo:
+			r.rememberAudio(lens, false)
+			return false
+		}
+	}
 	src, err := r.st.CameraSourceOfLens(ctx, lens)
 	if err != nil {
 		r.log.Warn("recorder: audio capability unknown, keeping the global switch", "lens", lens, "err", err)
 		return true
 	}
-	return src != store.CameraSourceRTSP
+	// An RTSP lens is silent until proven otherwise: the recorder opens the
+	// segment before the pull has had time to deliver a packet.
+	if src == store.CameraSourceRTSP {
+		return false
+	}
+	return true
 }
 
+// cameraAudio reports the learned audio capability of a camera, for the source
+// that is about to be opened.
+func (r *Runtime) cameraAudio(cameraID string) int {
+	ctx, cancel := context.WithTimeout(r.ctx, 2*time.Second)
+	defer cancel()
+	rows, err := r.st.CameraAudio(ctx, cameraID)
+	if err != nil {
+		return store.AudioUnknown
+	}
+	return rows
+}
+
+// rememberAudio caches a capability for every lens of one camera.
+func (r *Runtime) rememberAudio(lens string, ok bool) {
+	r.audioMu.Lock()
+	r.audioCap[lens] = ok
+	r.audioMu.Unlock()
+}
+
+// audioReporter returns the callback an RTSP source calls once it has decoded
+// its first audio packet. Every lens of that camera learns the answer, because
+// the pull is per camera and the recorder decides per lens. The answer is also
+// written to cameras.audio so the next start does not repeat the guess.
+func (r *Runtime) audioReporter(cameraID string, lenses []string) func(bool) {
+	return func(ok bool) {
+		r.audioMu.Lock()
+		for _, l := range lenses {
+			r.audioCap[l] = ok
+		}
+		r.audioMu.Unlock()
+		ctx, cancel := context.WithTimeout(r.ctx, 3*time.Second)
+		defer cancel()
+		v := store.AudioNo
+		if ok {
+			v = store.AudioYes
+		}
+		if err := r.st.SetCameraAudio(ctx, cameraID, v); err != nil {
+			r.log.Warn("rtsp: could not remember the audio capability", "camera", cameraID, "err", err)
+		}
+		r.log.Info("rtsp: audio capability learned", "lenses", len(lenses), "audio", ok)
+	}
+}
+
+// Reload reconciles the running sessions with the database.
 func (r *Runtime) Reload(ctx context.Context) error {
 	if r.hub == nil {
 		return nil
@@ -521,6 +596,12 @@ func (r *Runtime) startCamera(ctx context.Context, c store.Camera) error {
 				Lens:     lensIDs[0],
 				Logger:   r.log,
 				OnStatus: r.setCameraStatus(c.ID),
+				// The pull asks for sound; the callback is what turns the
+				// recorder's answer from "RTSP, so probably not" into fact.
+				// A camera already known to be silent is not asked again: the
+				// extra output would cost a second demux for nothing.
+				Audio:   audio && r.cameraAudio(c.ID) != store.AudioNo,
+				OnAudio: r.audioReporter(c.ID, lensIDs),
 			})
 		}
 		// A camera imported from the account often has no LAN address at all: the

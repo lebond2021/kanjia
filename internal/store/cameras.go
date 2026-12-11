@@ -43,12 +43,12 @@ type Camera struct {
 	// where the full stream is more than the link can carry.
 	LowBandwidth bool   `json:"low_bandwidth"`
 	Host         string `json:"host"`
-	Channels  int    `json:"channels"`
-	Enabled   bool   `json:"enabled"`
-	Settings  string `json:"settings"`
-	Zones     string `json:"zones"`
-	CreatedAt int64  `json:"created_at"`
-	UpdatedAt int64  `json:"updated_at"`
+	Channels     int    `json:"channels"`
+	Enabled      bool   `json:"enabled"`
+	Settings     string `json:"settings"`
+	Zones        string `json:"zones"`
+	CreatedAt    int64  `json:"created_at"`
+	UpdatedAt    int64  `json:"updated_at"`
 }
 
 // Lens is one channel of a camera.
@@ -212,6 +212,81 @@ func (s *Store) CameraSourceOfLens(ctx context.Context, lensID string) (string, 
 		return "", fmt.Errorf("store: camera source of lens %s: %w", lensID, err)
 	}
 	return src, rows.Err()
+}
+
+// Audio capability of a camera, as stored in cameras.audio.
+//
+// Unknown is not the same as "no sound": an RTSP camera that has never been
+// opened may well carry audio, and the recorder must ask for it once to find
+// out. Only a camera that has been opened and stayed silent is AudioNo.
+const (
+	AudioUnknown = -1
+	AudioNo      = 0
+	AudioYes     = 1
+)
+
+// CameraAudio returns the learned audio capability of one camera.
+func (s *Store) CameraAudio(ctx context.Context, cameraID string) (int, error) {
+	rows, err := s.query(ctx, `SELECT audio FROM cameras WHERE id = ?`, cameraID)
+	if err != nil {
+		return AudioUnknown, fmt.Errorf("store: camera audio %s: %w", cameraID, err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return AudioUnknown, fmt.Errorf("store: camera audio %s: %w", cameraID, err)
+		}
+		return AudioUnknown, fmt.Errorf("store: camera audio %s: %w", cameraID, sql.ErrNoRows)
+	}
+	var v int
+	if err := rows.Scan(&v); err != nil {
+		return AudioUnknown, fmt.Errorf("store: camera audio %s: %w", cameraID, err)
+	}
+	return v, rows.Err()
+}
+
+// CameraAudioOfLens returns the learned audio capability of the camera a lens
+// belongs to.
+//
+// The recorder asks this when it opens a segment: a camera known to be silent
+// must not declare an Opus track (players then show a dead audio stream,
+// KJ-R12-003), and a camera known to have sound must keep it after a restart
+// without waiting for the first packet to arrive.
+func (s *Store) CameraAudioOfLens(ctx context.Context, lensID string) (int, error) {
+	rows, err := s.query(ctx,
+		`SELECT c.audio FROM lenses l JOIN cameras c ON c.id = l.camera_id WHERE l.id = ?`, lensID)
+	if err != nil {
+		return AudioUnknown, fmt.Errorf("store: camera audio of lens %s: %w", lensID, err)
+	}
+	defer rows.Close()
+	if !rows.Next() {
+		if err := rows.Err(); err != nil {
+			return AudioUnknown, fmt.Errorf("store: camera audio of lens %s: %w", lensID, err)
+		}
+		return AudioUnknown, fmt.Errorf("store: camera audio of lens %s: %w", lensID, sql.ErrNoRows)
+	}
+	var v int
+	if err := rows.Scan(&v); err != nil {
+		return AudioUnknown, fmt.Errorf("store: camera audio of lens %s: %w", lensID, err)
+	}
+	return v, rows.Err()
+}
+
+// SetCameraAudio records what a source learned about a camera's sound.
+//
+// It writes only on a change: the reporter fires once per session, and a
+// write per session would keep the WAL busy for no new information.
+func (s *Store) SetCameraAudio(ctx context.Context, cameraID string, v int) error {
+	if v != AudioNo && v != AudioYes && v != AudioUnknown {
+		return fmt.Errorf("store: camera audio %s: %d is not a capability", cameraID, v)
+	}
+	_, err := s.exec(ctx,
+		`UPDATE cameras SET audio = ?, updated_at = ? WHERE id = ? AND audio <> ?`,
+		v, time.Now().UnixMilli(), cameraID, v)
+	if err != nil {
+		return fmt.Errorf("store: set camera audio %s: %w", cameraID, err)
+	}
+	return nil
 }
 
 // ListLenses returns the lenses of one camera (or all when cameraID is empty).

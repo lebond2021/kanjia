@@ -70,6 +70,11 @@ type Frame struct {
 	ACodec   AudioCodec
 	Rate     int // samples per second, e.g. 48000
 	Channels int // 1 for the Xiaomi cameras
+	// Samples is how many audio samples this packet carries, when the source
+	// knows it (an Ogg-Opus page states it as a granule delta). Zero means
+	// unknown, and the recorder falls back to the arrival gap — which is what
+	// the Xiaomi cameras need, since their packets carry no timestamp.
+	Samples int
 }
 
 // Size returns the payload length in bytes.

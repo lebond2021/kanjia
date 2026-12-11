@@ -11,10 +11,12 @@ package rtspsource
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"os"
 	"os/exec"
 	"strconv"
 	"strings"
@@ -36,6 +38,15 @@ type Config struct {
 	// OnStatus reports the same status codes the MIoT source uses: 4 while
 	// frames are flowing, 0 when the session ends. Alerts key off 4.
 	OnStatus func(int)
+	// Audio asks for the camera's audio track. It is a request, not a fact:
+	// plenty of RTSP cameras are video only, so the pull maps the stream
+	// optionally and OnAudio reports whether packets really arrived.
+	Audio bool
+	// OnAudio is called with true once the first audio packet is decoded, and
+	// never with false — "no audio yet" and "no audio at all" look the same
+	// until a packet shows up, so the recorder treats RTSP as silent until
+	// this callback says otherwise.
+	OnAudio func(bool)
 }
 
 func (c *Config) apply() {
@@ -83,15 +94,36 @@ func (s *Source) ffmpegArgs(codec media.Codec) []string {
 	if codec == media.CodecH265 {
 		muxer = "hevc"
 	}
-	return []string{
+	args := []string{
 		"-hide_banner", "-loglevel", "error", "-nostdin",
 		"-rtsp_transport", s.cfg.Transport,
 		"-fflags", "nobuffer", "-flags", "low_delay",
 		"-i", s.cfg.URL,
-		"-an", "-c:v", "copy",
+	}
+	videoOut := []string{
+		"-map", "0:v:0", "-c:v", "copy",
 		"-bsf:v", "dump_extra=freq=keyframe",
 		"-f", muxer, "pipe:1",
 	}
+	if !s.cfg.Audio {
+		// One output: let ffmpeg pick the only stream, which is what a
+		// video-only pull has always done.
+		return append(args, append([]string{"-an"}, videoOut...)...)
+	}
+	// A second output on fd 3 carries the sound. The mapping is optional
+	// (`0:a:0?`) so a video-only camera stays a working video-only camera
+	// instead of failing the whole pull with "Stream map '0:a:0' matches no
+	// streams". Re-encoding to Opus is deliberate: the recorder's second track
+	// is an Opus sample entry, and copying G.711/AAC into it would produce a
+	// file whose track claims a codec it does not contain. One mono 48 kHz
+	// encoder per RTSP camera is the whole cost — no second upstream session.
+	return append(args,
+		append(videoOut,
+			"-map", "0:a:0?", "-c:a", "libopus", "-b:a", "48k",
+			"-ar", "48000", "-ac", "1",
+			"-f", "ogg", "pipe:3",
+		)...,
+	)
 }
 
 // Run starts ffmpeg and emits frames until the process exits or ctx is done.
@@ -119,9 +151,24 @@ func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
 	if err != nil {
 		return fmt.Errorf("rtspsource: stdout: %w", err)
 	}
+	// fd 3 is the audio pipe. The parent must close its copy of the write end
+	// after Start, otherwise the reader never sees EOF when ffmpeg exits and
+	// the pump goroutine outlives the session.
+	var audioR, audioW *os.File
+	if s.cfg.Audio {
+		audioR, audioW, err = os.Pipe()
+		if err != nil {
+			return fmt.Errorf("rtspsource: audio pipe: %w", err)
+		}
+		cmd.ExtraFiles = []*os.File{audioW}
+	}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
+		if audioR != nil {
+			audioR.Close()
+			audioW.Close()
+		}
 		return errors.New("rtspsource: closed")
 	}
 	s.cmd = cmd
@@ -133,18 +180,70 @@ func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
 	}()
 
 	if err := cmd.Start(); err != nil {
+		if audioR != nil {
+			audioR.Close()
+			audioW.Close()
+		}
 		return fmt.Errorf("rtspsource: start ffmpeg: %w", err)
 	}
-	s.cfg.Logger.Info("rtsp: streaming", "lens", s.cfg.Lens, "codec", codec.String(), "transport", s.cfg.Transport)
+	if audioW != nil {
+		audioW.Close() // the child owns the write end now
+		defer audioR.Close()
+	}
+	s.cfg.Logger.Info("rtsp: streaming", "lens", s.cfg.Lens, "codec", codec.String(),
+		"transport", s.cfg.Transport, "audio", s.cfg.Audio)
+
+	// Audio packets are collected by their own goroutine and handed over
+	// through a channel: emit is called from one goroutine only, exactly like
+	// the MIoT source, so nothing downstream has to grow a lock.
+	var audioCh chan []byte
+	if audioR != nil {
+		audioCh = make(chan []byte, 64)
+		go pumpAudio(ctx, audioR, audioCh)
+	}
 
 	splitter := media.NewAUSplitter(codec)
 	var seq uint32
 	buf := make([]byte, 64<<10)
 	var frames int
+	var audioFrames int
 	if s.cfg.OnStatus != nil {
 		defer s.cfg.OnStatus(0)
 	}
 	online := false
+	emitAudio := func() {
+		for {
+			select {
+			case pkt, ok := <-audioCh:
+				if !ok {
+					audioCh = nil
+					return
+				}
+				seq++
+				audioFrames++
+				if audioFrames == 1 && s.cfg.OnAudio != nil {
+					s.cfg.OnAudio(true)
+					s.cfg.Logger.Info("rtsp: audio present", "lens", s.cfg.Lens, "codec", "opus", "rate", 48000)
+				}
+				emit(media.Frame{
+					Audio:    true,
+					ACodec:   media.AudioOpus,
+					Rate:     48000,
+					Channels: 1,
+					// The packet states its own duration; without this the
+					// recorder would time it from arrival gaps and stretch a
+					// 60 s track to 85 s (measured, KJ-UI-R14-006).
+					Samples: media.OpusPacketSamples(pkt, 48000),
+					PTS:     time.Now().UnixMicro(),
+					Seq:     seq,
+					Lens:    s.cfg.Lens,
+					Data:    pkt,
+				})
+			default:
+				return
+			}
+		}
+	}
 	for {
 		n, err := stdout.Read(buf)
 		if n > 0 {
@@ -168,6 +267,9 @@ func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
 					Data:      au,
 				})
 			}
+			if audioCh != nil {
+				emitAudio()
+			}
 		}
 		if err != nil {
 			_ = cmd.Wait()
@@ -178,6 +280,30 @@ func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
 				return fmt.Errorf("rtspsource: stream ended after %d frames", frames)
 			}
 			return fmt.Errorf("rtspsource: read: %w", err)
+		}
+	}
+}
+
+// pumpAudio turns the Ogg-Opus byte stream on fd 3 into packets. It ends when
+// the pipe closes (ffmpeg exited or the session was cancelled) and closes out,
+// which tells the video loop to stop draining.
+//
+// A packet is dropped rather than blocking when the collector is behind: sound
+// that arrives 64 packets late is worse than sound with a hole, and the video
+// loop must never stall on audio.
+func pumpAudio(ctx context.Context, r io.ReadCloser, out chan<- []byte) {
+	defer close(out)
+	reader := media.NewOggOpusReader(r)
+	for {
+		pkt, err := reader.Next()
+		if err != nil {
+			return
+		}
+		select {
+		case out <- pkt:
+		case <-ctx.Done():
+			return
+		default:
 		}
 	}
 }
@@ -200,17 +326,38 @@ type Info struct {
 	Width  int
 	Height int
 	FPS    float64
+	// Audio reports whether the camera offers an audio stream at all. It is
+	// what the settings page shows: a video-only camera must not promise
+	// sound that can never arrive.
+	Audio      bool
+	AudioCodec string
 }
 
-// Probe asks ffprobe about the first video stream. It is used when a camera is
-// added (so a wrong URL is rejected immediately) and on the first connect.
+// probeStream is the subset of ffprobe's stream object we read. JSON is used
+// instead of the flat "key=value" printer because that printer emits fields in
+// ffprobe's own order (codec_name before codec_type), which silently made the
+// first version of this probe look for the codec in the wrong column and reject
+// every camera with "no H.264/H.265 video stream".
+type probeStream struct {
+	CodecType    string `json:"codec_type"`
+	CodecName    string `json:"codec_name"`
+	Width        int    `json:"width"`
+	Height       int    `json:"height"`
+	AvgFrameRate string `json:"avg_frame_rate"`
+}
+
+// Probe asks ffprobe about the streams. It is used when a camera is added (so
+// a wrong URL is rejected immediately) and on the first connect.
+//
+// Both stream types are asked for in one call on purpose: every probe opens a
+// second RTSP session, and a camera that allows only one connection would drop
+// the picture every time we asked twice.
 func Probe(ctx context.Context, ffprobe, url string) (Info, error) {
 	out, err := exec.CommandContext(ctx, ffprobe,
 		"-v", "error",
 		"-rtsp_transport", "tcp",
-		"-select_streams", "v:0",
-		"-show_entries", "stream=codec_name,width,height,avg_frame_rate",
-		"-of", "default=noprint_wrappers=1",
+		"-show_entries", "stream=codec_type,codec_name,width,height,avg_frame_rate",
+		"-of", "json",
 		url,
 	).Output()
 	if err != nil {
@@ -221,32 +368,41 @@ func Probe(ctx context.Context, ffprobe, url string) (Info, error) {
 		}
 		return Info{}, fmt.Errorf("probe: %s", msg)
 	}
+	var doc struct {
+		Streams []probeStream `json:"streams"`
+	}
+	if err := json.Unmarshal(out, &doc); err != nil {
+		return Info{}, fmt.Errorf("probe: %w", err)
+	}
 	info := Info{Codec: media.CodecUnknown}
-	for _, line := range strings.Split(string(out), "\n") {
-		k, v, ok := strings.Cut(strings.TrimSpace(line), "=")
-		if !ok {
-			continue
-		}
-		switch k {
-		case "codec_name":
-			switch strings.ToLower(v) {
+	for _, s := range doc.Streams {
+		switch strings.ToLower(s.CodecType) {
+		case "video":
+			if info.Codec != media.CodecUnknown {
+				continue // keep the first video stream
+			}
+			switch strings.ToLower(s.CodecName) {
 			case "h264":
 				info.Codec = media.CodecH264
 			case "hevc", "h265":
 				info.Codec = media.CodecH265
+			default:
+				continue
 			}
-		case "width":
-			info.Width, _ = strconv.Atoi(v)
-		case "height":
-			info.Height, _ = strconv.Atoi(v)
-		case "avg_frame_rate":
-			if num, den, ok := strings.Cut(v, "/"); ok {
+			info.Width, info.Height = s.Width, s.Height
+			if num, den, ok := strings.Cut(s.AvgFrameRate, "/"); ok {
 				n, _ := strconv.ParseFloat(num, 64)
 				d, _ := strconv.ParseFloat(den, 64)
 				if d > 0 {
 					info.FPS = n / d
 				}
 			}
+		case "audio":
+			if info.Audio {
+				continue
+			}
+			info.Audio = true
+			info.AudioCodec = strings.ToLower(s.CodecName)
 		}
 	}
 	if info.Codec == media.CodecUnknown {
