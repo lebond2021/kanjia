@@ -149,7 +149,7 @@ export async function render(root) {
     ${bannerHTML}
 
     <div class="section-title">${icon("cameras")}录像健康 <span class="sub">每一路现在到底有没有在写画面</span></div>
-    <div class="card flush">
+    <div class="card flush lens-health">
       <div class="table-wrap">
         <table class="tbl">
           <thead><tr><th>镜头</th><th>连接</th><th>录像</th><th class="num col-wide">近 24h 事件</th></tr></thead>

@@ -771,6 +771,8 @@ type segment struct {
 	aLastPTS   int64
 	aFrames    int
 	aBytes     int64
+
+	// temporary measurement fields (KJ-R14-002); removed before release
 }
 
 func (s *segment) elapsed(nowUS int64) int64 { return nowUS - s.startUS }
@@ -784,14 +786,29 @@ func (s *segment) add(f media.Frame) error {
 }
 
 func (s *segment) appendFrame(f media.Frame) error {
-	dur := uint32(6000) // 1/15 s at 90 kHz, the nominal camera frame rate
+	// The duration of a sample is the time between this frame and the previous
+	// one, measured on the source's arrival clock. It must be used as measured:
+	// an earlier version replaced every delta below 10 ms with the 66.7 ms
+	// nominal frame time, which turned a burst of frames (a TCP camera hands
+	// over three or four at once) into 66.7 ms each and stretched a 61 s
+	// segment to 107 s while the audio track stayed 52 s (KJ-R14-002).
+	dur := uint32(6000) // only for the first frame, whose delta does not exist
 	if s.lastPTS > 0 {
 		delta := f.PTS - s.lastPTS
 		if delta > 0 {
 			d := uint32(delta * int64(Timescale) / 1_000_000)
-			if d >= 900 && d <= Timescale {
-				dur = d
+			if d < 1 {
+				d = 1
 			}
+			if d > Timescale {
+				d = Timescale
+			}
+			dur = d
+		} else {
+			// Equal or backwards: one tick keeps the timeline monotonic without
+			// inventing time. Backwards means the clock moved, not that the
+			// camera produced a second of video.
+			dur = 1
 		}
 	}
 

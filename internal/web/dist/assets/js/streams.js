@@ -161,12 +161,15 @@ class Pool {
   // syncPill shows a small "still playing in the background" control whenever a
   // stream is alive but the live page is not on screen. Without it, four streams
   // could keep encoding with no visible way to stop them.
+  //
+  // It lives in the top status area, not in a fixed bar over the page: a fixed
+  // bar covered the player controls, the event list and the camera cards, and
+  // padding the page cannot fix an element that is positioned against the
+  // viewport (KJ-UI-R14-003). The header is on every route and is never under
+  // the page content, so nothing can be covered.
   syncPill() {
     const onLive = document.body.dataset.view === "/live";
     const show = this.entries.size > 0 && !onLive;
-    // The pill floats above the page; the layout reserves its height only while
-    // it is visible, otherwise every page keeps a permanent gap at the bottom.
-    document.body.classList.toggle("has-pill", show);
     if (!show) {
       if (this.pill) this.pill.classList.add("hide");
       return;
@@ -178,7 +181,8 @@ class Pool {
       el.innerHTML = `<span class="dot"></span><span data-role="text"></span>
         <button class="btn sm ghost" type="button" data-role="stop">停止</button>`;
       el.querySelector('[data-role="stop"]').onclick = () => this.stopAll();
-      document.body.appendChild(el);
+      const host = document.getElementById("pillHost");
+      (host || document.querySelector(".top-right") || document.body).appendChild(el);
       this.pill = el;
     }
     this.pill.classList.remove("hide");

@@ -101,6 +101,18 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;bor
 .tabs a .ic{opacity:.75}
 .tabs a.on .ic{opacity:1;color:var(--ok)}
 .top-right{display:flex;align-items:center;gap:var(--sp-2)}
+
+/* At 320 px the brand + tabs + right cluster cannot share one row: the right
+   cluster ended 10 px past the viewport and the whole page scrolled sideways
+   (measured with scrollWidth - clientWidth, Round 15). Wrap it onto its own row
+   and let the pill shrink instead of pushing the page. */
+@media (max-width:400px){
+  .topbar{flex-wrap:wrap;gap:var(--sp-2);padding:var(--sp-2) var(--sp-3)}
+  .brand{flex:1 1 auto;min-width:0;overflow:hidden;white-space:nowrap}
+  .top-right{flex:1 1 100%;justify-content:flex-end;min-width:0;gap:6px}
+  .top-right .stream-pill{max-width:150px}
+  .chip.user{max-width:88px}
+}
 .chip{display:inline-flex;align-items:center;gap:var(--sp-1);font-size:var(--fs-sm);color:var(--dim);
   border:1px solid var(--line);border-radius:var(--r-pill);padding:2px 9px;background:var(--surface-2)}
 .chip.user{max-width:140px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -787,13 +799,10 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   .tabs a.on .ic{color:var(--ok)}
   .tabs a span{display:block;max-width:100%;overflow:hidden;text-overflow:ellipsis}
   .view{padding-bottom:calc(112px + env(safe-area-inset-bottom))}
-  /* The background-playback pill sat on top of the tab bar and swallowed taps on
-     the primary navigation. Keep it above the bar, inside the safe area. */
-  .stream-pill{left:var(--sp-3);right:var(--sp-3);bottom:calc(64px + env(safe-area-inset-bottom));
-    max-width:none;justify-content:space-between}
-  /* the pill floats over the page, so the page has to leave room for both it and
-     the tab bar or the last row of a table stays hidden behind them */
-  body.has-pill .view{padding-bottom:calc(112px + 44px + env(safe-area-inset-bottom))}
+  /* The pill sits in the header, so nothing has to be reserved at the bottom
+     any more; keep the header row from overflowing instead. */
+  .stream-pill{max-width:150px}
+  .stream-pill .btn{padding:2px 6px}
   .toasts{bottom:calc(104px + env(safe-area-inset-bottom))}
   #toasts{left:var(--sp-3);right:var(--sp-3)}
   .modal-card{max-height:calc(100dvh - 32px)}
@@ -814,6 +823,33 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   -webkit-overflow-scrolling: touch;
 }
 
+/* The lens health table is the one place a phone must not scroll sideways: the
+   recording state is the answer to "is it recording", so it has to be on the
+   first screen. Two stacked lines per lens — name + camera, then connection and
+   recording state — instead of a four-column table (KJ-UI-R14-002). */
+@media (max-width:560px){
+  .lens-health .table-wrap{overflow:visible}
+  .lens-health .tbl{min-width:0}
+  .lens-health .tbl thead{display:none}
+  .lens-health .tbl,
+  .lens-health .tbl tbody,
+  .lens-health .tbl tr,
+  .lens-health .tbl td{display:block}
+  .lens-health .tbl tr{
+    display:grid;
+    grid-template-columns:1fr auto;
+    gap:6px 8px;
+    padding:10px var(--sp-3);
+    border-top:1px solid var(--line);
+  }
+  .lens-health .tbl tr:first-child{border-top:0}
+  .lens-health .tbl td{padding:0;border:0}
+  .lens-health .tbl td:nth-child(1){grid-column:1 / -1}
+  .lens-health .tbl td:nth-child(2){grid-column:1;justify-self:start}
+  .lens-health .tbl td:nth-child(3){grid-column:2;justify-self:end}
+  .lens-health .tbl td.col-wide{display:none}
+}
+
 .sel-sm {
   padding: 4px 6px;
   font-size: 12px;
@@ -821,38 +857,42 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 }
 
 /* --- live streams that outlive the view ---------------------------------- */
+/* The pill lives in the header, in normal flow: a fixed pill covered the player
+   controls, the event list and the camera cards on a phone, and page padding
+   cannot rescue an element positioned against the viewport (KJ-UI-R14-003). */
+.pill-host {
+  display: flex;
+  align-items: center;
+  min-width: 0;
+}
 .stream-pill {
-  position: fixed;
-  right: 16px;
-  bottom: 16px;
-  z-index: 60;
   display: flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
+  padding: 4px 6px 4px 10px;
   border-radius: var(--r-pill);
   background: var(--overlay-ctl);
-  backdrop-filter: blur(8px);
   border: 1px solid var(--line);
   color: var(--text);
   font-size: var(--fs-sm);
-  box-shadow: var(--shadow-2, 0 6px 20px rgba(0,0,0,.35));
+  max-width: 260px;
+}
+.stream-pill.hide { display: none; }
+.stream-pill [data-role="text"] {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .stream-pill .dot {
+  flex: none;
   width: 8px;
   height: 8px;
   border-radius: 50%;
   background: var(--ok);
 }
 .stream-pill .btn {
+  flex: none;
   padding: 2px 8px;
-}
-/* While the pill is up it owns the bottom edge: reserve its height so the last
-   row of a page (a table, the timeline, the save buttons) is never underneath
-   it. Round 14 measured 7 268 px of overlap on desktop and 15 204 px on a
-   phone before this rule existed. */
-body.has-pill .view {
-  padding-bottom: calc(var(--sp-5) + 44px);
 }
 
 /* --- progressive disclosure on the event page ---------------------------- */

@@ -536,6 +536,12 @@ export async function render(root) {
         sizeCanvas();
       };
       shot.onerror = () => {
+        const n = Number(shot.dataset.tries || "0");
+        if (n < 2) {
+          shot.dataset.tries = String(n + 1);
+          setTimeout(() => { shot.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`); }, 1200);
+          return;
+        }
         empty.textContent = "取不到画面：这个镜头现在没有解码（相机停用，或运动检测与 AI 都关了）";
         shot.removeAttribute("src");
         sizeCanvas();
@@ -731,6 +737,12 @@ export async function render(root) {
         sizeRuleCanvas();
       };
       rImg.onerror = () => {
+        const n = Number(rImg.dataset.tries || "0");
+        if (n < 2) {
+          rImg.dataset.tries = String(n + 1);
+          setTimeout(() => { rImg.src = mediaURL(`/api/preview?lens=${encodeURIComponent(id)}&ts=${Date.now()}`); }, 1200);
+          return;
+        }
         rEmpty.textContent = "取不到画面：这个镜头现在没有解码，先确认它的「检测」是开着的";
         rImg.removeAttribute("src");
         sizeRuleCanvas();

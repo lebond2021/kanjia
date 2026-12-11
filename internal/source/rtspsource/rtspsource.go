@@ -21,6 +21,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"kanjia/internal/media"
@@ -195,59 +196,94 @@ func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
 
 	// Audio packets are collected by their own goroutine and handed over
 	// through a channel: emit is called from one goroutine only, exactly like
-	// the MIoT source, so nothing downstream has to grow a lock.
+	// the MIoT source, so nothing downstream has to grow a lock. 512 packets is
+	// ten seconds of Opus, enough to ride out a video stall without dropping
+	// sound (KJ-R14-002: a 64-packet buffer lost 14% of a segment).
 	var audioCh chan []byte
+	var audioDropped atomic.Int64
 	if audioR != nil {
-		audioCh = make(chan []byte, 64)
-		go pumpAudio(ctx, audioR, audioCh)
+		audioCh = make(chan []byte, 512)
+		go pumpAudio(ctx, audioR, audioCh, &audioDropped)
 	}
+
+	// Video is read in its own goroutine. With a blocking read the audio drain
+	// only ran after each video read, so a burst of video delayed the sound and
+	// the buffer overflowed. Both streams are now consumed by the single loop
+	// below, which keeps emit on one goroutine while letting sound through at
+	// its own pace.
+	type readResult struct {
+		buf []byte
+		err error
+	}
+	readCh := make(chan readResult, 4)
+	go func() {
+		rd := make([]byte, 64<<10)
+		for {
+			n, err := stdout.Read(rd)
+			if n > 0 {
+				chunk := make([]byte, n)
+				copy(chunk, rd[:n])
+				select {
+				case readCh <- readResult{buf: chunk}:
+				case <-ctx.Done():
+					return
+				}
+			}
+			if err != nil {
+				select {
+				case readCh <- readResult{err: err}:
+				case <-ctx.Done():
+				}
+				return
+			}
+		}
+	}()
 
 	splitter := media.NewAUSplitter(codec)
 	var seq uint32
-	buf := make([]byte, 64<<10)
 	var frames int
 	var audioFrames int
 	if s.cfg.OnStatus != nil {
 		defer s.cfg.OnStatus(0)
 	}
 	online := false
-	emitAudio := func() {
-		for {
-			select {
-			case pkt, ok := <-audioCh:
-				if !ok {
-					audioCh = nil
-					return
-				}
-				seq++
-				audioFrames++
-				if audioFrames == 1 && s.cfg.OnAudio != nil {
-					s.cfg.OnAudio(true)
-					s.cfg.Logger.Info("rtsp: audio present", "lens", s.cfg.Lens, "codec", "opus", "rate", 48000)
-				}
-				emit(media.Frame{
-					Audio:    true,
-					ACodec:   media.AudioOpus,
-					Rate:     48000,
-					Channels: 1,
-					// The packet states its own duration; without this the
-					// recorder would time it from arrival gaps and stretch a
-					// 60 s track to 85 s (measured, KJ-UI-R14-006).
-					Samples: media.OpusPacketSamples(pkt, 48000),
-					PTS:     time.Now().UnixMicro(),
-					Seq:     seq,
-					Lens:    s.cfg.Lens,
-					Data:    pkt,
-				})
-			default:
-				return
-			}
+	emitAudio := func(pkt []byte) {
+		seq++
+		audioFrames++
+		if audioFrames == 1 && s.cfg.OnAudio != nil {
+			s.cfg.OnAudio(true)
+			s.cfg.Logger.Info("rtsp: audio present", "lens", s.cfg.Lens, "codec", "opus", "rate", 48000)
 		}
+		emit(media.Frame{
+			Audio:    true,
+			ACodec:   media.AudioOpus,
+			Rate:     48000,
+			Channels: 1,
+			// The packet states its own duration; without this the recorder
+			// would time it from arrival gaps and stretch a 60 s track to 85 s
+			// (measured, KJ-UI-R14-006).
+			Samples: media.OpusPacketSamples(pkt, 48000),
+			PTS:     time.Now().UnixMicro(),
+			Seq:     seq,
+			Lens:    s.cfg.Lens,
+			Data:    pkt,
+		})
 	}
-	for {
-		n, err := stdout.Read(buf)
-		if n > 0 {
-			for _, au := range splitter.Feed(buf[:n]) {
+	var readErr error
+	for readErr == nil {
+		select {
+		case pkt, ok := <-audioCh:
+			if !ok {
+				audioCh = nil // sound ended; keep reading video
+				continue
+			}
+			emitAudio(pkt)
+		case res := <-readCh:
+			if res.err != nil {
+				readErr = res.err
+				continue
+			}
+			for _, au := range splitter.Feed(res.buf) {
 				key, params := media.Classify(codec, au)
 				seq++
 				frames++
@@ -267,31 +303,46 @@ func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
 					Data:      au,
 				})
 			}
-			if audioCh != nil {
-				emitAudio()
-			}
-		}
-		if err != nil {
-			_ = cmd.Wait()
-			if tail := strings.TrimSpace(stderr.String()); tail != "" {
-				return fmt.Errorf("rtspsource: %s", lastLine(tail))
-			}
-			if errors.Is(err, io.EOF) {
-				return fmt.Errorf("rtspsource: stream ended after %d frames", frames)
-			}
-			return fmt.Errorf("rtspsource: read: %w", err)
 		}
 	}
+	if audioCh != nil {
+		for {
+			select {
+			case pkt, ok := <-audioCh:
+				if !ok {
+					audioCh = nil
+				} else {
+					emitAudio(pkt)
+				}
+			default:
+				audioCh = nil
+			}
+			if audioCh == nil {
+				break
+			}
+		}
+	}
+	if n := audioDropped.Load(); n > 0 {
+		s.cfg.Logger.Warn("rtsp: audio packets dropped", "lens", s.cfg.Lens, "dropped", n)
+	}
+	_ = cmd.Wait()
+	if tail := strings.TrimSpace(stderr.String()); tail != "" {
+		return fmt.Errorf("rtspsource: %s", lastLine(tail))
+	}
+	if errors.Is(readErr, io.EOF) {
+		return fmt.Errorf("rtspsource: stream ended after %d frames", frames)
+	}
+	return fmt.Errorf("rtspsource: read: %w", readErr)
 }
 
 // pumpAudio turns the Ogg-Opus byte stream on fd 3 into packets. It ends when
 // the pipe closes (ffmpeg exited or the session was cancelled) and closes out,
 // which tells the video loop to stop draining.
 //
-// A packet is dropped rather than blocking when the collector is behind: sound
-// that arrives 64 packets late is worse than sound with a hole, and the video
-// loop must never stall on audio.
-func pumpAudio(ctx context.Context, r io.ReadCloser, out chan<- []byte) {
+// A packet is dropped rather than blocking when the collector is behind, and
+// the drop is counted: silent loss is what made a 60 s segment carry 52 s of
+// sound before anyone noticed (KJ-R14-002).
+func pumpAudio(ctx context.Context, r io.ReadCloser, out chan<- []byte, dropped *atomic.Int64) {
 	defer close(out)
 	reader := media.NewOggOpusReader(r)
 	for {
@@ -304,6 +355,7 @@ func pumpAudio(ctx context.Context, r io.ReadCloser, out chan<- []byte) {
 		case <-ctx.Done():
 			return
 		default:
+			dropped.Add(1)
 		}
 	}
 }

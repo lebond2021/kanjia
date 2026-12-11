@@ -615,6 +615,12 @@ func sanitizeLens(lens string) string {
 	return string(out)
 }
 
+// ErrPreviewNotReady means the lens exists but no frame has been decoded yet.
+// It is a transient state (a few hundred milliseconds after start, or while the
+// upstream is reconnecting), not a missing resource — the HTTP layer answers it
+// with 425 + Retry-After instead of 404 (KJ-R13-001).
+var ErrPreviewNotReady = errors.New("preview: no frame yet")
+
 // PreviewJPEG encodes the newest grayscale frame of one lens. It is used by the
 // UI while a live stream is not yet available and by the diagnostics page.
 func (r *Runtime) PreviewJPEG(lens string) ([]byte, error) {
@@ -632,7 +638,7 @@ func (r *Runtime) PreviewJPEG(lens string) ([]byte, error) {
 	}
 	snap := m.lastFrame.Load()
 	if snap == nil || len(snap.RGB) == 0 {
-		return nil, store.ErrNotFound
+		return nil, ErrPreviewNotReady
 	}
 	return encodeJPEG(decode.Frame{RGB: snap.RGB, W: snap.W, H: snap.H, At: snap.At}, nil, 75)
 }
