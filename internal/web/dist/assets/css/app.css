@@ -641,7 +641,8 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   /* 镜头条与控件行在窄屏必须能自己横向滚动，否则它们的 min-content 会把整页撑宽
      （生产 390 视口实测 159 px、320 视口 229 px，KJ-UI-R14-001）。 */
   .view,.pb-main,.pb-player{min-width:0}
-  .pb-side>div{min-width:0;max-width:100%;overflow-x:auto;flex:1 1 auto}
+  .pb-side>section{min-width:0;max-width:100%}
+  .pb-side>section>div{min-width:0;max-width:100%;overflow-x:auto}
   .pctl{flex-wrap:wrap}
   .pb{grid-template-columns:minmax(0,1fr)}
   .pb-side{position:static;display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);
