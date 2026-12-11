@@ -139,3 +139,6 @@ Kanjia 是一个自托管的 NVR：Go + SQLite + FFmpeg + ONNX，前端是无构
 - **返回前记得 `cancel()`。** `live.go` 里冻结 ffmpeg 后即使打了 15 秒告警，延迟的 `cmd.Wait()` 仍会等它读完，响应继续挂着（实测 40 秒才关）。
 - **共享编码默认关闭。** `internal/livetx` 只在 `stream.shared_transcode: true`（或 `KANJIA_LIVE_SHARED_TRANSCODE=1`）时生效，生产未启用；要开先拿冷/热分离的配对数据。
 - **告警延迟不是门限值。** 45 秒门限 + 60 秒评估周期 = 45–105 秒窗口，实测摄像头侧 80.2 秒；文档只能写窗口，不能写「45 秒就报警」。
+- **`medialab.py --shared` 会把开关写进实验室配置。** 应用读到环境变量后会持久化 `stream.shared_transcode: true`，下一轮不带 `--shared` 起跑仍然是共享模式，配对测量会静默失真（Round 12 的 D5 就这么来的）。做"独立"对照组前先改配置或数 x264 确认。
+- **`deploy_guard.py post` 读的是本机路径。** `pre --baseline <path>` 把基线写在本机（并在 `pre` 里打印路径），`post` 必须带同一个 `--baseline`；把基线传到宿主机 `/tmp` 没有用。
+- **`shots.py` 是"整轮重写索引"的。** 用 `--only` 补拍单页会把 `screenshot-index.json` 覆盖成只剩那一页；补拍后要么重建索引，要么先备份。

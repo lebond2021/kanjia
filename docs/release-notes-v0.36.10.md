@@ -66,6 +66,6 @@
 
 ## 八、验证记录
 
-- `go build ./...`、`go vet ./...` 通过；31 个测试包全通过；`internal/livetx`、`internal/hub`、`internal/runtime`、`internal/recorder`、`internal/httpapi` 的 race 检查通过。
+- `go build ./...`、`go vet ./...` 通过；全部测试包通过；`internal/livetx`、`internal/hub`、`internal/runtime`、`internal/recorder`、`internal/httpapi` 的 race 检查通过。
 - 编码检查 769 个文件 0 问题；凭据扫描 0 命中；前端语法检查 20 个文件 0 问题。
 - 发布二进制：`kanjiad-linux-amd64`，20,872,496 字节，sha256 `c31c9f37d101c8108a9c3136d618c5d80c0184e772ea92adf388adf84af34be7`，`-version` 自报 `kanjia v0.36.10 (62f620b)`。

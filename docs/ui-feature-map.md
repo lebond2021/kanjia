@@ -80,7 +80,7 @@
 | 逐帧/±10 秒/上下一段 | 客户端 | 可用 | 控制栏 | E2E | 同上 |
 | 截图 | 客户端 canvas | 可用 | 控制栏 | E2E | — |
 | 导出计划 → 下载 | `POST /api/export/plan`、`GET /api/export` | 可用 | 控制栏「导出」 | E2E | `desktop/playback-export.png` |
-| 导出进度/取消 | — | UI 不完整 | — | E2E | 见 KJ-UI-R12-018 |
+| 导出进度/取消 | — | UI 不完整 | — | E2E | 见 KJ-UI-R12-018（未修） |
 
 ### 4.4 多镜头 `#/sync`
 
@@ -144,12 +144,12 @@
 
 | 接口 | 能力 | 判断 | 处理 |
 | --- | --- | --- | --- |
-| `GET /api/cameras/health` | 每镜头写入/关键帧/观看者/掉线时长 | 运维需要，但概览只用了摘要 | 建议并入运维页做「媒体」标签（KJ-UI-R12-020） |
+| `GET /api/cameras/health` | 每镜头写入/关键帧/观看者/掉线时长 | 运维需要，但概览只用了摘要 | 建议并入运维页做「媒体」标签（KJ-UI-R12-020，已修） |
 | `GET /api/timeline` | 事件+录像合并时间线 | 回放页自己算，接口无人用 | 观察；重复实现，登记不删 |
 | `GET /api/faces/clusters` | 未命名人脸聚类 | 人脸流程里有候选确认，聚类视图未做 | 待设计 |
 | `GET /api/schedules/now` | 当前生效的计划 | 界面用整表推断 | 可并入相机详情 |
 | `GET /api/events/stats` | 事件统计 | 概览已用（柱状图） | 已用，移出本表 |
-| `GET /api/events/stream` | SSE 实时事件 | 事件页只有手动刷新 | 本轮接入（KJ-UI-R12-019） |
+| `GET /api/events/stream` | SSE 实时事件 | 事件页只有手动刷新 | 本轮接入（KJ-UI-R12-019，已修） |
 | `GET /api/webrtc/viewers` | 当前 WebRTC 观看者 | 诊断用 | 并入运维媒体标签 |
 | `POST /api/faces/files/reconcile` | 人脸文件与索引对账 | 维护动作 | 并入设置→备份与诊断 |
 | `POST /api/faces/scan/pause\|resume\|cancel` | 回扫控制 | 界面用动态模板调用 | 已用，移出本表 |
@@ -187,8 +187,8 @@
 | KJ-UI-R12-011 回放时间轴被舞台挤到屏幕外 | 舞台最大高度按视口计算 | `desktop/playback.png` |
 | KJ-UI-R12-012 停录在概览看不见 | 概览新增停录/离线横幅 | `desktop/overview-record-gap.png` |
 | KJ-UI-R12-013 移动端镜头表挤成竖条 | 窄屏给表格最小宽度 | `mobile/cameras.png` |
-| KJ-UI-R12-014 告警埋在维护页第 5 张卡片 | 告警卡提到维护页首位，文案改成「45 秒没有写入画面」 | `desktop/settings-maint-record-gap.png` |
-| KJ-UI-R12-015 告警历史无入口 | 告警卡加「全部（含已恢复）」范围切换，显示恢复时间 | 同上 |
+| KJ-UI-R12-016 告警埋在维护页第 5 张卡片 | 告警卡提到维护页首位，文案改成「45 秒没有写入画面」 | `desktop/settings-maint-record-gap.png` |
+| KJ-UI-R12-017 告警历史无入口 | 告警卡加「全部（含已恢复）」范围切换，显示恢复时间 | 同上 |
 
 ## 9. 缺失与待设计
 
@@ -206,3 +206,15 @@
 
 完整索引见 `runs/r12/ui/screenshot-index.json`；总览图见 `runs/r12/ui/overview-*.png`。
 截图不入库，按需打包（`runs/r12/ui-<版本>.zip`），对外交付前统一脱敏。
+
+## 本轮新增号码（与 AUDIT-ROUND-12 对齐）
+
+| ID | 问题 | 状态 |
+|---|---|---|
+| KJ-UI-R12-014 | /api/preview 一直 401（缓存击穿参数与令牌同名） | 已修 |
+| KJ-UI-R12-015 | 新账号首次登录后处处 403，没有改密表单 | 已修 |
+| KJ-UI-R12-016 | 告警卡埋在维护页第 5 位 | 已修 |
+| KJ-UI-R12-017 | 告警历史（已恢复）无入口 | 已修 |
+| KJ-UI-R12-018 | 导出没有进度与取消 | 未修 |
+| KJ-UI-R12-019 | 事件页只能手动刷新 | 已修（SSE） |
+| KJ-UI-R12-020 | 媒体健康没有入口 | 已修（运维·媒体状态） |
