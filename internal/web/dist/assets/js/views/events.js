@@ -66,29 +66,6 @@ export function render(root, query = {}) {
       <div class="chips" id="evTypes" role="group" aria-label="事件类型">
         ${TYPES.map((t) => `<button class="chip-btn ${t.k === state.type ? "on" : ""}" data-type="${t.k}">${t.label}</button>`).join("")}
       </div>
-      <label class="toolbar-field grow"><span>搜索</span>
-        <input id="evQ" type="search" placeholder="车 昨天 / 人名 / 规则名" autocomplete="off">
-      </label>
-      <button class="chip-btn" id="evClip" title="只看已经生成切片的事件">有切片</button>
-      <span class="chip-btn hide" id="evPersonChip" title="点击取消">
-        <span id="evPersonName"></span> ${icon("x")}
-      </span>
-      <label class="toolbar-field"><span>人物</span>
-        <select id="evPerson"><option value="">全部人物</option></select>
-      </label>
-      <label class="toolbar-field"><span>镜头</span>
-        <select id="evLens">
-          <option value="">全部镜头</option>
-          ${lenses.map((l) => `<option value="${esc(l.id)}" ${l.id === state.lens ? "selected" : ""}>${esc(l.name)}</option>`).join("")}
-        </select>
-      </label>
-      <label class="toolbar-field"><span>状态</span>
-        <select id="evHandled">
-          <option value="">全部</option>
-          <option value="0">未处理</option>
-          <option value="1">已处理</option>
-        </select>
-      </label>
       <label class="toolbar-field"><span>时间</span>
         <select id="evRange">
           <option value="1d">今天</option>
@@ -97,18 +74,49 @@ export function render(root, query = {}) {
           <option value="all">全部</option>
         </select>
       </label>
+      <details class="ev-more" id="evMore">
+        <summary class="chip-btn" id="evMoreBtn">更多筛选<span class="ev-more-state" id="evMoreState"></span></summary>
+        <div class="ev-more-body">
+          <label class="toolbar-field grow"><span>搜索</span>
+            <input id="evQ" type="search" placeholder="车 昨天 / 人名 / 规则名" autocomplete="off">
+          </label>
+          <button class="chip-btn" id="evClip" title="只看已经生成切片的事件">有切片</button>
+          <span class="chip-btn hide" id="evPersonChip" title="点击取消">
+            <span id="evPersonName"></span> ${icon("x")}
+          </span>
+          <label class="toolbar-field"><span>人物</span>
+            <select id="evPerson"><option value="">全部人物</option></select>
+          </label>
+          <label class="toolbar-field"><span>镜头</span>
+            <select id="evLens">
+              <option value="">全部镜头</option>
+              ${lenses.map((l) => `<option value="${esc(l.id)}" ${l.id === state.lens ? "selected" : ""}>${esc(l.name)}</option>`).join("")}
+            </select>
+          </label>
+          <label class="toolbar-field"><span>状态</span>
+            <select id="evHandled">
+              <option value="">全部</option>
+              <option value="0">未处理</option>
+              <option value="1">已处理</option>
+            </select>
+          </label>
+        </div>
+      </details>
     </div>
 
     <div class="chips hide" id="evParsed" aria-live="polite"></div>
 
-    <div class="card ev-density" id="evDensity">
-      <div class="ev-den-head">
-        <span id="evDenTitle">事件密度</span>
-        <span class="grow"></span>
-        <button class="btn sm ghost hide" id="evDenClear">${icon("x")}清除小时筛选</button>
+    <details class="ev-den-wrap" id="evDenWrap">
+      <summary class="ev-den-sum">事件密度<span class="dim">按小时看今天什么时候最忙</span></summary>
+      <div class="card ev-density" id="evDensity">
+        <div class="ev-den-head">
+          <span id="evDenTitle">事件密度</span>
+          <span class="grow"></span>
+          <button class="btn sm ghost hide" id="evDenClear">${icon("x")}清除小时筛选</button>
+        </div>
+        <canvas id="evDenCanvas" height="64" role="img" aria-label="事件密度"></canvas>
       </div>
-      <canvas id="evDenCanvas" height="64" role="img" aria-label="事件密度"></canvas>
-    </div>
+    </details>
 
     <div class="row hide" id="evBatch">
       <span class="badge blue" id="evSelCount">已选 0</span>
@@ -176,6 +184,7 @@ export function render(root, query = {}) {
       state.total = typeof d.total === "number" ? d.total : state.items.length;
       renderGrid();
       renderParsed(d.parsed);
+      updateMoreState();
       $("evCount").textContent = state.total === state.items.length
         ? `${state.total} 条`
         : `${state.items.length} / ${state.total} 条`;
@@ -602,6 +611,22 @@ export function render(root, query = {}) {
     }, 300);
   };
   $("evRange").onchange = (e) => { state.range = e.target.value; state.hour = null; $("evDenClear").classList.add("hide"); drawDensity(); load(true); };
+
+  // A phone cannot afford a filter wall above the list: the common controls
+  // (type + range) stay on the first screen, the rest lives behind one
+  // disclosure whose label says how many conditions are active. On a desktop
+  // both are open by default, so nothing moved for a mouse user.
+  if (window.matchMedia("(min-width:721px)").matches) {
+    $("evMore").open = true;
+    $("evDenWrap").open = true;
+  }
+  function updateMoreState() {
+    const n = [state.q, state.lens, state.handled, state.clip, state.person ? "1" : ""].filter(Boolean).length;
+    const el = $("evMoreState");
+    if (el) el.textContent = n ? ` · ${n} 项已设` : "";
+  }
+  $("evMore").addEventListener("toggle", updateMoreState);
+  updateMoreState();
   $("evReload").onclick = () => { drawDensity(); load(true); };
   $("evClearSel").onclick = () => {
     state.selected.clear();

@@ -163,10 +163,17 @@ export async function render(root, query = {}) {
         p.segId = -1;
         p.hasSeg = false;
         p.el.classList.add("off");
-        state.textContent = "";
+        // The pane used to go black and say nothing: the "no recording here"
+        // line shipped with the class that hides it, so a lens that is not
+        // recording (or has no footage at this instant) looked like a failure.
+        const off = p.el.querySelector(".sync-off");
+        if (off) off.classList.remove("hide");
+        state.textContent = "没有录像";
         continue;
       }
       p.el.classList.remove("off");
+      const offMsg = p.el.querySelector(".sync-off");
+      if (offMsg) offMsg.classList.add("hide");
       const offset = Math.max(0, (clock - seg.start_ms) / 1000);
       const { url, seek: at, baseMS } = paneURL(seg, offset);
       p.segId = seg.id;

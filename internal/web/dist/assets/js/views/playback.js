@@ -1,6 +1,6 @@
 // views/playback.js — day timeline + seamless segment playback.
 
-import { api, mediaURL, download, downloadStream } from "../api.js";
+import { api, mediaURL, download } from "../api.js";
 import { S, lensList } from "../store.js";
 import { esc, fmtB, fmtDur, fmtHM, fmtHMS, labelOf, colorOf, dayStart, dayKey, pad, TYPE_LABEL } from "../util.js";
 import { confirmDialog, modal, toast, empty, icon } from "../ui.js";
@@ -822,52 +822,31 @@ export async function render(root, query = {}) {
     if (plan.truncated) text += `\n段数超过 600，只导出最早的 600 段。`;
     const ok = await confirmDialog({ title: "导出录像", text, okText: "开始导出" });
     if (!ok) return;
-    const stem = `kanjia-${lens.replace(/[^A-Za-z0-9]+/g, "-")}-${fmtHMS(from).replace(/:/g, "")}-${fmtHMS(to).replace(/:/g, "")}.mp4`;
     const url = `/api/export?lens=${encodeURIComponent(lens)}&from=${from}&to=${to}`;
-    // 导出是流式响应，服务端不发 Content-Length（长度取决于有多少段真有画面），
-    // 所以这里只报"已接收多少"，不编造百分比。取消即 abort fetch，服务端写入失败
-    // 后会自己结束这次导出。
-    const ctl = new AbortController();
+    // 大文件走浏览器原生下载：服务端是流式响应、不发 Content-Length，用 fetch 读完
+    // 再拼 Blob 会把整段录像压在标签页内存里（上一轮实测一个 276 MB 的导出），
+    // 而且进度条只能显示"已接收多少"这种没有分母的数字。交给下载栏更诚实：
+    // 浏览器自己落盘、自己报进度，取消下载会让服务端写入失败并结束这次导出。
+    //
+    // 用隐藏 iframe 而不是 <a download>：这段代码在 await 之后才执行，用户手势已经
+    // 用掉了，Chrome 会把合成点击的下载拦掉（实测 Playwright 里 180 秒都没有
+    // download 事件）。iframe 导航靠服务端的 Content-Disposition: attachment 落盘，
+    // 不需要手势。
+    const frame = document.createElement("iframe");
+    frame.style.display = "none";
+    frame.src = mediaURL(url);
+    document.body.appendChild(frame);
+    setTimeout(() => frame.remove(), 120000);
     const m = modal({
-      title: "导出录像",
+      title: "已开始导出",
       html: `<div class="exp-prog">
-        <div class="dim" id="expPhase">正在读取录像…</div>
-        <div class="exp-bar"><span id="expBar"></span></div>
-        <div class="mono fs-12" id="expBytes">已接收 0 B</div>
-        <div class="dim fs-12" style="margin-top:8px">共 ${plan.segments} 段 · 约 ${fmtB(plan.bytes)}${gaps ? ` · ${gaps} 处空隙` : ""}。文件会保存在浏览器默认下载目录。</div>
+        <div class="dim" id="expPhase">浏览器正在下载这个文件。</div>
+        <div class="mono fs-12" id="expBytes">${plan.segments} 段 · 约 ${fmtB(plan.bytes)}${gaps ? ` · ${gaps} 处空隙` : ""}</div>
+        <div class="dim fs-12" style="margin-top:8px">进度见浏览器的下载栏；要中止就在那里取消，服务端会随之停止写入。这里不显示百分比，因为服务端不提供文件大小。</div>
       </div>`,
-      footer: `<button class="btn sm subtle" id="expCancel">取消导出</button>`,
+      footer: `<button class="btn sm" id="expClose">关闭</button>`,
     });
-    let cancelled = false;
-    const stop = (why) => {
-      if (cancelled) return;
-      cancelled = true;
-      ctl.abort();
-      m.close();
-      if (why) toast(why, "warn");
-    };
-    m.foot.querySelector("#expCancel").onclick = () => stop("已取消导出");
-    try {
-      const got = await downloadStream(url, stem, {
-        signal: ctl.signal,
-        onProgress: (n, total) => {
-          const bar = m.body.querySelector("#expBar");
-          const lab = m.body.querySelector("#expBytes");
-          if (lab) lab.textContent = total ? `已接收 ${fmtB(n)} / ${fmtB(total)}` : `已接收 ${fmtB(n)}`;
-          if (bar && total) bar.style.width = `${Math.min(100, (n / total) * 100)}%`;
-          else if (bar) bar.style.width = "100%", bar.classList.add("indet");
-        },
-      });
-      if (cancelled) return;
-      m.body.querySelector("#expPhase").textContent = "已保存到下载目录";
-      m.foot.querySelector("#expCancel").textContent = "关闭";
-      m.foot.querySelector("#expCancel").onclick = () => m.close();
-      toast(`导出完成 ${fmtB(got)}`, "ok");
-    } catch (e) {
-      if (cancelled || e.name === "AbortError") return;
-      m.close();
-      toast(e.message || "导出失败", "err");
-    }
+    m.foot.querySelector("#expClose").onclick = () => m.close();
   };
   // 低频控制收进"更多"：手机上原来的控制条会折成四行，把时间轴挤到屏幕外，
   // 而时间轴才是找录像时最常用的东西。桌面端这些按钮仍然全部可见。

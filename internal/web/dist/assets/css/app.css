@@ -132,7 +132,10 @@ input:focus-visible,select:focus-visible,textarea:focus-visible{outline:none;bor
   overflow:hidden;text-overflow:ellipsis}
 .stat .s{color:var(--faint);font-size:var(--fs-sm);margin-top:2px;
   font-variant-numeric:tabular-nums;min-height:1.4em}
-.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--sp-4)}
+/* min(320px,100%): a 320 px phone has less than 320 px of content box, and a
+   bare minmax(320px,…) then forces the page 12 px wider than the screen
+   (measured at 320×720 on 概览 and 多镜头). */
+.grid-2{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:var(--sp-4)}
 .grid-3{display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:var(--sp-4)}
 .row{display:flex;align-items:center;gap:var(--sp-2);flex-wrap:wrap}
 .row.tight{gap:6px}
@@ -536,7 +539,7 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 .ev-type .ev-face-btn{color:var(--info);font-weight:500;overflow:hidden;text-overflow:ellipsis}
 .ev-rule{display:flex;align-items:center;gap:6px;padding:0 10px var(--sp-2) var(--sp-3);font-size:var(--fs-xs);color:var(--faint)}
 .ev-rule svg{width:12px;height:12px}
-.sync-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(320px,1fr));gap:var(--sp-3);margin:var(--sp-3) 0}
+.sync-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:var(--sp-3);margin:var(--sp-3) 0}
 .sync-pane{position:relative;margin:0;background:var(--black);border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden}
 .sync-pane video{display:block;width:100%;aspect-ratio:16/9;background:#000;object-fit:contain}
 .sync-pane figcaption{display:flex;align-items:center;gap:var(--sp-2);padding:6px 10px;font-size:var(--fs-xs);color:var(--faint);border-top:1px solid var(--line)}
@@ -633,7 +636,9 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   .view{padding:var(--sp-3)}
   .page-head{margin-bottom:var(--sp-3)}
   .page-head h2{font-size:var(--fs-lg)}
-  .pb{grid-template-columns:1fr}
+  /* minmax(0,1fr)：1fr 的下限是内容的 min-content，宽控件会把整页撑出横向滚动
+     （390 视口实测溢出 172 px，KJ-UI-R14-001）。 */
+  .pb{grid-template-columns:minmax(0,1fr)}
   .pb-side{position:static;display:flex;flex-wrap:wrap;gap:var(--sp-2) var(--sp-3);
     align-items:center;padding:10px var(--sp-3)}
   .pb-side section{border:0;padding:0}
@@ -684,8 +689,12 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 }
 /* 手机上没有空间时收起次要列，而不是把整页撑出横向滚动（KJ-UI-R13-001）。 */
 @media (max-width:560px){.col-wide{display:none}}
-/* 回放页在 320 px 下由侧栏（7 天日期条）把整页撑宽，日期条自己滚动即可。 */
+/* 回放页在 320 px 下由侧栏（7 天日期条）把整页撑宽，日期条自己滚动即可。
+   minmax(0,1fr) 而不是 1fr：1fr 的最小值是内容的 min-content，一个宽控件
+   （日期条、控制条、画布）就能把整个网格撑到 550 px，实测 390 视口溢出 172 px
+   （KJ-UI-R14-001）。 */
 @media (max-width:560px){
+  .pb{grid-template-columns:minmax(0,1fr)}
   .pb,.pb-side,.pb-main,.pb-player{min-width:0}
   .daystrip{width:100%;overflow-x:auto;overflow-y:hidden}
   .daystrip > *{flex:0 0 auto}
@@ -776,6 +785,9 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
      the primary navigation. Keep it above the bar, inside the safe area. */
   .stream-pill{left:var(--sp-3);right:var(--sp-3);bottom:calc(64px + env(safe-area-inset-bottom));
     max-width:none;justify-content:space-between}
+  /* the pill floats over the page, so the page has to leave room for both it and
+     the tab bar or the last row of a table stays hidden behind them */
+  body.has-pill .view{padding-bottom:calc(112px + 44px + env(safe-area-inset-bottom))}
   .toasts{bottom:calc(104px + env(safe-area-inset-bottom))}
   #toasts{left:var(--sp-3);right:var(--sp-3)}
   .modal-card{max-height:calc(100dvh - 32px)}
@@ -829,6 +841,42 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 .stream-pill .btn {
   padding: 2px 8px;
 }
+/* While the pill is up it owns the bottom edge: reserve its height so the last
+   row of a page (a table, the timeline, the save buttons) is never underneath
+   it. Round 14 measured 7 268 px of overlap on desktop and 15 204 px on a
+   phone before this rule existed. */
+body.has-pill .view {
+  padding-bottom: calc(var(--sp-5) + 44px);
+}
+
+/* --- progressive disclosure on the event page ---------------------------- */
+.ev-more { margin-left: auto; }
+.ev-more > summary { list-style: none; cursor: pointer; }
+.ev-more > summary::-webkit-details-marker { display: none; }
+.ev-more-state { color: var(--dim); font-size: var(--fs-xs); }
+.ev-more-body {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--sp-2);
+  margin-top: var(--sp-2);
+  padding: var(--sp-3);
+  border: 1px solid var(--line);
+  border-radius: var(--r-md);
+  background: var(--surface-2, var(--surface));
+}
+.ev-den-wrap > summary { list-style: none; cursor: pointer; }
+.ev-den-wrap > summary::-webkit-details-marker { display: none; }
+.ev-den-sum {
+  display: flex;
+  align-items: baseline;
+  gap: var(--sp-2);
+  padding: var(--sp-2) 0;
+  font-weight: 500;
+}
+/* The technical block on 概览 is a disclosure, not a permanent wall of numbers. */
+.ov-tech > summary { list-style: none; cursor: pointer; }
+.ov-tech > summary::-webkit-details-marker { display: none; }
 
 /* --- carousel layout on the live wall ----------------------------------- */
 .grid-live.carousel {

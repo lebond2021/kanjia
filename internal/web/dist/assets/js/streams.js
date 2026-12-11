@@ -164,6 +164,9 @@ class Pool {
   syncPill() {
     const onLive = document.body.dataset.view === "/live";
     const show = this.entries.size > 0 && !onLive;
+    // The pill floats above the page; the layout reserves its height only while
+    // it is visible, otherwise every page keeps a permanent gap at the bottom.
+    document.body.classList.toggle("has-pill", show);
     if (!show) {
       if (this.pill) this.pill.classList.add("hide");
       return;

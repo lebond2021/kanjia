@@ -147,9 +147,41 @@ export async function render(root) {
       </div>
     </div>
     ${bannerHTML}
+
+    <div class="section-title">${icon("cameras")}录像健康 <span class="sub">每一路现在到底有没有在写画面</span></div>
+    <div class="card flush">
+      <div class="table-wrap">
+        <table class="tbl">
+          <thead><tr><th>镜头</th><th>连接</th><th>录像</th><th class="num col-wide">近 24h 事件</th></tr></thead>
+          <tbody>
+            ${lensList().map(({ id, name, cam, lens }) => {
+              const st = liveStats(cam.id);
+              const up = st && st.running;
+              const todayCount = evs.filter((e) => e.lens_id === id).length;
+              const [label, tone] = recordingState(lens);
+              return `<tr data-open="${esc(id)}" class="clickable">
+                <td><b>${esc(name)}</b><div class="dim">${esc(cam.name)} · 通道 ${lens.channel}</div></td>
+                <td><span class="pill ${up ? "ok live" : "err"}">${up ? "在线" : "离线"}</span></td>
+                <td><span class="pill ${tone}">${label}</span></td>
+                <td class="num col-wide">${todayCount}</td>
+              </tr>`;
+            }).join("") || `<tr><td colspan="4">${empty("还没有相机")}</td></tr>`}
+          </tbody>
+        </table>
+      </div>
+    </div>
+
     <div class="stats">
       ${statCards.map((c) => `<div class="stat clickable"${c.to ? ` data-go="${esc(c.to)}"` : ""}><div class="k">${icon(c.icon)}${esc(c.k)}</div>
         <div class="v" title="${esc(c.v)}">${c.v}</div><div class="s">${esc(c.s)}</div></div>`).join("")}
+    </div>
+
+    <div class="section-title">${icon("clock")}最近事件 <span class="sub">点击查看详情</span></div>
+    <div class="ev-grid" id="ovRecent">
+      ${evs.slice(0, 8).map((e) => `<div class="ev-card" data-ev="${e.id}" style="--type-color:${colorOf(e.type)}">
+        <div class="ev-shot"><img loading="lazy" decoding="async" src="${mediaURL(`/api/events/${e.id}/thumb?w=480`)}" srcset="${mediaURL(`/api/events/${e.id}/thumb?w=480`)} 480w, ${mediaURL(`/api/events/${e.id}/thumb`)} 960w" sizes="(max-width: 720px) 45vw, 232px" alt="" onerror="this.parentNode.classList.add('missing')"><span class="ev-shot-ph">无快照</span></div>
+        <div class="meta"><span><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}</span><span>${fmtHM(e.start_ms)}</span></div>
+      </div>`).join("") || empty("最近 24 小时没有事件")}
     </div>
 
     <div class="grid-2">
@@ -178,48 +210,19 @@ export async function render(root) {
       </div>
     </div>
 
-    <div class="section-title">${icon("cameras")}录像健康 <span class="sub">每一路现在到底有没有在写画面</span></div>
-    <div class="card flush">
-      <div class="table-wrap">
-        <table class="tbl">
-          <thead><tr><th>镜头</th><th>连接</th><th>录像</th><th class="num col-wide">近 24h 事件</th></tr></thead>
-          <tbody>
-            ${lensList().map(({ id, name, cam, lens }) => {
-              const st = liveStats(cam.id);
-              const up = st && st.running;
-              const todayCount = evs.filter((e) => e.lens_id === id).length;
-              const [label, tone] = recordingState(lens);
-              return `<tr data-open="${esc(id)}" class="clickable">
-                <td><b>${esc(name)}</b><div class="dim">${esc(cam.name)} · 通道 ${lens.channel}</div></td>
-                <td><span class="pill ${up ? "ok live" : "err"}">${up ? "在线" : "离线"}</span></td>
-                <td><span class="pill ${tone}">${label}</span></td>
-                <td class="num col-wide">${todayCount}</td>
-              </tr>`;
-            }).join("") || `<tr><td colspan="4">${empty("还没有相机")}</td></tr>`}
-          </tbody>
-        </table>
+    <details class="ov-tech">
+      <summary class="section-title">${icon("check")}系统状态 <span class="sub">技术细节，排障时才需要看</span></summary>
+      <div class="card">
+        <div class="grid-3">
+          ${health.map((h) => `<div class="hstat"><span class="k">${esc(h.k)}</span>
+            <span class="pill ${h.ok ? "ok" : "warn"}">${h.ok ? "正常" : "注意"}</span>
+            <span class="v">${esc(h.text)}</span></div>`).join("")}
+          <div class="hstat"><span class="k">版本</span>
+            <span class="pill ok">${esc(verText)}</span>
+            <span class="v">已运行 ${esc(upText)}</span></div>
+        </div>
       </div>
-    </div>
-
-    <div class="section-title">${icon("clock")}最近事件 <span class="sub">点击查看详情</span></div>
-    <div class="ev-grid" id="ovRecent">
-      ${evs.slice(0, 8).map((e) => `<div class="ev-card" data-ev="${e.id}" style="--type-color:${colorOf(e.type)}">
-        <div class="ev-shot"><img loading="lazy" decoding="async" src="${mediaURL(`/api/events/${e.id}/thumb?w=480`)}" srcset="${mediaURL(`/api/events/${e.id}/thumb?w=480`)} 480w, ${mediaURL(`/api/events/${e.id}/thumb`)} 960w" sizes="(max-width: 720px) 45vw, 232px" alt="" onerror="this.parentNode.classList.add('missing')"><span class="ev-shot-ph">无快照</span></div>
-        <div class="meta"><span><b>${esc(labelOf(e.type))}</b> · ${esc(lensName(e.lens_id))}</span><span>${fmtHM(e.start_ms)}</span></div>
-      </div>`).join("") || empty("最近 24 小时没有事件")}
-    </div>
-
-    <div class="section-title">${icon("check")}系统状态 <span class="sub">技术细节，排障时才需要看</span></div>
-    <div class="card">
-      <div class="grid-3">
-        ${health.map((h) => `<div class="hstat"><span class="k">${esc(h.k)}</span>
-          <span class="pill ${h.ok ? "ok" : "warn"}">${h.ok ? "正常" : "注意"}</span>
-          <span class="v">${esc(h.text)}</span></div>`).join("")}
-        <div class="hstat"><span class="k">版本</span>
-          <span class="pill ok">${esc(verText)}</span>
-          <span class="v">已运行 ${esc(upText)}</span></div>
-      </div>
-    </div>`;
+    </details>`;
 
   drawChart(document.getElementById("ovChart"), evs);
 
