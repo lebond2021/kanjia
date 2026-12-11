@@ -684,6 +684,13 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
 }
 /* 手机上没有空间时收起次要列，而不是把整页撑出横向滚动（KJ-UI-R13-001）。 */
 @media (max-width:560px){.col-wide{display:none}}
+/* 回放页在 320 px 下由侧栏（7 天日期条）把整页撑宽，日期条自己滚动即可。 */
+@media (max-width:560px){
+  .pb,.pb-side,.pb-main,.pb-player{min-width:0}
+  .daystrip{width:100%;overflow-x:auto;overflow-y:hidden}
+  .daystrip > *{flex:0 0 auto}
+  .pb-stage{max-height:none}
+}
 @media (max-width:560px){
   .tabs a{padding:7px 9px;font-size:var(--fs-md)}
   .tabs a .ic{display:none}
