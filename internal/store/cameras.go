@@ -175,6 +175,27 @@ func (s *Store) DeleteCamera(ctx context.Context, id string) error {
 	return err
 }
 
+// CameraExists reports whether a camera row is still there. It answers the one
+// question the alert sweep needs: is this alert's subject gone, or just quiet?
+func (s *Store) CameraExists(ctx context.Context, id string) (bool, error) {
+	rows, err := s.query(ctx, `SELECT 1 FROM cameras WHERE id = ?`, id)
+	if err != nil {
+		return false, fmt.Errorf("store: camera exists %s: %w", id, err)
+	}
+	defer rows.Close()
+	return rows.Next(), rows.Err()
+}
+
+// LensExists is CameraExists for a lens id.
+func (s *Store) LensExists(ctx context.Context, id string) (bool, error) {
+	rows, err := s.query(ctx, `SELECT 1 FROM lenses WHERE id = ?`, id)
+	if err != nil {
+		return false, fmt.Errorf("store: lens exists %s: %w", id, err)
+	}
+	defer rows.Close()
+	return rows.Next(), rows.Err()
+}
+
 // ---------- lenses ----------
 
 const lensCols = `id, camera_id, channel, role, name, quality, record, detect, enabled, settings_json, record_mode`

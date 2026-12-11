@@ -117,12 +117,62 @@ func (r *Runtime) alertsLoop() {
 		case <-ctx.Done():
 			return
 		case <-first.C:
+			// Close alerts whose subject was deleted before this build existed.
+			// Deleting a camera now resolves its alerts in the same request, but
+			// rows left over from older versions stay open forever and make the
+			// overview claim a device is still offline (KJ-R09-002, production
+			// row id=16 pointed at a camera deleted days earlier).
+			if err := r.sweepOrphanAlerts(ctx); err != nil {
+				r.log.Warn("alerts: orphan sweep failed", "err", err)
+			}
 		case <-tick.C:
 		}
 		if err := r.checkAlerts(ctx, time.Now()); err != nil {
 			r.log.Warn("alerts: check failed", "err", err)
 		}
 	}
+}
+
+// sweepOrphanAlerts resolves open alerts whose subject no longer exists. It
+// only closes rows — history, first/last times and the note stay readable — and
+// it never touches an alert whose subject is still there, so a genuinely
+// offline camera keeps its alert.
+func (r *Runtime) sweepOrphanAlerts(ctx context.Context) error {
+	if r.st == nil || r.stopping.Load() {
+		return nil
+	}
+	alerts, err := r.st.ListAlerts(ctx, store.AlertFilter{Open: true, Limit: 500})
+	if err != nil {
+		return err
+	}
+	if len(alerts) == 0 {
+		return nil
+	}
+	nowMS := time.Now().UnixMilli()
+	for _, a := range alerts {
+		var exists bool
+		switch a.Kind {
+		case AlertCameraOffline:
+			exists, err = r.st.CameraExists(ctx, a.Subject)
+		case AlertRecordGap:
+			exists, err = r.st.LensExists(ctx, a.Subject)
+		default:
+			continue
+		}
+		if err != nil {
+			return err
+		}
+		if exists {
+			continue
+		}
+		n, rerr := r.st.ResolveAlertsForSubject(ctx, a.Kind, a.Subject, nowMS, "subject_deleted")
+		if rerr != nil {
+			return rerr
+		}
+		r.log.Info("alerts: closed alert of a deleted subject",
+			"kind", a.Kind, "subject", a.Subject, "rows", n, "alert_id", a.ID)
+	}
+	return nil
 }
 
 func (r *Runtime) checkAlerts(ctx context.Context, now time.Time) error {
