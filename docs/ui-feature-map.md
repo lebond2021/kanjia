@@ -239,6 +239,15 @@
 | 全局 | 后台播放提示条 | 预留高度，不再遮挡 | 可用（E2E） |
 | 设置 | 音频开关 | 增加「RTSP 只取画面」说明；RTSP 音频已实现，说明改为能力相关 | 可用（LAB 验证） |
 
+## Round 18 变更（v0.36.20）
+
+| 功能 | 后端 / API | 前端入口 | 状态 | 截图 |
+|---|---|---|---|---|
+| 相机列表只报一个录像状态 | `GET /api/cameras/health`（`last_video_ms`） | 相机页摘要 + 镜头 chip | 已发布 / 已部署 | `production/after/desktop/cameras.png` |
+| 状态未知 | 同上（健康接口失败） | 相机页 | 已发布 | 索引 `state=health-unavailable` |
+| 截图脱敏（工程能力） | — | 采集脚本 | 已修复 | 索引 `mask_verify` 字段 |
+| B 层录制时间轴验收 | `internal/recorder` | — | 测试通过 | `runs/r18/blayer/` |
+
 ## Round 17 变更（v0.36.19）
 
 本轮做减法与合流：相机页从大卡片改成紧凑设备行，实时页技术计数下沉，回放与多镜头共用一套模式切换。

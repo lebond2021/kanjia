@@ -1,0 +1,71 @@
+{
+  "version": "v0.36.20",
+  "commit": "278c92ed4da3c4b50a61c241c85553bd75d668d8",
+  "tag": "v0.36.20",
+  "tag_object": "078faf96d4605cfe184b5c850674abce55f27ebe",
+  "build": {
+    "time_utc": "2026-12-12T15:41:00Z",
+    "platform": "linux/amd64",
+    "toolchain": "go1.26.12",
+    "cgo": true,
+    "ldflags": "-s -w -X kanjia/internal/version.Version=v0.36.20 -X kanjia/internal/version.Commit=278c92e",
+    "trimpath": true,
+    "module_cache_fallback": "goproxy.cn (proxy.golang.org returned unexpected EOF)"
+  },
+  "assets": [
+    {
+      "name": "kanjiad-linux-amd64",
+      "bytes": 20942224,
+      "sha256": "1b431d549b5ba2a14c1d2c9e461431f7cee68226e8c8ce1a892e79a89375652d"
+    },
+    {
+      "name": "kanjiad-linux-amd64.sha256",
+      "bytes": 86,
+      "sha256": "5f51781a2c77a590b8ad2fbe2ebe02546863946cf6422e2eab4d39e5f7354fc7"
+    }
+  ],
+  "release": {
+    "url": "https://github.com/lebond2021/kanjia/releases/tag/v0.36.20",
+    "id": 479596010,
+    "published_at": "2026-12-12T15:41:36Z",
+    "github_asset_digests": {
+      "kanjiad-linux-amd64": "sha256:1b431d549b5ba2a14c1d2c9e461431f7cee68226e8c8ce1a892e79a89375652d",
+      "kanjiad-linux-amd64.sha256": "sha256:5f51781a2c77a590b8ad2fbe2ebe02546863946cf6422e2eab4d39e5f7354fc7"
+    }
+  },
+  "image": {
+    "tag": "kanjia:v0.36.20",
+    "config_id": "sha256:80a04e46cef6243bbab8e43d31ebb7a49bf5cb6d0a32bdecbf928d6f69c257d8",
+    "in_image_binary_sha256": "d38e9d1cedfadc73a30099dd1ab66c06e62fe17e7d8998b10ea601d4fc971910",
+    "tarball": "v0.36.20.tar.gz",
+    "tarball_bytes": 214130972,
+    "tarball_sha256": "ab78e89fbb2bc3111fec805e5440ac9b4a7a3ba87c79d62e51e13bf149395d06",
+    "repo_digests": []
+  },
+  "ci": {
+    "status": "BLOCKED",
+    "evidence": "gh workflow run ci --ref main -> HTTP 422: Actions has been disabled for this user.",
+    "run_count": 0,
+    "note": "account-level; one verification this round, no workflow edits, no new account"
+  },
+  "gates": {
+    "build": "PASS",
+    "vet": "PASS",
+    "test": "31 packages ok, 0 FAIL",
+    "race": [
+      "recorder 1.287s",
+      "coverage 1.015s",
+      "httpapi 63.697s"
+    ],
+    "js_syntax": "20 files 0 problems",
+    "encoding": "824 files 0 problems",
+    "blayer": "3 segments declared 59880 ms vs real span 59960 ms"
+  },
+  "deploy": {
+    "pre_guard": "0 failures",
+    "switch": "20261212-234451",
+    "post_guard": "0 failures",
+    "expect_version": "v0.36.20"
+  },
+  "compatibility": "front-end only + test; no API/DB/config/format change"
+}

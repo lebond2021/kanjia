@@ -2,7 +2,7 @@
 
 自托管的家庭 NVR：一个进程、一个二进制，接管米家与标准 RTSP 摄像头，负责连续录像、事件检测与回放。
 
-当前版本：**v0.36.19** · [发布记录](https://github.com/lebond2021/kanjia/releases)
+当前版本：**v0.36.20** · [发布记录](https://github.com/lebond2021/kanjia/releases)
 
 - **自托管**：配置、数据库、录像、模型都在自己的机器上，不经过第三方云。
 - **摄像头**：米家（MIoT / MISS / CS2）与标准 RTSP 摄像头共用一套镜头模型。
@@ -83,7 +83,7 @@
 ```yaml
 services:
   kanjia:
-    image: kanjia:v0.36.19
+    image: kanjia:v0.36.20
     ports: ["8600:8600"]
     volumes: ["/path/to/kanjia:/data"]
     restart: unless-stopped
