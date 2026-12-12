@@ -22,9 +22,28 @@ export function render(root, query = {}) {
     return;
   }
 
+  // The wall is a selection of logical lenses, paginated by layout capacity
+  // (KJ-UI-R19-001). Capacity is 1/2/4/6/9/16 or "auto" by how many lenses are
+  // selected — a recording flag never decides whether a lens can be watched.
+  const CAPS = [1, 2, 4, 6, 9, 16];
+  const autoCap = (n) => (n <= 1 ? 1 : n === 2 ? 2 : n <= 4 ? 4 : n <= 6 ? 6 : n <= 9 ? 9 : 16);
+  const allIDs = lenses.map((l) => l.id);
+  const byID = new Map(lenses.map((l) => [l.id, l]));
+  const loadSel = (ids) => {
+    let stored = [];
+    try { stored = JSON.parse(localStorage.getItem("kanjia_live_sel") || "[]"); } catch { stored = []; }
+    const seen = new Set();
+    const kept = (Array.isArray(stored) ? stored : [])
+      .filter((id) => ids.includes(id) && !seen.has(id) && seen.add(id));
+    return kept.length ? kept : ids.slice(0, 6);
+  };
+  let sel = loadSel(allIDs);
+  let layoutMode = localStorage.getItem("kanjia_live_layout") || "auto";
+  if (layoutMode !== "auto" && !CAPS.includes(Number(layoutMode))) layoutMode = "auto";
+  let page = Math.max(0, Number(localStorage.getItem("kanjia_live_page") || 0) || 0);
+  const capNow = () => (layoutMode === "auto" ? autoCap(sel.length) : Number(layoutMode));
   let solo = query.lens && lenses.find((l) => l.id === query.lens) ? query.lens : "";
-  let layout = solo ? 1 : Number(localStorage.getItem("kanjia_live_layout") || 0) || Math.min(4, Math.max(1, lenses.length));
-  if (![1, 2, 4].includes(layout)) layout = 4;
+
   let muted = localStorage.getItem("kanjia_live_muted") !== "0";
 // Level-three numbers (size, bytes, subscriptions, drops) stay available but off
 // by default: KJ-UI-R17-002. Persisted so a diagnostic session survives a reload.
@@ -50,9 +69,23 @@ let diag = localStorage.getItem("kanjia_live_diag") === "1";
       </div>
     </div>
     <div class="toolbar">
-      <div class="seg" id="lvLayout" role="group" aria-label="布局">
-        ${[1, 2, 4].map((n) => `<button data-n="${n}" class="${n === layout ? "on" : ""}">${n === 1 ? "单画面" : n === 2 ? "2 宫格" : "4 宫格"}</button>`).join("")}
-      </div>
+      <label class="toolbar-field"><span>布局</span>
+        <select id="lvLayout">
+          <option value="auto">自动（按镜头数）</option>
+          <option value="1">单画面</option>
+          <option value="2">2 宫格</option>
+          <option value="4">4 宫格</option>
+          <option value="6">6 宫格</option>
+          <option value="9">9 宫格</option>
+          <option value="16">16 宫格</option>
+        </select>
+      </label>
+      <button class="btn ghost sm" id="lvPick">${icon("cameras")}选择镜头</button>
+      <span class="pager hide" id="lvPager">
+        <button class="btn ghost sm" data-pg="-1" aria-label="上一页">‹</button>
+        <span class="pager-text" id="lvPageText"></span>
+        <button class="btn ghost sm" data-pg="1" aria-label="下一页">›</button>
+      </span>
       <button class="btn ghost sm" id="lvMonitor">${icon("expand")}监看</button>
       <button class="btn ghost sm" id="lvMute">${icon("volume")}${muted ? "全部静音" : "全部有声"}</button>
       <button class="btn ghost sm" id="lvReload">${icon("refresh")}重新连接</button>
@@ -116,7 +149,16 @@ let diag = localStorage.getItem("kanjia_live_diag") === "1";
   function tilesFor() {
     if (solo) return lenses.filter((l) => l.id === solo);
     if (mode === "carousel") return lenses;
-    return lenses.slice(0, layout);
+    const cap = capNow();
+    const maxPage = Math.max(0, Math.ceil(sel.length / cap) - 1);
+    if (page > maxPage) page = maxPage;
+    return sel.slice(page * cap, page * cap + cap)
+      .map((id) => byID.get(id)).filter(Boolean);
+  }
+
+  function pages() {
+    const cap = capNow();
+    return Math.max(1, Math.ceil(sel.length / cap));
   }
 
   function shouldStream(l, i) {
@@ -414,14 +456,97 @@ const track = m.body.querySelector("#ptzTrack");
     if (manual && carousel) carousel.pause();
   }
 
+
+  // Selection is the wall's real input: every enabled lens can be watched,
+  // recording or not (KJ-UI-R19-001). Grouped by camera so a dual-lens device
+  // reads as one device with two selectable lenses.
+  function openPicker() {
+    const groups = new Map();
+    for (const l of lenses) {
+      if (!groups.has(l.cam.id)) groups.set(l.cam.id, { cam: l.cam, items: [] });
+      groups.get(l.cam.id).items.push(l);
+    }
+    const recCount = (l) => !!(l.lens && l.lens.record);
+    const rows = [...groups.values()].map(({ cam, items }) => `
+      <div class="pick-group">
+        <div class="pick-cam">${esc(cam.name)}<span class="dim"> · ${items.length} 镜头</span></div>
+        ${items.map((l) => `
+          <label class="pick-row">
+            <input type="checkbox" data-pick="${esc(l.id)}" ${sel.includes(l.id) ? "checked" : ""}>
+            <span class="pick-name">${esc(l.name)}</span>
+            <span class="badge ${recCount(l) ? "ok" : ""}">${recCount(l) ? "录像中" : "仅实时"}</span>
+          </label>`).join("")}
+      </div>`).join("");
+    const m = modal({
+      title: "选择镜头",
+      wide: true,
+      html: `<p class="sub">勾选要在实时墙上看的所有镜头。没开录像的镜头也能看，只是不会因此开始录像。</p>
+        <div class="pick-tools">
+          <label class="chk"><input type="checkbox" id="pickOnlyRec"> 只看正在录像</label>
+          <span class="grow"></span>
+          <button class="btn sm ghost" id="pickAll">全选</button>
+          <button class="btn sm ghost" id="pickNone">清空</button>
+        </div>
+        <div class="pick-list" id="pickList">${rows}</div>`,
+      footer: `<span class="dim" id="pickCount"></span><span class="grow"></span>
+        <button class="btn ghost" data-close>取消</button>
+        <button class="btn" id="pickApply">应用</button>`,
+    });
+    const list = m.body.querySelector("#pickList");
+    const onlyRec = m.body.querySelector("#pickOnlyRec");
+    const count = m.foot.querySelector("#pickCount");
+    const boxes = () => [...list.querySelectorAll("input[data-pick]")];
+    const refresh = () => {
+      const n = boxes().filter((b) => b.checked).length;
+      count.textContent = `已选 ${n} 路`;
+      m.foot.querySelector("#pickApply").disabled = n === 0;
+    };
+    onlyRec.onchange = () => {
+      for (const b of boxes()) {
+        const lens = byID.get(b.dataset.pick);
+        const row = b.closest(".pick-row");
+        const hide = onlyRec.checked && !(lens && lens.lens && lens.lens.record);
+        row.classList.toggle("hide", hide);
+        if (hide) b.checked = false;
+      }
+      refresh();
+    };
+    m.body.querySelector("#pickAll").onclick = () => {
+      for (const b of boxes()) {
+        if (!b.closest(".pick-row").classList.contains("hide")) b.checked = true;
+      }
+      refresh();
+    };
+    m.body.querySelector("#pickNone").onclick = () => { for (const b of boxes()) b.checked = false; refresh(); };
+    list.onchange = refresh;
+    m.foot.querySelector("#pickApply").onclick = () => {
+      const next = boxes().filter((b) => b.checked).map((b) => b.dataset.pick);
+      sel = next.length ? next : sel;
+      localStorage.setItem("kanjia_live_sel", JSON.stringify(sel));
+      page = 0;
+      localStorage.setItem("kanjia_live_page", "0");
+      solo = "";
+      m.close();
+      mountTiles();
+    };
+    refresh();
+  }
+  root.querySelector("#lvPick").onclick = openPicker;
+
   function mountTiles() {
     if (rtcPC) { try { rtcPC.close(); } catch (_) {} rtcPC = null; }
     releaseAll();
     const list = tilesFor();
-    grid.className = "grid-live n" + (solo ? 1 : layout) + (mode === "carousel" && !solo ? " carousel" : "");
+    grid.className = "grid-live n" + (solo ? 1 : capNow()) + (mode === "carousel" && !solo ? " carousel" : "");
     grid.innerHTML = list.map((l, i) => tileHTML(l, i)).join("");
     tiles.clear();
-    root.querySelector("#lvCount").textContent = `${list.length}/${lenses.length} 路`;
+    const totalPages = pages();
+    const pager = root.querySelector("#lvPager");
+    pager.classList.toggle("hide", !!solo || totalPages < 2);
+    root.querySelector("#lvPageText").textContent = `第 ${page + 1}/${totalPages} 页`;
+    root.querySelector("#lvCount").textContent = solo
+      ? "单画面"
+      : `${sel.length} 路已选 · 本页 ${list.length} 路`;
 
     for (const [i, l] of list.entries()) {
       const node = grid.querySelector(`[data-lens="${cssEscape(l.id)}"]`);
@@ -462,7 +587,7 @@ const track = m.body.querySelector("#ptzTrack");
     } else if (carousel) {
       carousel.stop();
     }
-    root.querySelectorAll("#lvLayout button").forEach((b) => b.classList.toggle("on", Number(b.dataset.n) === layout));
+    root.querySelector("#lvLayout").value = layoutMode;
     root.querySelectorAll("#lvMonMode button").forEach((b) => b.classList.toggle("on", b.dataset.m === mode));
   }
 
@@ -546,14 +671,21 @@ const track = m.body.querySelector("#ptzTrack");
     }
   }, 2000);
 
-  root.querySelector("#lvLayout").onclick = (e) => {
-    const b = e.target.closest("button[data-n]");
-    if (!b) return;
-    layout = Number(b.dataset.n);
+  root.querySelector("#lvLayout").onchange = (e) => {
+    layoutMode = e.target.value;
+    page = 0;
     solo = "";
     mode = "grid";
-    localStorage.setItem("kanjia_live_layout", String(layout));
+    localStorage.setItem("kanjia_live_layout", layoutMode);
+    localStorage.setItem("kanjia_live_page", "0");
     localStorage.setItem("kanjia_live_mode", "grid");
+    mountTiles();
+  };
+  root.querySelector("#lvPager").onclick = (e) => {
+    const b = e.target.closest("button[data-pg]");
+    if (!b) return;
+    page = Math.max(0, Math.min(pages() - 1, page + Number(b.dataset.pg)));
+    localStorage.setItem("kanjia_live_page", String(page));
     mountTiles();
   };
   root.querySelector("#lvMute").onclick = (e) => {
@@ -589,7 +721,7 @@ const track = m.body.querySelector("#ptzTrack");
     monitoring = true;
     mode = m;
     localStorage.setItem("kanjia_live_mode", m);
-    if (m === "grid") layout = 4;
+    if (m === "grid" && layoutMode === "auto") layoutMode = "4";
     root.classList.add("monitor");
     monBar.classList.remove("hide");
     mountTiles();

@@ -378,6 +378,21 @@ td.num,th.num{text-align:right;font-variant-numeric:tabular-nums}
 .grid-live.n1{grid-template-columns:1fr}
 .grid-live.n2{grid-template-columns:repeat(2,1fr)}
 .grid-live.n4{grid-template-columns:repeat(2,1fr)}
+/* The wall scales by lens count: 5-6 becomes 3x2, 7-9 becomes 3x3, 10-16 4x4
+   (KJ-UI-R19-001). Pagination keeps the rest one click away. */
+.grid-live.n6{grid-template-columns:repeat(3,1fr)}
+.grid-live.n9{grid-template-columns:repeat(3,1fr)}
+.grid-live.n16{grid-template-columns:repeat(4,1fr)}
+.pager{display:inline-flex;align-items:center;gap:6px}
+.pager-text{font-size:var(--fs-xs);color:var(--fg-dim);min-width:5.5em;text-align:center}
+.pick-tools{display:flex;align-items:center;gap:var(--sp-2);margin:var(--sp-2) 0}
+.pick-list{max-height:min(60vh,520px);overflow:auto;display:grid;gap:var(--sp-2)}
+.pick-group{border:1px solid var(--line);border-radius:var(--r-md);padding:var(--sp-2)}
+.pick-cam{font-weight:600;font-size:var(--fs-sm);padding:2px 4px 6px}
+.pick-row{display:flex;align-items:center;gap:var(--sp-2);padding:6px 4px;border-radius:var(--r-sm);cursor:pointer}
+.pick-row:hover{background:var(--bg-soft)}
+.pick-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.chk{display:inline-flex;align-items:center;gap:6px;font-size:var(--fs-sm)}
 .tile{position:relative;background:var(--black);border:1px solid var(--line);border-radius:var(--r-md);overflow:hidden}
 .tile.solo{max-height:calc(100vh - 200px)}
 .tile .stage{position:relative;width:100%;aspect-ratio:16/9;background:var(--black)}
@@ -707,7 +722,9 @@ kbd{font-family:var(--font-mono);font-size:var(--fs-xs);color:var(--dim);
   /* a row of 100%-wide links pushes the whole strip past the viewport */
   .set-nav button,.set-nav a{white-space:nowrap;width:auto;flex:0 0 auto}
   .set-nav .on:before{left:8px;right:8px;top:auto;bottom:0;width:auto;height:2px}
-  .grid-live.n2,.grid-live.n4{grid-template-columns:1fr}
+  .grid-live.n2{grid-template-columns:1fr}
+  .grid-live.n4,.grid-live.n6{grid-template-columns:repeat(2,1fr)}
+  .grid-live.n9,.grid-live.n16{grid-template-columns:repeat(3,1fr)}
   .topbar{gap:var(--sp-2);padding:var(--sp-2) var(--sp-3)}
   .brand .ver{display:none}
   .chip.user{display:none}
