@@ -90,7 +90,7 @@ func New(cfg Config) *Source {
 // GOP, with an empty recordings tree. freq=keyframe puts the parameter sets
 // back where a segment needs them: in front of every IDR, which is also what
 // makes each segment independently decodable.
-func (s *Source) ffmpegArgs(codec media.Codec) []string {
+func (s *Source) ffmpegArgs(codec media.Codec, hasAudio bool) []string {
 	muxer := "h264"
 	if codec == media.CodecH265 {
 		muxer = "hevc"
@@ -106,9 +106,14 @@ func (s *Source) ffmpegArgs(codec media.Codec) []string {
 		"-bsf:v", "dump_extra=freq=keyframe",
 		"-f", muxer, "pipe:1",
 	}
-	if !s.cfg.Audio {
-		// One output: let ffmpeg pick the only stream, which is what a
-		// video-only pull has always done.
+	if !s.cfg.Audio || !hasAudio {
+		// One output. `hasAudio` is not an optimisation: `-map 0:a:0?` makes the
+		// mapping optional, but ffmpeg still creates output #1 and, finding no
+		// audio stream mapped to it, falls back to its default stream selection —
+		// it encodes the *video* as theora into the Ogg pipe. The app then parses
+		// Theora as Opus and the session dies before the first frame
+		// (KJ-R18-001). A video-only source therefore must not get an audio
+		// output at all.
 		return append(args, append([]string{"-an"}, videoOut...)...)
 	}
 	// A second output on fd 3 carries the sound. The mapping is optional
@@ -120,7 +125,10 @@ func (s *Source) ffmpegArgs(codec media.Codec) []string {
 	// encoder per RTSP camera is the whole cost — no second upstream session.
 	return append(args,
 		append(videoOut,
-			"-map", "0:a:0?", "-c:a", "libopus", "-b:a", "48k",
+			// -vn is a guard, not decoration: without it a source that loses its
+			// audio track between probe and start would send video down the Opus
+			// pipe again.
+			"-map", "0:a:0?", "-vn", "-c:a", "libopus", "-b:a", "48k",
 			"-ar", "48000", "-ac", "1",
 			"-f", "ogg", "pipe:3",
 		)...,
@@ -130,20 +138,38 @@ func (s *Source) ffmpegArgs(codec media.Codec) []string {
 // Run starts ffmpeg and emits frames until the process exits or ctx is done.
 func (s *Source) Run(ctx context.Context, emit func(media.Frame)) error {
 	codec := s.cfg.Codec
-	if codec == media.CodecUnknown {
+	// The probe runs when the codec is unknown and whenever audio was asked for:
+	// an optional stream map is not evidence that the track exists, and getting
+	// that wrong costs the whole picture (KJ-R18-001).
+	hasAudio := true
+	if codec == media.CodecUnknown || s.cfg.Audio {
 		probeCtx, cancel := context.WithTimeout(ctx, 10*time.Second)
 		info, err := Probe(probeCtx, "ffprobe", s.cfg.URL)
 		cancel()
 		if err != nil {
-			return fmt.Errorf("rtspsource: probe: %w", err)
-		}
-		codec = info.Codec
-		if codec == media.CodecUnknown {
-			codec = media.CodecH264
+			if codec == media.CodecUnknown {
+				return fmt.Errorf("rtspsource: probe: %w", err)
+			}
+			// The codec is known; a failed probe must not stop the picture. Ask
+			// for audio anyway and let the optional map decide.
+			s.cfg.Logger.Warn("rtsp: probe failed, keeping the audio request",
+				"lens", s.cfg.Lens, "err", err)
+		} else {
+			hasAudio = info.Audio
+			if codec == media.CodecUnknown {
+				codec = info.Codec
+				if codec == media.CodecUnknown {
+					codec = media.CodecH264
+				}
+			}
+			if s.cfg.Audio && !info.Audio {
+				s.cfg.Logger.Info("rtsp: source has no audio track",
+					"lens", s.cfg.Lens, "url_has_audio", false)
+			}
 		}
 	}
 
-	args := s.ffmpegArgs(codec)
+	args := s.ffmpegArgs(codec, hasAudio)
 
 	cmd := exec.CommandContext(ctx, s.cfg.FFmpeg, args...)
 	var stderr bytes.Buffer
