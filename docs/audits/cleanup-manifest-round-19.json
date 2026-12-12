@@ -1,0 +1,84 @@
+{
+  "round": 19,
+  "version": "v0.36.21",
+  "commit": "8726ada9eda9d68db1b179214c27215a1bdc2f7b",
+  "generated_at": "2026-12-13T01:40:00+08:00",
+  "timezone": "Asia/Shanghai",
+  "host": {
+    "role": "developer workstation (Windows, Docker Desktop)",
+    "workspace": "C:/Users/nick/Documents/micamera/kanjia",
+    "phases": {
+      "before": {"at": "2026-12-13T00:29:00+08:00", "runs_bytes": 666653574, "c_free_bytes": 481791000000, "note": "end of round 18"},
+      "pre_cleanup": {"at": "2026-12-13T01:35:00+08:00", "runs_bytes": 2531231341, "c_free_bytes": 446957000000, "note": "lab data plus round 19 artifacts"},
+      "after_cleanup": {"at": "2026-12-13T01:36:00+08:00", "runs_bytes": 689532607, "c_free_bytes": 446960000000, "note": "deliverables and evidence only"}
+    },
+    "deleted": [
+      {"path": "runs/lab", "bytes": 1579474935, "category": "lab_data", "why": "synthetic media lab created this round"},
+      {"path": "runs/r19/assets", "bytes": 235084038, "category": "release_assets_uploaded", "why": "image tarball and binary already deployed and verified"},
+      {"path": "runs/r19/kanjia-r19.db", "bytes": 12427264, "category": "db_copy", "why": "read-only snapshot, findings recorded"},
+      {"path": "runs/r19/ui-production-before", "bytes": 6761989, "category": "screenshots_in_zip", "why": "inside the verified deliverable zip"},
+      {"path": "runs/r19/ui-production-after", "bytes": 6619299, "category": "screenshots_in_zip", "why": "inside the verified deliverable zip"},
+      {"path": "runs/r19/wall", "bytes": 1132714, "category": "screenshots_in_zip", "why": "laboratory set inside the zip"},
+      {"path": "runs/r19/live-probe.png", "bytes": 198495, "category": "screenshots_in_zip", "why": "inside the zip"},
+      {"docker": "containers kj-nvr, kj-rtsp, kj-pub1, kj-pub2", "category": "lab_containers", "why": "this round's lab, removed by exact name"},
+      {"docker": "network kj-lab", "category": "lab_network", "why": "this round's lab network"},
+      {"docker": "image kanjia:r19", "category": "dev_images", "why": "development image built this round"},
+      {"docker": "image kanjia:v0.36.19", "category": "old_release_image", "why": "current plus previous rollback kept"}
+    ],
+    "kept": [
+      {"path": "runs/r19/KANJIA-UI-ROUND-19-v0.36.21.zip", "bytes": 22005474, "why": "single deliverable"},
+      {"path": "runs/r19/coverage-24h.json", "bytes": null, "why": "coverage evidence referenced by the report"},
+      {"path": "runs/r19/wall-report.json", "bytes": null, "why": "six-lens layout and playback evidence"},
+      {"path": "runs/r19/prod-wall.json", "bytes": null, "why": "production 6-tile evidence"},
+      {"path": "runs/r19/live-probe.json", "bytes": null, "why": "KJ-R18-001 verification"},
+      {"path": "runs/r02..r18", "bytes": 666653336, "why": "per-round audit evidence, retained by policy"},
+      {"docker": "images kanjia:v0.36.21, kanjia:v0.36.20", "why": "current and previous rollback"}
+    ],
+    "freed_bytes": 1841698734,
+    "notes": [
+      "Whole-disk free space on C: fell during the round (448.7 GB to 416.23 GB) because of unrelated activity; no whole-disk improvement is claimed.",
+      "runs/r19 went from 285101070 B to 22877271 B, freeing 262223799 B."
+    ]
+  },
+  "production": {
+    "role": "production host, Docker container kanjia",
+    "data_root": "/vol5/1000",
+    "phases": {
+      "before": {"at": "2026-12-13T01:20:00+08:00", "used_bytes": 208000000000, "free_bytes": 789000000000, "images": ["v0.36.21", "v0.36.20", "v0.36.19"], "backups": 3, "tmp_release_tarballs": 1},
+      "pre_cleanup": {"at": "2026-12-13T01:36:00+08:00", "used_bytes": 208000000000, "free_bytes": 789000000000, "images": ["v0.36.21", "v0.36.20", "v0.36.19"], "backups": 3, "tmp_release_tarballs": 1},
+      "after_cleanup": {"at": "2026-12-13T01:37:00+08:00", "used_bytes": 208000000000, "free_bytes": 789000000000, "images": ["v0.36.21", "v0.36.20"], "backups": 2, "tmp_release_tarballs": 0}
+    },
+    "deleted": [
+      {"path": "/vol5/1000/kanjia/backups/kanjia-20261212-235715.db", "bytes": 12394496, "category": "automatic_backup", "why": "oldest of three, rotation tool reported valid backups 2 keep 2 minimum 2"},
+      {"docker": "image kanjia:v0.36.19 sha256:0045b1070b8a441110e1f03e4280011cdff7742d54f73c99f0399cfc58589fd9", "category": "old_release_image", "why": "no container references, current and previous kept"},
+      {"path": "/tmp/v03621.tar.gz", "bytes": 214133537, "category": "upload_cache", "why": "already loaded and verified"},
+      {"path": "/tmp/rotate_backups.py", "bytes": 11149, "category": "upload_cache", "why": "temporary copy of a repo tool"}
+    ],
+    "kept": [
+      {"path": "/vol5/1000/kanjia/backups/kanjia-20261213-003442.db", "bytes": 12414976, "why": "valid restore point, integrity ok"},
+      {"path": "/vol5/1000/kanjia/backups/kanjia-20261213-012417.db", "bytes": 12431360, "why": "pre-upgrade restore point for v0.36.21, integrity ok"},
+      {"path": "/vol5/1000/kanjia/backups/config-20261210.yaml", "bytes": 2627, "why": "user configuration"},
+      {"docker": "images kanjia:v0.36.21 sha256:ef4a8e9d2efd..., kanjia:v0.36.20 sha256:87a4c605e2b4...", "why": "running version and rollback target"},
+      {"path": "/vol5/1000/kanjia/data (recordings, database, persons, events, annotations, alert history)", "why": "real user data, never touched"}
+    ],
+    "freed_logical_bytes": 226472182,
+    "notes": [
+      "df reported 194 G used and 735 G free in all three phases: the deleted tarball and backup are logical bytes and the four removed image layers were mostly shared. No physical free-space gain is claimed.",
+      "Recording grew naturally during the round: 9696 segments at the start, 9699 after the deploy; nothing was deleted.",
+      "The rotation ran with scripts/tools/rotate_backups.py after a dry run; the old runs/r18/prod_cleanup.sh delete path was replaced by a stub that refuses to run."
+    ]
+  },
+  "verification": {
+    "host": {"zip_testzip": "ok", "zip_members": 179, "zip_bytes": 22005474, "zip_sha256": "6c0d2344b32771c4e87d309f75fcb7bcbfc9fe47fbf7fa5d9858d71c2e83f517", "images": ["kanjia:v0.36.21", "kanjia:v0.36.20"], "lab_containers": 0},
+    "production": {"container": "running", "restarts": 0, "version": "kanjia v0.36.21 (8726ada) linux/amd64 go1.26.12", "health": {"ok": true, "uptime_s": 624}, "images": 2, "backups": 2, "backup_integrity": "ok", "tmp_tarballs": 0}
+  },
+  "policy": {
+    "images_kept": 2,
+    "backups_kept": 2,
+    "runs_target_bytes": 1073741824,
+    "runs_actual_bytes": 689532607,
+    "prune_used": false,
+    "wildcards_used": false,
+    "protection_intersection": "empty"
+  }
+}

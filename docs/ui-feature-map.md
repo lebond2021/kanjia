@@ -5,7 +5,7 @@
 
 - 维护方式：新增/修改功能时同时改这张表，不允许只改代码。
 - 状态词表见 §1，验证等级见 §2，缺失与重复入口见 §9。
-- 本版对应：`v0.36.19`（`2d76fba`），前端 8 个路由 + 分享页；截图见 `runs/r17/KANJIA-UI-ROUND-17-v0.36.19.zip`（生产 BEFORE v0.36.18 / AFTER v0.36.19 各 53 张，另有 LAB 8 张）
+- 本版对应：`v0.36.21`（`8726ada`），前端 8 个路由 + 分享页；截图见 `runs/r19/KANJIA-UI-ROUND-19-v0.36.21.zip`（生产 BEFORE v0.36.20 / AFTER v0.36.21 各 53 张，交互态 5 张，LAB 12 张）
 
 ## 1. 状态词表
 
@@ -238,6 +238,20 @@
 | 回放 | 窄屏布局 | 390/320 不再横向溢出，镜头条自身滚动 | 可用（生产实测 0 px） |
 | 全局 | 后台播放提示条 | 预留高度，不再遮挡 | 可用（E2E） |
 | 设置 | 音频开关 | 增加「RTSP 只取画面」说明；RTSP 音频已实现，说明改为能力相关 | 可用（LAB 验证） |
+
+## Round 19 变更（v0.36.21）
+
+| 能力 | 后端 | 前端入口 | 状态 | 截图 |
+| --- | --- | --- | --- | --- |
+| 实时壁选择任意已启用镜头 | `/api/cameras`（含未录像镜头） | 实时页 → 选择镜头（按设备分组、双镜头分开、全选/清空、只看正在录像） | 可用 | after/desktop/live-grid、interaction-states/desktop-live-picker |
+| 自动宫格 1/2/4/6/9/16 + 分页 | 无（纯前端布局） | 实时页 → 布局选择、页码箭头 | 可用 | after/desktop/live-6、interaction-states/desktop-live-page2 |
+| 布局/已选镜头/页码记忆 | `localStorage: kanjia_live_layout|sel|page` | 刷新后自动恢复，丢弃已删除镜头 | 可用 | LAB wall-report.json |
+| 每格状态说真话 | 帧进度与 `videoWidth` | 实时页标题（直播/缓冲/重连/离线） | 可用 | after/desktop/live-grid |
+| 仪表数字收进诊断 | 同上 | 实时页 → 诊断开关 | 可用 | after/desktop/live-diag |
+| 纯视频 RTSP 源能出画面 | `rtspsource.ffmpegArgs(codec, hasAudio)` | 无需用户操作 | 修复（KJ-R18-001） | LAB live-probe.json |
+| 备份轮转不会删光 | `scripts/tools/rotate_backups.py` | 运维脚本，不进界面 | 修复（KJ-R18-004） | 16 条回归用例 |
+
+已知未修：6 路同时播放会占满页面同源 HTTP/1.1 连接（KJ-UI-R19-002），页面内 `fetch` 会等不到响应，服务端本身正常；修法是将媒体放到独立源或多路复用传输。
 
 ## Round 18 变更（v0.36.20）
 

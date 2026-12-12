@@ -1,0 +1,92 @@
+{
+  "version": "v0.36.21",
+  "tag": "v0.36.21",
+  "tag_object": "954b912e27c0f5672196086ca98fbcb41b42c55a",
+  "commit": "8726ada",
+  "commit_full": "8726ada9eda9d68db1b179214c27215a1bdc2f7b",
+  "build": {
+    "time_utc": "2026-12-12T17:10:00Z",
+    "platform": "linux/amd64",
+    "toolchain": "go1.26.12",
+    "cgo": "CGO_ENABLED=1",
+    "flags": "-trimpath -ldflags \"-s -w -X kanjia/internal/version.Version=v0.36.21 -X kanjia/internal/version.Commit=8726ada\"",
+    "note": "CGO_ENABLED=0 不可用：internal/miotlib 需要 cgo"
+  },
+  "assets": [
+    {
+      "name": "kanjiad-linux-amd64",
+      "bytes": 20950416,
+      "sha256": "732d4b4885060fed4e7e62c8630ef922e9785916cecbf1f7824342d28fbee08c",
+      "github_digest": "sha256:732d4b4885060fed4e7e62c8630ef922e9785916cecbf1f7824342d28fbee08c",
+      "version_output": "kanjia v0.36.21 (8726ada) linux/amd64 go1.26.12"
+    },
+    {
+      "name": "kanjiad-linux-amd64.sha256",
+      "bytes": 85,
+      "sha256": "e42c470ad0204511b1885c2ea87465962bd67b5dd133d116cb4b903e2e06c7ea",
+      "github_digest": "sha256:e42c470ad0204511b1885c2ea87465962bd67b5dd133d116cb4b903e2e06c7ea"
+    }
+  ],
+  "release": {
+    "id": 479674700,
+    "url": "https://github.com/lebond2021/kanjia/releases/tag/v0.36.21",
+    "title": "v0.36.21 — 画面能放几路由你决定，没有声音的摄像头也能看",
+    "created_via": "gh api --input runs/r19/release.json",
+    "body_updated_at": "2026-12-12T17:31:00Z",
+    "body_note": "PATCH 修正 .sha256 资产大小（86 B → 85 B）"
+  },
+  "image": {
+    "tag": "kanjia:v0.36.21",
+    "config_id": "sha256:a0a1595ac10f21d6f594a420cf87ede0ffe7854b6c25d28e46038b51756cd677",
+    "in_image_binary_sha256": "5f6dc27a6927a4bd65289bc602673d5465e31b60509f6cc5e42fd40167341737",
+    "tarball": "runs/r19/assets/v0.36.21.tar.gz",
+    "tarball_bytes": 214133537,
+    "tarball_sha256": "6737ea35becf6831a0a3c10fa28a50e5f7ada8b123d5de1dfe354bf3a85d04a7",
+    "note": "独立二进制、镜像内二进制、镜像 tar、镜像 config id 是四个不同对象；跨守护进程的镜像 ID 不可直接比较，身份以 -version 输出 + 镜像内二进制 sha256 + 传输 tar 的 sha256 三件套为准"
+  },
+  "ci": {
+    "state": "BLOCKED",
+    "evidence": [
+      "gh workflow run ci --ref main → HTTP 422: Actions has been disabled for this user.",
+      "gh api repos/lebond2021/kanjia/actions/runs?per_page=5 → total_count 0",
+      "gh workflow list --all → ci/release/android 三个 workflow 均 active",
+      "gh api repos/lebond2021/kanjia/actions/permissions → enabled=true, allowed_actions=all"
+    ],
+    "note": "账号级禁用，属 GitHub 平台侧状态；本轮只做一次核对，不改 workflow、不猜原因、不换账号；Support 工单文本见 ROUND-19-REPORT §九"
+  },
+  "gates": {
+    "build": "OK",
+    "vet": "OK",
+    "test": "31 个包全部 ok，0 FAIL（httpapi 19.457s / hub 9.875s / runtime 10.040s / store 8.327s / recorder 0.262s / rtspsource 0.017s）",
+    "race": "go test -race ./internal/source/rtspsource ./internal/httpapi → ok（1.035s / 57.954s）",
+    "js_syntax": "20 个文件 0 问题",
+    "encoding": "833 个文件 0 问题",
+    "secrets": "pre-commit 扫描无发现",
+    "govulncheck": "本轮未重跑（上一轮 v1.11.0，DB 2026-12-10，No vulnerabilities found；无依赖或工具链变更）",
+    "not_run": [
+      "真实 CI（BLOCKED）",
+      "RTSP 端到端音画同步",
+      "浏览器导出取消",
+      "混合音频导出",
+      "共享转码门禁",
+      "主辅码流原型",
+      "axe 无障碍扫描"
+    ]
+  },
+  "deploy": {
+    "host_role": "production",
+    "pre_guard": "13 PASS / 0 FAIL",
+    "pre_backup": "kanjia-20261213-012417.db",
+    "switch_at": "20261213-012516",
+    "switch_at_local": "2026-12-13T01:25:16+08:00",
+    "post_guard": "0 failure(s)",
+    "previous_image": "kanjia:v0.36.20",
+    "post_observations": "kanjia v0.36.21 (8726ada)，restarts 0，三路录像在推进，0 新增 ERROR"
+  },
+  "compatibility": {
+    "database": "无 schema 变更",
+    "config": "无新增配置项；KANJIA_TAG 由部署脚本切换",
+    "rollback": "把 KANJIA_TAG 切回 v0.36.20 并重启；镜像与备份均在位",
+    "breaking": false
+  }
+}
