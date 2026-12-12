@@ -27,6 +27,7 @@ export async function render(root) {
   const listEl = root.querySelector("#camList");
   let usage = new Map();
   let health = new Map();
+let healthLoaded = false;
   const openCams = new Set(); // which device details the operator expanded
 
   // The picker exists so adding a camera does not mean copying a did out of the
@@ -63,10 +64,14 @@ export async function render(root) {
     // KJ-UI-R17-001: the default list answers "is this device healthy" without
     // opening anything, so it needs the same per-lens health the overview uses
     // (last written video), not just "a session exists".
+    // KJ-UI-R18-002: when the health call fails we must say "状态未知" instead of
+    // falling back to 「等待画面」 — that reads like a fault the operator can act on.
     health = new Map();
+    healthLoaded = false;
     try {
       const h = await api("/api/cameras/health");
       for (const lh of (h && h.lenses) || []) health.set(lh.lens, lh);
+      healthLoaded = true;
     } catch { /* health is decoration; the list still renders */ }
     listEl.innerHTML = S.cams.map((c) => camRow(c, live.get(c.id))).join("");
     bind();
@@ -171,14 +176,18 @@ export async function render(root) {
   // The default row now answers only: what is this device, is it reachable, and is
   // each lens actually recording. Everything configurable lives in the detail that
   // opens on demand, so no capability was removed, only relocated.
+  // KJ-UI-R18-002: 「录像中」 used to be printed for any lens whose record switch was
+  // on, while the same row's chip said 「等待画面」 — the summary counted configuration
+  // and the chip counted written video. Both now come from last_video_ms, and the
+  // configuration count is labelled as such so the two can never disagree.
   function lensHealth(l) {
     if (!l.enabled) return { text: "已停用", tone: "warn" };
-    const h = health.get(l.id) || {};
-    if (!l.record) return { text: "未录像", tone: "" };
-    const last = Number(h.last_video_ms || 0);
-    if (!last) return { text: "等待画面", tone: "warn" };
+    if (!l.record) return { text: "未开录像", tone: "" };
+    if (!healthLoaded) return { text: "状态未知", tone: "" };
+    const last = Number((health.get(l.id) || {}).last_video_ms || 0);
+    if (!last) return { text: "已开启·未写入", tone: "warn" };
     const age = Date.now() - last;
-    if (age <= 45e3) return { text: "录像中", tone: "ok" };
+    if (age <= 45e3) return { text: "正在写入", tone: "ok" };
     return { text: "停写 " + fmtAgo(last), tone: "err" };
   }
 
@@ -194,7 +203,12 @@ export async function render(root) {
       const hh = lensHealth(l);
       return `<span class="lens-chip ${hh.tone}"><i class="dot ${hh.tone}"></i>${esc(l.name || "镜头 " + l.channel)} · ${esc(hh.text)}</span>`;
     }).join("");
-    const recording = lenses.filter((l) => l.record && l.enabled).length;
+    const enabled = lenses.filter((l) => l.enabled);
+    const recOn = enabled.filter((l) => l.record).length;
+    const writing = enabled.filter((l) => lensHealth(l).tone === "ok").length;
+    const recText = recOn
+      ? ` · ${recOn} 路已开启录像` + (healthLoaded ? `（${writing} 路正在写入）` : "")
+      : "";
     return `<div class="cam-row" data-cam="${esc(c.id)}">
       <button class="cam-thumb" data-cam-thumb title="看这一路的静态画面">${thumb}</button>
       <div class="cam-main">
@@ -206,7 +220,7 @@ export async function render(root) {
           ${c.transport === "wan" ? '<span class="badge" title="强制走小米云中继，不用局域网">外网</span>' : ""}
           ${c.low_bandwidth ? '<span class="badge" title="向相机要它的小码流（480p），窄带也能看">省流</span>' : ""}
         </div>
-        <div class="cam-meta">${esc(c.model || "未知型号")} · ${lenses.length} 镜头${recording ? " · " + recording + " 路在录像" : ""}</div>
+        <div class="cam-meta">${esc(c.model || "未知型号")} · ${lenses.length} 镜头${recText}</div>
         <div class="cam-lenses">${chips}</div>
       </div>
       <div class="cam-actions">
