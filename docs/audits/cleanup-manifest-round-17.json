@@ -1,0 +1,83 @@
+{
+ "round": 17,
+ "generated_at": "2026-12-12T12:4x:00+0800",
+ "version_deployed": "v0.36.19",
+ "commit": "2d76fba",
+ "host": {
+  "role": "developer workstation (Windows), project workspace kanjia/",
+  "mount": "C:",
+  "phases": {
+   "before": {"at": "2026-12-12T00:28+0800", "runs_bytes": 823941244, "c_free_bytes": 427900000000},
+   "pre_cleanup": {"at": "2026-12-12T12:20+0800", "runs_bytes": 1732604541, "c_free_bytes": 491522859008},
+   "after_cleanup": {"at": "2026-12-12T12:31+0800", "runs_bytes": 631179658, "c_free_bytes": 488493518848}
+  },
+  "removed": [
+   {"path": "runs/r13/v03611.tar.gz", "bytes": 214111744, "why": "v0.36.11 release image tarball; image retired, bytes reproducible from source"},
+   {"path": "runs/lab/data", "bytes": 572354008, "why": "synthetic lab recordings and DB created this round"},
+   {"path": "runs/r17/assets", "bytes": 235073026, "why": "v0.36.19 tarball + binary; identical bytes published on the GitHub release"},
+   {"path": "runs/r17/zip-stage", "bytes": 35440866, "why": "staging copy of the delivered ZIP"},
+   {"path": "runs/r17/ui-production-before", "bytes": 9605215, "why": "originals inside the delivered ZIP"},
+   {"path": "runs/r17/ui-production-after", "bytes": 9630926, "why": "originals inside the delivered ZIP"},
+   {"path": "runs/r17/lab-ui", "bytes": 484280, "why": "LAB shots inside the delivered ZIP"},
+   {"path": "runs/r17/kanjia-r17.db", "bytes": 12046336, "why": "production DB copy; coverage JSON retained as evidence"},
+   {"path": "runs/r15/kanjia-r15.db", "bytes": 12013568, "why": "production DB copy from round 15"},
+   {"path": "runs/r14/downloads", "bytes": null, "why": "scratch downloads from round 14"},
+   {"path": "runs/r15/ui", "bytes": 707224, "why": "loose UI shots superseded by the round ZIP"}
+  ],
+  "removed_total_bytes": 1101461438,
+  "containers_removed": ["kj-nvr", "kj-rtsp", "kj-pub1", "kj-pub2"],
+  "networks_removed": ["kj-lab"],
+  "images_removed": ["kanjia:r17", "kanjia:v0.36.17"],
+  "images_kept": [
+   {"tag": "kanjia:v0.36.19", "id": "e9fcd9b53567", "why": "current version"},
+   {"tag": "kanjia:v0.36.18", "id": "eed51342e50c", "why": "previous rollback"}
+  ],
+  "kept_evidence": [
+   {"path": "runs/r13..r17/KANJIA-UI-ROUND-*.zip", "bytes": 176630405, "why": "one audit copy per round, delivered packages"},
+   {"path": "runs/r10..r12/assets/kanjiad-linux-amd64", "bytes": 62550984, "why": "release binaries of those rounds, executable evidence"},
+   {"path": "runs/r17/KANJIA-UI-ROUND-17-v0.36.19.zip", "bytes": 33858821, "why": "this round's deliverable"}
+  ]
+ },
+ "production": {
+  "role": "remote production host, docker compose project kanjia",
+  "mount": "/vol5/1000",
+  "phases": {
+   "before": {"at": "2026-12-12T01:0x+0800", "df_used": "209G", "df_free": "720G"},
+   "pre_cleanup": {"at": "2026-12-12T12:2x+0800", "images": 3, "backups": 3, "tmp_upload_bytes": 214130716},
+   "after_cleanup": {"at": "2026-12-12T12:33+0800", "df_used": "202G", "df_free": "727G"}
+  },
+  "protection_set_derivation": "docker inspect kanjia --format '{{.Config.Image}}' for the current tag; the highest lower version tag present for the rollback; never hard-coded",
+  "removed": [
+   {"object": "image kanjia:v0.36.17", "id": "sha256:f4c7377fc9ac4d7d6fbc5e888b66ff4a74c2f76aa19d460784e3792f3669dbcc", "why": "superseded by v0.36.18 as the rollback point"},
+   {"object": "backup kanjia-20261211-234806.db", "bytes": 12042240, "why": "older than the two verified backups"},
+   {"object": "/tmp/v03619.tar.gz", "bytes": 214130716, "why": "uploaded image tarball, already loaded and verified"}
+  ],
+  "kept": [
+   {"object": "image kanjia:v0.36.19", "id": "sha256:0045b1070b8a441110e1f03e4280011cdff7742d54f73c99f0399cfc58589fd9", "verified": "docker run --entrypoint /opt/kanjia/kanjiad -version -> kanjia v0.36.19 (2d76fba)"},
+   {"object": "image kanjia:v0.36.18", "id": "sha256:9846fe9b38935525429cf02bcc788ab9bdd80a7603b59e3b06f7c813e3049d98", "verified": "docker run --entrypoint /opt/kanjia/kanjiad -version -> kanjia v0.36.18 (6b7d33f)"},
+   {"object": "backup kanjia-20261212-000143.db", "bytes": 12042240, "verified": "pragma integrity_check ok, cameras 5"},
+   {"object": "backup kanjia-20261212-012216.db", "bytes": 12046336, "verified": "pragma integrity_check ok, cameras 5"},
+   {"object": "config-20261210.yaml", "why": "deployment configuration snapshot matching the rollback version"}
+  ],
+  "physical_reclaim_attributable_bytes": 798600000,
+  "df_note": "df moved 209G -> 202G used; recordings rotate on retention, so the 7 GB is not all cleanup. Attributable: 572 MB image layers + 214 MB upload tarball + 12 MB backup.",
+  "business_verification_after": {
+   "version": "kanjia v0.36.19 (2d76fba)",
+   "container": "healthy, Up 11 hours, restarts 0",
+   "health_endpoint": 200,
+   "recording_lenses": 3,
+   "write_errors": 0
+  }
+ },
+ "recording_growth": {
+  "production_note": "recording partition used bytes fell during the window because retention rotated older segments; per-lens recording health was verified separately (three lenses writing, 12 fresh segments after deploy)",
+  "measured_bytes": null
+ },
+ "guardrails": {
+  "prune_used": false,
+  "git_clean_used": false,
+  "real_recordings_deleted": false,
+  "alert_history_deleted": false,
+  "other_projects_touched": false
+ }
+}

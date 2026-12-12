@@ -1,0 +1,95 @@
+{
+  "version": "v0.36.19",
+  "released_at": "2026-12-11T17:20:53Z",
+  "tag": {
+    "name": "v0.36.19",
+    "type": "annotated",
+    "object_sha": "69294ad472d53ebd3d9279d3b040b8c494964c60",
+    "commit": "2d76fba4bf20be78ec79ba69b5d7900c859d71fc",
+    "commit_subject": "test(coverage): a stopped tail is labelled, never counted as covered",
+    "remote_ref": "refs/tags/v0.36.19"
+  },
+  "release": {
+    "url": "https://github.com/lebond2021/kanjia/releases/tag/v0.36.19",
+    "title": "v0.36.19 — 相机一屏看得完，实时数字不再常驻",
+    "prerelease": false,
+    "draft": false,
+    "compare": "https://github.com/lebond2021/kanjia/compare/v0.36.18...v0.36.19"
+  },
+  "build": {
+    "time_utc": "2026-12-11T17:17:44Z",
+    "platform": "linux/amd64",
+    "toolchain": "go1.26.12",
+    "cgo": true,
+    "ldflags": "-s -w -X kanjia/internal/version.Version=v0.36.19 -X kanjia/internal/version.Commit=2d76fba",
+    "trimpath": true,
+    "dockerfile": "docker/Dockerfile",
+    "build_args": {"VERSION": "v0.36.19", "COMMIT": "2d76fba", "BUILDTAGS": ""}
+  },
+  "assets": [
+    {
+      "name": "kanjiad-linux-amd64",
+      "bytes": 20942224,
+      "sha256": "1f36a930514efe0b5da964c08c484b74b67fa92c46d7609db0d3a41485235020",
+      "github_digest": "sha256:1f36a930514efe0b5da964c08c484b74b67fa92c46d7609db0d3a41485235020",
+      "kind": "standalone binary (VCS stamp present: go version -m shows vcs.revision 2d76fba)"
+    },
+    {
+      "name": "kanjiad-linux-amd64.sha256",
+      "bytes": 86,
+      "sha256": "3008daefb654f8f2f229231b9606aec4b868c9bcf6f9e712c53d3356bce36e90",
+      "github_digest": "sha256:3008daefb654f8f2f229231b9606aec4b868c9bcf6f9e712c53d3356bce36e90",
+      "kind": "checksum file"
+    }
+  ],
+  "image": {
+    "tag": "kanjia:v0.36.19",
+    "local_config_id": "sha256:e9fcd9b535674bd980b06081998aeacaf1ef9962a4d29427f154bdb58697be3d",
+    "in_image_binary_sha256": "90824d1daa33989c91d34e97df39f8a4cd8bfebc34183cdc5bc38d3558dd9b54",
+    "in_image_version": "kanjia v0.36.19 (2d76fba) linux/amd64 go1.26.12",
+    "tar_gz": {
+      "path": "runs/r17/assets/v0.36.19.tar.gz",
+      "bytes": 214130716,
+      "sha256": "8412ea5e936955914307471912d88e65bd2ad79fe877f0545f1765c37d425573",
+      "tar_bytes": 216710144
+    },
+    "registry_digest": null,
+    "note": "No registry is used; RepoDigests is empty on both hosts. Identity is proven by the -version string, the in-image binary sha256 and the tarball sha256, not by an image ID, which is per-daemon and may refer to a config object rather than a manifest."
+  },
+  "ci": {
+    "status": "BLOCKED",
+    "evidence": [
+      "gh workflow run ci --ref main -> HTTP 422: Actions has been disabled for this user.",
+      "gh workflow list --all -> ci.yml active, release.yml active, android.yml active",
+      "gh api repos/lebond2021/kanjia/actions/permissions -> {\"enabled\":true,\"allowed_actions\":\"all\",\"sha_pinning_required\":false}",
+      "gh api repos/lebond2021/kanjia/actions/runs -> total_count 0"
+    ],
+    "note": "GitHub documents this 422 as possibly a platform-controlled disabled state; it is not proven to be a repository setting. Support ticket text prepared for the owner; not submitted by the agent."
+  },
+  "gates": {
+    "build": "OK",
+    "vet": "OK",
+    "test": "go test -count=1 -p 4 ./... -> every package ok",
+    "race": "ok on recorder, runtime, httpapi, coverage, store",
+    "govulncheck": "v1.11.0, DB 2026-12-10, no vulnerabilities found (0 affecting code, 3 in required modules not called)",
+    "encoding": "817 files, 0 problems",
+    "secrets": "staged scans clean on every commit",
+    "js_syntax": "20 files, 0 problems",
+    "browser": "LAB Chrome run of the new UI (runs/r17/lab-ui/lab-ui.json) and production BEFORE/AFTER captures"
+  },
+  "deploy": {
+    "target": "production container kanjia",
+    "pre_guard": {"failures": 0, "backup": "kanjia-20261212-012216.db", "backup_prefix": "c800b7c66ef4fba1"},
+    "switched_at": "2026-12-12T01:23:22+08:00",
+    "post_guard": {"failures": 0, "version": "kanjia v0.36.19 (2d76fba)", "restarts": 0},
+    "log_window": {"ERROR": 0, "WARN": 3, "warn_groups": ["decode: dropped concealment frames = 3 (startup)"]},
+    "previous_version": "v0.36.18 (6b7d33f)",
+    "rollback": "kanjia:v0.36.18 remains loaded and runnable; KANJIA_TAG in /vol5/1000/kanjia/docker/.env is the switch"
+  },
+  "compatibility": {
+    "database_migration": false,
+    "config_change": false,
+    "api_change": "none in this version (the preview 503 contract shipped in v0.36.17)",
+    "rollback_needs_data_restore": false
+  }
+}

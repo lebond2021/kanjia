@@ -328,3 +328,19 @@ v0.36.16 部署后立刻暴露了新问题：请求日志把所有 5xx 记为 ER
 > Title: GitHub Actions disabled for my account — HTTP 422 on workflow dispatch
 >
 > Body: My account cannot start any workflow. `gh workflow run ci --ref main` returns `HTTP 422: Actions has been disabled for this user.` The repository is public, `GET /repos/{owner}/{repo}/actions/permissions` returns `enabled: true` and `allowed_actions: all`, all three workflows are listed as active, and `GET /repos/{owner}/{repo}/actions/runs` returns `total_count: 0` — no run has ever been created. The same error appears for every workflow in every repository of this account. Please review whether Actions has been disabled at the account level and restore it if so. Account: `lebond2021`. Repository: `lebond2021/kanjia`.
+
+---
+
+## 更正（Round 17 追加，原文不改写）
+
+| # | 原文表述 | 更正 |
+|---|---|---|
+| C1 | 第十一节写「两个版本、两次守卫」 | 本轮实际发布三个版本 v0.36.16 / v0.36.17 / v0.36.18，各自 pre 13 PASS + post 20 PASS，最终验收以 v0.36.18 为准 |
+| C2 | 登记册头部写 v0.36.17 | 最终版本是 v0.36.18（commit 6b7d33f） |
+| C3 | 观察窗口写成 20:41:57Z → 16:00Z（时间倒序） | 正确写法：2026-12-11T12:41:57Z 起；v0.36.18 部署为 2026-12-11T16:02:43Z |
+| C4 | 清理章节写保留 .17 / .16 | 实际保留 .18 + .17；Round 17 开头已重新核实（见 ROUND-17-REPORT §2.2） |
+| C5 | 预览接口标 PROD_VERIFIED | 当时窗口内 preview_any=0，不构成验证；Round 17 用真实请求补齐后才算 PROD_VERIFIED |
+| C6 | 截图索引有 18 张尺寸错误、缺 DPR、issue_ids 误标 | Round 17 起尺寸从 PNG 文件头读、DPR 取浏览器值、ID 按场景映射并在构建时断言 |
+| C7 | 把 KJ-R16-001 的残留偏移归因给源 | 归因不成立；Round 17 改为只记录实测偏移，端到端同步 NOT_RUN |
+| C8 | 米家 A/V 同步标 N/A | 改为 NOT_RUN：Options.AudioFor 只决定是否录音轨，不代表 Recorder 逻辑不影响米家 |
+| C9 | 支持工单文本称「每个仓库都失败」 | 删掉该句，只陈述本仓库的 HTTP 422 事实 |
