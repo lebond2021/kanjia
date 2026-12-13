@@ -1,0 +1,98 @@
+{
+  "version": "v0.36.22",
+  "released_at": "2026-12-13T07:26:44Z",
+  "released_at_local": "2026-12-13 15:26:44 +0800",
+  "release_url": "https://github.com/lebond2021/kanjia/releases/tag/v0.36.22",
+  "release_id": 480183822,
+  "tag": {
+    "name": "v0.36.22",
+    "object": "eda988f27fb9e14bc3fbabb2d803897e53c8bdde",
+    "type": "annotated"
+  },
+  "commit": "d971b18046fd1eb095ab7113ad8d2e6acc417564",
+  "commit_subject": "fix(live): stop the wall from starving the page's own API",
+  "platform": "linux/amd64",
+  "toolchain": "go1.26.12",
+  "build": {
+    "cgo": 1,
+    "trimpath": true,
+    "ldflags": "-X kanjia/internal/version.Version=v0.36.22 -X kanjia/internal/version.Commit=d971b18",
+    "note": "CGO_ENABLED=0 does not link: internal/miotlib needs cgo"
+  },
+  "assets": [
+    {
+      "name": "kanjiad-linux-amd64",
+      "bytes": 20950416,
+      "sha256": "d5bb6201c8fc98aea42ff5c6ff4a7708837a18d39928cff89e58b110c9372224",
+      "github_digest": "sha256:d5bb6201c8fc98aea42ff5c6ff4a7708837a18d39928cff89e58b110c9372224",
+      "version_string": "kanjia v0.36.22 (d971b18) linux/amd64 go1.26.12"
+    },
+    {
+      "name": "kanjiad-linux-amd64.sha256",
+      "bytes": 86,
+      "sha256": "72d8e6b779af99dc00c71472b3db60db14cc262094685d6fbe1c9a56d5d79986",
+      "github_digest": "sha256:72d8e6b779af99dc00c71472b3db60db14cc262094685d6fbe1c9a56d5d79986"
+    }
+  ],
+  "image": {
+    "reference": "kanjia:v0.36.22",
+    "local_id": "sha256:ceb2e0b3f2b5fd236219549b7ecafecfcfa9a0e29e15e1622de5ccc1d744e96d",
+    "local_id_class": "manifest/index digest (local Docker uses the containerd image store)",
+    "in_image_binary": "/opt/kanjia/kanjiad",
+    "in_image_binary_sha256": "1ba451723874d546423ccf06886754818c9434faf627a121f323492387736f94",
+    "production_image_id": "sha256:1098a917a6b0eb9c4a7087b119423896822d85be1dd455b24f89fe9b24f08040",
+    "production_image_id_class": "config digest (production Docker uses the classic image store)",
+    "production_note": "the two ids are different object classes of the same image; identity is proven by the version string plus the in-image binary sha256",
+    "tarball": {
+      "path": "runs/r20/assets/v0.36.22.tar.gz",
+      "bytes": 214134274,
+      "sha256": "dfd73ad8007e5ce64dd16e4a5657b9c262e9086b98fb2333c227d4a84bc90668",
+      "built_with": "docker save -o (uncompressed tar) then Python gzip, because the host has no gzip"
+    },
+    "build_args": {
+      "VERSION": "v0.36.22",
+      "COMMIT": "d971b18"
+    }
+  },
+  "ci": {
+    "status": "BLOCKED",
+    "evidence": "gh api repos/lebond2021/kanjia/actions/runs returned HTTP 422 for this account; no workflow was edited and no retry loop was attempted",
+    "note": "the release is published without a CI run; the gates below were executed locally"
+  },
+  "gates": {
+    "build": "BUILD_OK",
+    "vet": "VET_OK",
+    "unit": "ok kanjia/internal/web 0.006s, ok kanjia/internal/httpapi 19.841s, ok kanjia/internal/runtime 9.458s",
+    "js_syntax": "scripts/check_js_syntax.py 20 files, 0 problems",
+    "encoding": "scripts/check_encoding.py 841 files, 0 problems",
+    "secrets": "scripts/check_secrets.py --staged clean before the commit",
+    "container": "golang:1.26-bookworm, GOMAXPROCS=3, workspace mounted at /w"
+  },
+  "deploy": {
+    "method": "runs/r20/deploy.sh uploaded and run through runs/r14/sudo.py",
+    "pre_guard": "runs/r13/guard.py pre --baseline runs/r20/pre-check-03622.json --backup -> 0 failures, backup kanjia-20261213-152927.db (prefix 29e7ef25e29b2126)",
+    "switched_at_local": "2026-12-13 15:30:51 +0800",
+    "container_started_at": "2026-12-13T07:30:51.329522568Z",
+    "post_guard": "runs/r13/guard.py post --baseline runs/r20/pre-check-03622.json --expect-version v0.36.22 -> 0 failures",
+    "post_guard_facts": {
+      "labels": "3 before, 3 after",
+      "segments": 9644,
+      "recording_lenses": "3 lenses wrote within 0.4 min",
+      "new_errors": 0
+    },
+    "production_version_after": "kanjia v0.36.22 (d971b18) linux/amd64 go1.26.12",
+    "rollback_image": "kanjia:v0.36.21 (sha256:ef4a8e9d2efdcd8421c74229a930f2b94c38b2597a337d6d22937385d038f944)"
+  },
+  "compatibility": {
+    "database": "no schema change in this release",
+    "config": "no new configuration keys",
+    "frontend": "the live wall keeps its stored selection, layout and page keys; no migration needed",
+    "rollback": "the previous image runs against the same database without a downgrade step"
+  },
+  "known_limits": [
+    "six simultaneous live streams are still not achieved: the page caps concurrent media streams at four and shows 等待资源 for the rest",
+    "9/16 grids are layout only until a multiplexed transport exists",
+    "RTSP audio/video sync, browser export cancel, mixed audio export, shared transcode and the main/sub prototype are not done",
+    "CI is blocked at HTTP 422 for this account"
+  ]
+}

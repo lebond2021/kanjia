@@ -1,0 +1,91 @@
+{
+  "round": 20,
+  "generated_at_local": "2026-12-13T16:05:00+08:00",
+  "version": "v0.36.22",
+  "commit": "d971b18046fd1eb095ab7113ad8d2e6acc417564",
+  "scope": {
+    "host": "C:\\Users\\nick\\Documents\\micamera\\kanjia",
+    "host_role": "build, tests, screenshot processing",
+    "production": "192.168.50.20:8600, /vol5/1000/kanjia",
+    "production_role": "running service, recordings, database"
+  },
+  "protection_set": [
+    {"class": "image", "ref": "kanjia:v0.36.22", "id": "sha256:1098a917a6b0eb9c4a7087b119423896822d85be1dd455b24f89fe9b24f08040", "reason": "running container .Image"},
+    {"class": "image", "ref": "kanjia:v0.36.21", "id": "sha256:ef4a8e9d2efdcd8421c74229a930f2b94c38b2597a337d6d22937385d038f944", "reason": "previous rollback image"},
+    {"class": "backup", "ref": "kanjia-20261213-003442.db", "bytes": 12414976, "reason": "pre-upgrade restore point, purpose-protected"},
+    {"class": "backup", "ref": "kanjia-20261213-012417.db", "bytes": 12431360, "reason": "pre-upgrade restore point, purpose-protected"},
+    {"class": "backup", "ref": "kanjia-20261213-152927.db", "bytes": 12693504, "reason": "pre-upgrade restore point for v0.36.22"},
+    {"class": "config", "ref": "config-20261210.yaml", "bytes": 2627, "reason": "user configuration"},
+    {"class": "data", "ref": "/vol5/1000/kanjia/recordings", "reason": "real recordings, never touched"},
+    {"class": "data", "ref": "/vol5/1000/kanjia/kanjia.db", "reason": "live database, never touched"},
+    {"class": "deliverable", "ref": "runs/r20/KANJIA-UI-ROUND-20-v0.36.22.zip", "bytes": 13278771, "sha256": "3531f89cb3af545c27b3bbc73a6980252cf66e44d0d1dd195081059127b1ba56"},
+    {"class": "deliverable", "ref": "runs/r19/KANJIA-UI-ROUND-19-CORRECTED.zip", "bytes": 20073457, "sha256": "e177a99490fb6df600e298eb98f3d950597755947c0dc68eaa043e36217d9413"}
+  ],
+  "host": {
+    "phases": [
+      {"name": "BEFORE", "runs_bytes": 689542393, "c_free_gb": 404.50},
+      {"name": "PRE_CLEANUP", "runs_bytes": 1801435348},
+      {"name": "AFTER_CLEANUP", "runs_bytes": 723191346, "c_free_gb": 402.43}
+    ],
+    "deleted": [
+      {"path": "runs/lab", "bytes": 818148264},
+      {"path": "runs/r20/assets", "bytes": 235084776, "note": "release tarball 214,134,274 B + standalone binary 20,950,416 B"},
+      {"path": "runs/r20/zip-stage", "bytes": 14666401},
+      {"path": "runs/r20/ui-production-after", "bytes": 5470563, "note": "packed and verified first"},
+      {"path": "runs/r20/ui-production-before", "bytes": 2868210, "note": "packed and verified first"},
+      {"path": "runs/r20/pool-prod-six.png", "bytes": 1186329, "note": "unmasked production probe, deliberately not packed"},
+      {"path": "runs/r20/wall6-prod.png", "bytes": 902814, "note": "unmasked production probe, deliberately not packed"},
+      {"path": "runs/r20/__pycache__", "bytes": 37227}
+    ],
+    "deleted_bytes_itemised": 1078364584,
+    "measured_delta": 1078244002,
+    "delta_explanation": "the 120,582 B difference is files written during the same window (cleanup script and this manifest)",
+    "containers_removed": ["kj-nvr", "kj-rtsp", "kj-pub1", "kj-pub2"],
+    "networks_removed": ["kj-lab"],
+    "images_removed": ["kanjia:r20", "kanjia:v0.36.20"],
+    "images_kept": ["kanjia:v0.36.22 (ceb2e0b3f2b5)", "kanjia:v0.36.21 (a0a1595ac10f)"],
+    "note": "C: free space did not grow; the host is shared with other projects and no whole-disk improvement is claimed"
+  },
+  "production": {
+    "phases": [
+      {"name": "BEFORE", "images": 3, "backups": 2, "df_used_g": 184, "df_free_g": 745},
+      {"name": "PRE_CLEANUP", "images": 3, "backups": 3, "df_used_g": 184, "df_free_g": 746},
+      {"name": "AFTER_CLEANUP", "images": 2, "backups": 3, "df_used_g": 183, "df_free_g": 746}
+    ],
+    "deleted": [
+      {"kind": "image", "ref": "kanjia:v0.36.20", "layers": 4, "note": "no container referenced it"},
+      {"kind": "file", "path": "/tmp/deploy22.sh"},
+      {"kind": "file", "path": "/tmp/rotate_backups.py"}
+    ],
+    "kept_backups": [
+      {"name": "kanjia-20261213-003442.db", "bytes": 12414976},
+      {"name": "kanjia-20261213-012417.db", "bytes": 12431360},
+      {"name": "kanjia-20261213-152927.db", "bytes": 12693504}
+    ],
+    "backup_rotation": {
+      "tool": "scripts/tools/rotate_backups.py",
+      "dry_run_output": "nothing to delete",
+      "applied": true,
+      "result": "3 kept because every file carries the protected purpose pre-upgrade",
+      "note": "fail-closed behaviour; not a broken two-file promise, and no restore point was deleted to hit a count"
+    },
+    "recording_growth": {"segments_before": 9644, "segments_after": 9696, "counted_in_cleanup_gain": false},
+    "post_check": {"status": "running", "restarts": 0, "version": "kanjia v0.36.22 (d971b18)", "health_http": 200}
+  },
+  "verification": {
+    "zip_testzip_before_delete": true,
+    "zip_members": 157,
+    "zip_rows": 154,
+    "zip_problems": [],
+    "corrected_r19_pack_members": 175,
+    "corrected_r19_pack_excluded": 5,
+    "rollback_image_runs": true,
+    "rollback_service_exercise": "NOT_RUN",
+    "business_after_cleanup": "three recording lenses still writing, health 200"
+  },
+  "failures": [
+    "first cleanup attempt left kanjia:v0.36.20 in place because a container still referenced it; re-ordered and retried",
+    "production backups were not reduced to two; all three are purpose-protected and kept",
+    "rollback image was only checked with -version; a real service exercise was not run"
+  ]
+}
