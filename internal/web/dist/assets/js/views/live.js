@@ -26,6 +26,14 @@ export function render(root, query = {}) {
   // (KJ-UI-R19-001). Capacity is 1/2/4/6/9/16 or "auto" by how many lenses are
   // selected — a recording flag never decides whether a lens can be watched.
   const CAPS = [1, 2, 4, 6, 9, 16];
+  // How many lenses may hold a live connection at once. Each stream keeps one
+  // HTTP/1.1 connection open for its whole life, and this origin gets six; a
+  // page that starts six media streams plus the event stream can no longer call
+  // its own API at all (measured in production, KJ-UI-R19-002). Four leaves
+  // headroom for the API and the event stream; the rest wait their turn with an
+  // explicit 等待资源 tile instead of a silent stall. This is bounded
+  // degradation, not six simultaneous streams.
+  const MEDIA_BUDGET = 4;
   const autoCap = (n) => (n <= 1 ? 1 : n === 2 ? 2 : n <= 4 ? 4 : n <= 6 ? 6 : n <= 9 ? 9 : 16);
   const allIDs = lenses.map((l) => l.id);
   const byID = new Map(lenses.map((l) => [l.id, l]));
@@ -429,18 +437,24 @@ const track = m.body.querySelector("#ptzTrack");
 
   function syncStreams() {
     const list = tilesFor();
+    let streaming = 0;
     for (const [i, l] of list.entries()) {
-      const want = shouldStream(l, i);
       const have = entries.get(l.id);
+      const want = shouldStream(l, i) && streaming < MEDIA_BUDGET;
+      if (want) streaming++;
       if (want && !have) {
         const node = grid.querySelector(`[data-lens="${cssEscape(l.id)}"]`);
         if (node) attachStream(l, node, i);
       } else if (!want && have) {
-        pool.release(have.entry, have.onState);
+        pool.stopOne(have.entry.key);
         entries.delete(l.id);
         const node = grid.querySelector(`[data-lens="${cssEscape(l.id)}"]`);
         const idle = node && node.querySelector('[data-role="idle"]');
-        if (idle) idle.classList.remove("hide");
+        if (idle) {
+          idle.classList.remove("hide");
+          idle.textContent = "等待资源";
+          idle.title = `同一时间最多看 ${MEDIA_BUDGET} 路，这一路要等前面的镜头让出连接`;
+        }
       }
     }
   }
@@ -535,8 +549,20 @@ const track = m.body.querySelector("#ptzTrack");
 
   function mountTiles() {
     if (rtcPC) { try { rtcPC.close(); } catch (_) {} rtcPC = null; }
-    releaseAll();
     const list = tilesFor();
+    // A tile that left the page stops streaming. Round 19 kept every acquired
+    // stream alive in the keeper host, so six selected lenses held six HTTP
+    // connections even in single view and the page could not call its own API
+    // (KJ-UI-R19-002). Background playback stays an explicit choice, not a side
+    // effect of having visited the page.
+    const keep = new Set(list.map((l) => l.id));
+    for (const [id, rec] of entries) {
+      if (!keep.has(id)) {
+        pool.stopOne(rec.entry.key);
+        entries.delete(id);
+      }
+    }
+    releaseAll();
     grid.className = "grid-live n" + (solo ? 1 : capNow()) + (mode === "carousel" && !solo ? " carousel" : "");
     grid.innerHTML = list.map((l, i) => tileHTML(l, i)).join("");
     tiles.clear();
